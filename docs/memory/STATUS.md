@@ -31,7 +31,7 @@
 2. （已完成）使用者建立 `.env` 並填入 key。
 3. （已完成 2026-11-11）`keywords.py`：讀三個工作表，只取啟用 = Y。19 個測試通過。實際檔案：59 個主題（P1 40、P2 15、P3 4），產品線 9，排除與消歧 20。執行：`$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m mir.keywords`。尚未寫入動態紀錄（等 `db.py`）。
 4. （已完成 2026-11-11）`db.py`：reports、activity_log 兩張表；`log_activity()`、`recent_activity()`、`init_db()`、`new_run_id()`。錯誤訊息中像 API key 的字串會遮蔽；寫入失敗會印到 stderr 並拋出。21 個測試，全部 40 個測試通過。`mir.db` 已建立（含一筆 smoke_test 紀錄）。尚未 commit。
-5. `llm.py`：Claude 呼叫的包裝。
+5. （已完成 2026-11-11）`llm.py`：`call_haiku()`（effort 預設 low）、`call_sonnet()`（開啟 server-side fallback）；每次呼叫寫 activity_log（tokens、估計費用、stop_reason、拒絕/截斷）。prompt 用 `mir.prompts.load_prompt()` 讀 `src/mir/prompts/*.md`。實際 Haiku 測試呼叫成功（20/4 tokens，US$0.000004），key 可用。全部 52 個測試通過。尚未 commit。
 6. 搜尋、擷取、去重、篩選、摘要，最後跑一次看能不能產出 10 篇。
 
 ## 使用者要自己做的

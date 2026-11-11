@@ -24,3 +24,6 @@
 | 2026-11-11 | 階段 2 完成就先投稿一次，依 AI 評審評語再改 | 規則允許多次投稿，以最後一次為準 |
 | 2026-11-11 | `docs/requirements/`、`docs/competition/`、`data/*.xlsx` 不進 Git，只留本機；部署時另外複製 | 使用者要求內部文件盡量不上傳；收件人名單可能含個資 |
 | 2026-11-11 | 虛擬環境用 Python 3.14（`.venv`） | 使用者電腦預設版本，套件皆可安裝 |
+| 2026-11-11 | Sonnet 5.5 呼叫開啟 server-side fallback（`fallbacks="default"`） | 被安全機制誤擋時自動換模型重跑，避免流程中斷；實際回答的模型記在 activity_log |
+| 2026-11-11 | Haiku 篩選預設 effort = low | 篩選是簡單判斷，壓低費用與延遲 |
+| 2026-11-11 | 費用是依官方價目表的估計值，價格寫在 `llm.PRICES` | 調價時只改一處；實際帳單以 Anthropic Console 為準 |

@@ -1,0 +1,208 @@
+"""Single entry point for Claude calls. Other modules must not import anthropic.
+
+- call_haiku():  claude-haiku-5-5, cheap relevance filtering
+- call_sonnet(): claude-sonnet-5-5, summaries / classification / newsletters
+
+Every call (success or failure) writes one activity_log row with tokens and an
+estimated cost. Prompts come from src/mir/prompts/*.md via load_prompt().
+
+Run `python -m mir.llm` for a minimal Haiku call that checks the API key.
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from typing import Any
+
+import anthropic
+from dotenv import load_dotenv
+
+from mir.db import PROJECT_ROOT, init_db, log_activity
+from mir.prompts import load_prompt
+
+HAIKU = "claude-haiku-5-5"
+SONNET = "claude-sonnet-5-5"
+
+# USD per 1M tokens: (input, output, cache_read). Source: Anthropic price list
+# as of 2026-11. Cache writes are billed at 1.25x input.
+PRICES: dict[str, tuple[float, float, float]] = {
+    HAIKU: (0.10, 0.50, 0.01),
+    SONNET: (2.00, 10.00, 0.10),
+    "claude-sonnet-5": (2.00, 10.00, 0.20),  # server-side fallback model
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+}
+# Haiku 5.5 charges more when the prompt exceeds 100K tokens.
+HAIKU_LONG_PROMPT_THRESHOLD = 100_000
+HAIKU_LONG_PROMPT_PRICES = (0.50, 2.50, 0.05)
+CACHE_WRITE_MULTIPLIER = 1.25
+
+
+class LLMError(RuntimeError):
+    """Claude call failed or was refused. Already logged to activity_log."""
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    text: str
+    model: str            # model that actually answered (may differ after a fallback)
+    stop_reason: str | None
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    cost_usd: float
+
+    @property
+    def truncated(self) -> bool:
+        return self.stop_reason == "max_tokens"
+
+
+_client: anthropic.Anthropic | None = None
+
+
+def get_client() -> anthropic.Anthropic:
+    """Lazily build the client. The key comes from .env and is never printed."""
+    global _client
+    if _client is None:
+        load_dotenv(PROJECT_ROOT / ".env")
+        _client = anthropic.Anthropic()
+    return _client
+
+
+def estimate_cost(model: str, input_tokens: int, output_tokens: int,
+                  cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> float:
+    if model not in PRICES:
+        raise ValueError(f"沒有 {model} 的價格，請在 llm.PRICES 加上")
+    price_in, price_out, price_cache_read = PRICES[model]
+    total_prompt = input_tokens + cache_read_tokens + cache_write_tokens
+    if model == HAIKU and total_prompt > HAIKU_LONG_PROMPT_THRESHOLD:
+        price_in, price_out, price_cache_read = HAIKU_LONG_PROMPT_PRICES
+    cost = (
+        input_tokens * price_in
+        + cache_write_tokens * price_in * CACHE_WRITE_MULTIPLIER
+        + cache_read_tokens * price_cache_read
+        + output_tokens * price_out
+    ) / 1_000_000
+    return round(cost, 8)
+
+
+def _text_of(response: Any) -> str:
+    return "".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
+
+
+def _call(
+    *,
+    model: str,
+    step: str,
+    prompt: str,
+    system: str | None,
+    max_tokens: int,
+    effort: str | None,
+    run_id: str | None,
+    keyword_id: str | None,
+    client: anthropic.Anthropic | None,
+    engine,
+) -> LLMResult:
+    client = client or get_client()
+    params: dict[str, Any] = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if system:
+        params["system"] = system
+    if effort:
+        params["output_config"] = {"effort": effort}
+
+    log_ctx = {"run_id": run_id, "keyword_id": keyword_id, "engine": engine}
+    try:
+        if model == SONNET:
+            # Server-side fallback: if Sonnet 5.5 declines, the API retries on a
+            # suitable model inside the same call.
+            response = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                **params,
+            )
+        else:
+            response = client.messages.create(**params)
+    except anthropic.APIError as exc:
+        log_activity(step, source=model, error=exc, **log_ctx)
+        raise LLMError(f"{model} 呼叫失敗：{type(exc).__name__}") from exc
+
+    usage = response.usage
+    served_by = getattr(response, "model", None) or model
+    input_tokens = usage.input_tokens or 0
+    output_tokens = usage.output_tokens or 0
+    cache_read = getattr(usage, "cache_read_input_tokens", None) or 0
+    cache_write = getattr(usage, "cache_creation_input_tokens", None) or 0
+    price_model = served_by if served_by in PRICES else model
+    cost = estimate_cost(price_model, input_tokens, output_tokens, cache_read, cache_write)
+
+    reason = f"stop_reason={response.stop_reason}"
+    if served_by != model:
+        reason += f"; answered by fallback {served_by}"
+    error = None
+    if response.stop_reason == "refusal":
+        details = getattr(response, "stop_details", None)
+        category = getattr(details, "category", None) if details else None
+        error = f"refusal (category={category})"
+    elif response.stop_reason == "max_tokens":
+        reason += "; output truncated, raise max_tokens"
+
+    log_activity(
+        step, source=served_by, reason=reason,
+        input_tokens=input_tokens + cache_read + cache_write,
+        output_tokens=output_tokens, cost_usd=cost, error=error, **log_ctx,
+    )
+    if error:
+        raise LLMError(f"{served_by} 拒絕回答：{error}")
+
+    return LLMResult(
+        text=_text_of(response), model=served_by, stop_reason=response.stop_reason,
+        input_tokens=input_tokens, output_tokens=output_tokens,
+        cache_read_tokens=cache_read, cache_write_tokens=cache_write, cost_usd=cost,
+    )
+
+
+def call_haiku(prompt: str, *, step: str, system: str | None = None,
+               max_tokens: int = 4096, effort: str | None = "low",
+               run_id: str | None = None, keyword_id: str | None = None,
+               client: anthropic.Anthropic | None = None, engine=None) -> LLMResult:
+    """Haiku 5.5 for cheap, high-volume work (relevance filtering)."""
+    return _call(model=HAIKU, step=step, prompt=prompt, system=system,
+                 max_tokens=max_tokens, effort=effort, run_id=run_id,
+                 keyword_id=keyword_id, client=client, engine=engine)
+
+
+def call_sonnet(prompt: str, *, step: str, system: str | None = None,
+                max_tokens: int = 16000, effort: str | None = None,
+                run_id: str | None = None, keyword_id: str | None = None,
+                client: anthropic.Anthropic | None = None, engine=None) -> LLMResult:
+    """Sonnet 5.5 for summaries, classification, newsletters."""
+    return _call(model=SONNET, step=step, prompt=prompt, system=system,
+                 max_tokens=max_tokens, effort=effort, run_id=run_id,
+                 keyword_id=keyword_id, client=client, engine=engine)
+
+
+def main() -> int:
+    """Minimal Haiku call to confirm the API key works."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    init_db()
+    try:
+        result = call_haiku(load_prompt("ping"), step="llm_ping", max_tokens=256)
+    except LLMError as exc:
+        print(f"失敗：{exc}（詳細錯誤已寫入 activity_log）", file=sys.stderr)
+        return 1
+    print(f"模型：{result.model}")
+    print(f"回覆：{result.text}")
+    print(f"tokens：輸入 {result.input_tokens}、輸出 {result.output_tokens}")
+    print(f"估計費用：US${result.cost_usd:.6f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
