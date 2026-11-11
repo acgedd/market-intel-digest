@@ -1,0 +1,37 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Frontend (stage 2)
+node_modules/
+dist/
+
+# Confidential material must never be committed
+Confidential/
+**/Confidential/
+
+# Client / organizer internal documents: keep local only
+docs/requirements/
+docs/competition/
+data/*.xlsx
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
