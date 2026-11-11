@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code 指令順序</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--text:#1d1d1f;--muted:#6b6b70;--line:#e3e3e0;--accent:#2f6fde;--you:#b7791f;--done:#2f855a;--code:#f1f1ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151517;--card:#1f1f22;--text:#ececef;--muted:#9a9aa2;--line:#33333a;--accent:#6c9dff;--you:#e0a84a;--done:#5fbf8a;--code:#2a2a2e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,"PingFang TC","Microsoft JhengHei",system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:24px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px}
+.tips{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:24px}
+.tips li{margin:4px 0}
+.bar{position:sticky;top:0;background:var(--bg);padding:8px 0 12px;z-index:2}
+.progress{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+.progress>div{height:100%;background:var(--done);width:0;transition:width .2s}
+.ptext{font-size:13px;color:var(--muted);margin-top:4px}
+h2{font-size:18px;margin:32px 0 4px}
+.goal{color:var(--muted);margin:0 0 12px;font-size:14px}
+.step{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;display:grid;grid-template-columns:28px 1fr;gap:4px 10px}
+.step.done{opacity:.55}
+.step input{width:18px;height:18px;margin-top:3px;accent-color:var(--done)}
+.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.num{font-weight:700;color:var(--accent)}
+.tag{font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--you);color:var(--you)}
+.title{font-weight:600}
+.body{grid-column:2}
+pre{background:var(--code);border-radius:8px;padding:10px 12px;margin:8px 0 6px;white-space:pre-wrap;word-break:break-word;font:13.5px/1.6 ui-monospace,Consolas,"Microsoft JhengHei",monospace}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.check{font-size:13px;color:var(--muted)}
+button{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:6px;padding:3px 10px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<h1>Claude Code 指令順序</h1>
+<p class="sub">市場情資自動化系統（mir-newsletter-agent）。從第一步照順序貼給 Claude Code，做完打勾。</p>
+
+<div class="tips">
+<strong>使用方式</strong>
+<ul>
+<li>在 Claude Code 選擇「AI automation workflow project」資料夾後再開始，這樣它才會讀到 CLAUDE.md。</li>
+<li>一次貼一個指令。看完結果、確認沒問題，再貼下一個。</li>
+<li>每次要結束時貼：<code>更新 docs/memory/STATUS.md，然後 commit 並 push。</code></li>
+<li>標「你」的步驟要你自己動手，Claude 做不了。</li>
+<li>API key 絕對不要貼進對話。</li>
+</ul>
+</div>
+
+<div class="bar"><div class="progress"><div id="pbar"></div></div><div class="ptext" id="ptext"></div></div>
+
+<div id="list"></div>
+</main>
+
+<script>
+const S = [
+ {h:"準備", g:"開始寫程式前要先準備好的東西"},
+ {you:1,t:"申請 Tavily API key",c:"",k:"到 tavily.com 註冊，取得免費 API key，自己存好。"},
+ {you:1,t:"在 GitHub 開私人儲存庫",c:"",k:"名稱 mir-newsletter-agent，選 Private，不要勾 Add a README。"},
+
+ {h:"階段 1：第一步", g:"在你的 Windows 上，用指令跑通「找報告 → 篩選 → 摘要」。完成標準：一次產出 10 篇以上有摘要的報告。"},
+ {t:"確認理解",c:"讀 CLAUDE.md、docs/memory/STATUS.md、docs/planning/ROADMAP_市場情資自動化系統_v2.md。用三句話告訴我這個專案在做什麼、階段 1 要做什麼。先不要寫程式。",k:"它講的跟你理解的一樣。"},
+ {t:"建立專案骨架",c:"建立階段 1 的專案骨架：git init、.gitignore（排除 .env、資料庫、__pycache__、.venv、node_modules）、requirements.txt、.env.example、src/mir/、tests/。建立虛擬環境並安裝套件。最後教我怎麼把 key 貼進 .env。",k:"資料夾都建好，pip 安裝沒有錯誤。"},
+ {you:1,t:"把 key 貼進 .env",c:"",k:"複製 .env.example 成 .env，自己貼上 Claude 和 Tavily 的 key。"},
+ {t:"連上 GitHub",c:"把這個專案連到我的 GitHub 私人儲存庫 mir-newsletter-agent，做第一次 commit 並 push。push 前先確認 .env 沒有被加入。",k:"GitHub 上看得到檔案，但沒有 .env。"},
+ {t:"讀關鍵字清單",c:"寫 src/mir/keywords.py，讀 data/MIR_報告關鍵字清單_v1.xlsx 的「關鍵字清單」、「產品線錨點」、「排除與消歧」三個工作表，只取啟用 = Y 的主題。加上 pytest 測試，最後印出各優先級的主題數量。",k:"測試通過；數字跟 Excel 對得上（共 59 個主題）。"},
+ {t:"資料庫與動態紀錄",c:"寫 src/mir/db.py：用 SQLite 建立 reports 和 activity_log 兩張表。activity_log 欄位依 CLAUDE.md 的動態紀錄規定。寫一個 log_activity() 給其他程式呼叫，並加測試。",k:"測試通過。"},
+ {t:"包裝 Claude",c:"寫 src/mir/llm.py 包裝 Anthropic SDK：一個函式用 claude-haiku-5-5，一個用 claude-sonnet-5-5，每次呼叫都記錄 tokens 和估計費用到 activity_log。prompt 放在 src/mir/prompts/。用 Haiku 做一次最小的測試呼叫，確認 key 可以用。",k:"測試呼叫成功，activity_log 有一筆紀錄。"},
+ {t:"搜尋",c:"寫 src/mir/search.py：用 Tavily 依關鍵字搜尋，套用關鍵字清單的「查詢組合規則」，預設只收 12 個月內。以網址正規化去重。先只用 3 個 P1 主題測試，每一步寫入 activity_log。",k:"有搜尋結果；重複的網址只出現一次。"},
+ {t:"擷取內容",c:"寫 src/mir/extract.py：把網頁和 PDF 轉成純文字，記錄來源網址、發布單位、發布日期、擷取時間。付費或限制轉載的內容只留連結。失敗要記錄原因，不能跳過不報。",k:"能看到擷取出的文字；失敗的有寫原因。"},
+ {t:"AI 篩選",c:"寫 src/mir/filter.py：用 Haiku 判斷每篇報告跟公司產業的相關度（高、中、低）並寫原因。判斷依據是關鍵字清單的產品線錨點、排除與消歧規則。低相關的標示出來，不要刪除。",k:"每篇都有相關度和原因，抽看幾篇判斷合理。"},
+ {t:"AI 摘要與分類",c:"寫 src/mir/summarize.py：用 Sonnet 產生摘要（重點發現、關鍵數據、對本公司的可能影響）、主題類別（Market Trend / Competitors / Technology）、建議讀者與理由。輸出用 Pydantic 驗證。再寫一個檢查：摘要裡的數字如果在原文找不到，就標示警告。",k:"每篇都有完整欄位；有警告的數字可以回原文確認。"},
+ {t:"串成一條流程",c:"寫 src/mir/run.py，讓我用 python -m mir.run 一次跑完：讀關鍵字 → 搜尋 → 擷取 → 篩選 → 摘要 → 存檔。跑完印出統計：搜了幾次、找到幾篇、留下幾篇、花了多少錢。",k:"一個指令跑完全程。"},
+ {t:"階段 1 驗收",c:"用全部 P1 主題跑一次完整流程。列出產出的報告清單，隨機挑 10 篇，幫我核對摘要裡的數字是否都能在原文找到。依路線圖檢查階段 1 完成標準，更新 STATUS.md，然後 commit 並 push。",k:"10 篇以上有摘要；抽查的數字都找得到出處。"},
+
+ {h:"階段 2：MVP", g:"做出儀表板，client 在 Mac 上能走完一輪。完成後先投稿一次。"},
+ {t:"後端 API",c:"用 FastAPI 建立後端：提供報告清單、報告詳細、動態紀錄的 API，動態紀錄用 Server-Sent Events 即時推送。加上帳號密碼登入。寫測試。",k:"瀏覽器開 /docs 看得到 API；沒登入會被擋。"},
+ {t:"前端骨架",c:"用 React、TypeScript、Vite、Tailwind 建立前端，放在 web/。做登入頁和左側選單（即時動態、最近的報告、上傳、挑選與歸類、電子報、設定）。告訴我怎麼同時啟動前後端。",k:"能登入，看得到選單。"},
+ {t:"即時動態頁",c:"做「即時動態」頁：依路線圖 v2 第 7 節顯示每一步的欄位，新紀錄即時出現在最上面，錯誤用醒目顏色。在另一個視窗跑 python -m mir.run，確認畫面會即時更新。",k:"跑流程時畫面一行一行跳出來。"},
+ {t:"最近的報告頁",c:"做「最近的報告」頁：依時間排列，可用主題、來源、相關度、日期篩選。點開看完整摘要、AI 判斷原因、原文連結。",k:"篩選有效，原文連結打得開。"},
+ {t:"上傳頁",c:"做「上傳」頁：可上傳 PDF、PowerPoint、Word，系統擷取文字後一樣做摘要與分類，並標示「僅限內部使用」。檔名或路徑含 Confidential 的一律拒絕，並加測試證明。",k:"上傳後出現在報告清單；Confidential 測試通過。"},
+ {t:"挑選、歸類、匯出",c:"做「挑選與歸類」頁：每篇可採用或不採用，可修改文件庫（Public source / Internal Insight）和子資料夾（Market Trend / Competitors / Technology）。加一個匯出按鈕，依這個資料夾結構打包成 zip，附一份中繼資料表。",k:"下載的 zip 資料夾結構正確。"},
+ {t:"電子報",c:"做「電子報」頁，依路線圖 v2 第 5 節：用採用的報告，以 Sonnet 產生業務、研發、產品經理、高階主管四份電子報建議。每份開頭寫給誰和本期重點，接著是推薦報告與為什麼要看。分四個分頁顯示，可以修改，有複製和下載按鈕。四個讀者的 prompt 分開放在 src/mir/prompts/。",k:"四份內容角度明顯不同；只出現被勾選的報告。"},
+ {t:"設定與排程",c:"做「設定」頁：關鍵字開關、排程時間、每月花費上限。超過上限就停止呼叫 AI 並在儀表板顯示。排程用 cron 執行 python -m mir.run，先教我在 Windows 上怎麼測。",k:"改設定後下次執行有生效。"},
+ {t:"PWA",c:"把前端做成 PWA：加 manifest、圖示、service worker，讓 Mac 的瀏覽器可以把它加到 Dock，用獨立視窗開啟。",k:"Chrome 網址列出現「安裝」圖示。"},
+ {you:1,t:"開 Agent37 沙盒",c:"",k:"註冊並開一台 Basic 方案，取得登入方式。"},
+ {t:"部署到 Agent37",c:"教我一步一步把系統部署到 Agent37 沙盒：搬程式碼、設定 .env、啟動後端與前端、開放對外網址、設定 cron 排程。部署後確認沒登入打不開。",k:"在其他電腦用網址能開啟並登入。"},
+ {t:"階段 2 驗收",c:"依路線圖 v2 的階段 2 完成標準逐條檢查，包括故意讓一次搜尋失敗、確認儀表板顯示錯誤。列出沒通過的項目。更新 STATUS.md，commit 並 push。",k:"全部通過，可以第一次投稿。"},
+
+ {h:"階段 3：優化與投稿", g:"依 AI 評審評語改進，完成投稿資料。截止 2026/12/31。"},
+ {t:"證據對照",c:"在報告詳細頁，讓摘要裡的每個數字可以點，點了會顯示原文中對應的那一句並標亮。找不到出處的數字用紅色標示。",k:"點數字能看到原文句子。"},
+ {t:"花費儀表",c:"在儀表板加花費儀表：本月花費、每篇報告平均成本、各模型用量。",k:"數字和 activity_log 加總一致。"},
+ {t:"產生 Skill.md",c:"分析整個專案，依投稿範本第 5 頁的五個項目（核心技術與模型、資料來源與處理、自動化流程、人機協作方式、可擴展性）產生 Skill.md，附上主要 prompt。參考 docs/competition 裡的高分示範作品寫法。",k:"五個項目都有具體內容，不浮誇。"},
+ {t:"投稿簡報內容",c:"依 docs/competition/AI Maker 投稿模板.pptx 的欄位，幫我草擬每一頁要填的文字。效益數字先留空並標示「待 client 提供實測數字」，不要自己編。",k:"每個欄位都有草稿；效益數字沒有亂填。"},
+ {t:"Demo 影片腳本",c:"寫一份 3 到 5 分鐘的 Demo 影片腳本，依時間分段，說明每段要操作什麼畫面、講什麼話。全部使用測試資料，不出現機密內容或 API key。",k:"照著腳本可以直接錄。"},
+ {you:1,t:"client 第一次投稿",c:"",k:"client 上傳簡報、影片、Skill.md，2 到 3 天後取得 AI 評審評語。"},
+ {t:"依評語改進",c:"這是 AI 評審的逐項評語：（貼上評語）。依評分權重排出最值得改的 3 項，說明怎麼改，等我確認再動手。",k:"改完後重新投稿。可以重複這一步直到截止。"}
+];
+
+const KEY="mir-prompts-done";
+let done={}; try{done=JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(done))}catch(e){}};
+const list=document.getElementById("list");
+let n=0, ids=[];
+S.forEach(s=>{
+  if(s.h){const h=document.createElement("h2");h.textContent=s.h;list.appendChild(h);
+    const p=document.createElement("p");p.className="goal";p.textContent=s.g;list.appendChild(p);return;}
+  n++; const id="s"+n; ids.push(id);
+  const d=document.createElement("div"); d.className="step"+(done[id]?" done":"");
+  const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=!!done[id];
+  cb.onchange=()=>{done[id]=cb.checked; d.classList.toggle("done",cb.checked); save(); upd();};
+  const b=document.createElement("div"); b.className="body";
+  const head=document.createElement("div"); head.className="head";
+  head.innerHTML=`<span class="num">${n}</span>`+(s.you?`<span class="tag">你</span>`:"");
+  const t=document.createElement("span"); t.className="title"; t.textContent=s.t; head.appendChild(t);
+  b.appendChild(head);
+  if(s.c){const pre=document.createElement("pre"); pre.textContent=s.c; b.appendChild(pre);}
+  const row=document.createElement("div"); row.className="row";
+  const ck=document.createElement("span"); ck.className="check"; ck.textContent=(s.c?"做完的樣子：":"")+s.k; row.appendChild(ck);
+  if(s.c){const btn=document.createElement("button"); btn.textContent="複製";
+    btn.onclick=async()=>{try{await navigator.clipboard.writeText(s.c);btn.textContent="已複製"}catch(e){btn.textContent="請手動複製"}setTimeout(()=>btn.textContent="複製",1500)};
+    row.appendChild(btn);}
+  b.appendChild(row);
+  const cw=document.createElement("div"); cw.appendChild(cb);
+  d.appendChild(cw); d.appendChild(b); list.appendChild(d);
+});
+function upd(){const c=ids.filter(i=>done[i]).length;
+  document.getElementById("pbar").style.width=(c/ids.length*100)+"%";
+  document.getElementById("ptext").textContent=`已完成 ${c} / ${ids.length}`;}
+upd();
+</script>
+</body>
+</html>

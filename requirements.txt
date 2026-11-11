@@ -1,0 +1,14 @@
+# Stage 1 dependencies
+anthropic          # Claude API (Haiku filter, Sonnet summary)
+tavily-python      # search API
+feedparser         # RSS
+httpx              # HTTP client
+trafilatura        # extract article text from HTML
+pypdf              # extract text from PDF
+openpyxl           # read keyword Excel file
+pydantic           # validate AI output
+sqlalchemy         # SQLite ORM
+python-dotenv      # load .env
+
+# Testing
+pytest
