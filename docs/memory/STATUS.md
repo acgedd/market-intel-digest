@@ -28,8 +28,8 @@
 依 `docs/planning/PROMPTS_ClaudeCode.html` 的順序進行。
 
 1. （已完成）git init 與專案骨架。
-2. 使用者建立 `.env` 並填入 key。
-3. `keywords.py`：讀 `data/MIR_報告關鍵字清單_v1.xlsx`，只取「啟用 = Y」的主題；先用 P1。
+2. （已完成）使用者建立 `.env` 並填入 key。
+3. （已完成 2026-11-11）`keywords.py`：讀三個工作表，只取啟用 = Y。19 個測試通過。實際檔案：59 個主題（P1 40、P2 15、P3 4），產品線 9，排除與消歧 20。執行：`$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m mir.keywords`。尚未寫入動態紀錄（等 `db.py`）。
 4. `db.py`：SQLite 資料表（reports、activity_log）。
 5. `llm.py`：Claude 呼叫的包裝。
 6. 搜尋、擷取、去重、篩選、摘要，最後跑一次看能不能產出 10 篇。
