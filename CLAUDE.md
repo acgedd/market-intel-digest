@@ -38,7 +38,8 @@
 ## 技術選擇
 
 - Python 3.12+（使用者電腦是 Python 3.14、Windows、PowerShell）
-- AI：Anthropic Python SDK。`claude-haiku-5-5` 篩選相關度；`claude-sonnet-5-5` 摘要、分類、寫電子報
+- AI：Anthropic Python SDK。`claude-haiku-5-5` 篩選相關度（effort low）；`claude-sonnet-5-5` 摘要、分類、寫電子報（開啟 server-side fallback）。價格寫在 `llm.PRICES`
+- 設定檔：TOML（Python 內建 `tomllib`）
 - 搜尋：Tavily API，加上 RSS（feedparser）
 - 擷取：httpx、trafilatura、pypdf；上傳檔案用 python-pptx、python-docx
 - 資料：SQLite、SQLAlchemy；AI 輸出用 Pydantic 驗證
@@ -53,15 +54,38 @@
 CLAUDE.md                 本檔
 README.md                 給人看的專案說明
 docs/
-  requirements/           客戶需求（唯讀）
-  competition/            比賽規則、評分尺規、投稿範本（唯讀）
+  requirements/           客戶需求（唯讀，不進 Git）
+  competition/            比賽規則、評分尺規、投稿範本（唯讀，不進 Git）
   planning/               路線圖、提示詞
   memory/                 決策紀錄、目前進度（Claude 要維護）
-data/                     關鍵字清單、收件人名單（系統讀取）
-src/mir/                  程式碼（階段 1 建立）
-tests/                    自動測試
+data/                     關鍵字清單、收件人名單（系統讀取；*.xlsx 不進 Git）
+config/
+  search.toml             可調整的搜尋設定（排除網域、技術類修飾詞與報告詞、重搜門檻）
+src/mir/
+  keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
+  db.py                   SQLite：reports、activity_log；log_activity()
+  llm.py                  唯一呼叫 Claude 的地方：call_haiku()、call_sonnet()
+  prompts/                prompt 檔（*.md）與 load_prompt()
+  settings.py             讀 config/*.toml
+  search.py               Tavily 搜尋、網址正規化去重
+tests/                    自動測試（用假資料與假 client）
+mir.db                    SQLite 資料庫（不進 Git）
+.venv/                    虛擬環境（Python 3.14，不進 Git）
 .env                      API key（不進 Git）
 .env.example              key 的範本
+```
+
+GitHub：私人儲存庫 `acgedd/market-intel-digest`，分支 `main`。
+
+## 常用指令（PowerShell，在專案根目錄）
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q                      # 跑全部測試
+$env:PYTHONPATH="src"                                        # 執行模組前先設定一次
+.\.venv\Scripts\python.exe -m mir.keywords                   # 檢查關鍵字清單
+.\.venv\Scripts\python.exe -m mir.llm                        # Haiku 測試呼叫（會花錢，極少）
+.\.venv\Scripts\python.exe -m mir.search                     # 3 個 P1 主題搜尋（用 Tavily 額度）
+.\.venv\Scripts\python.exe -m mir.search --ids MT-01,TE-01   # 指定主題
 ```
 
 ## 程式慣例
@@ -70,6 +94,13 @@ tests/                    自動測試
 - 每個流程步驟都寫一筆動態紀錄（時間、步驟、關鍵字 ID、來源、結果數量、原因、tokens、錯誤），給儀表板即時顯示。
 - prompt 放在獨立檔案（例如 `src/mir/prompts/`），不要寫死在程式中間。Skill.md 會公開主要 prompt。
 - 新功能要有對應的 pytest，特別是去重、Confidential 封鎖、分類對應。
+- 動態紀錄一律用 `db.log_activity()`；失敗時傳 `error=例外`，status 會自動變 error。紀錄中像 API key 的字串會被遮蔽。
+- client 可能想調整的清單或數值（排除網域、修飾詞、門檻）放 `config/*.toml`，由 `settings.py` 讀取並驗證，不要寫死在程式裡。
+- 測試用假資料和假 client（`tmp_path` 的 SQLite、程式產生的 Excel、FakeTavily、FakeClient），不連網、不花錢、不依賴 `data/` 的真實檔案。
+- 會呼叫付費 API 的實測（Claude、Tavily）先告訴使用者大約花費或額度再跑。
+- 命令列程式開頭要 `sys.stdout.reconfigure(encoding="utf-8")`，Windows 主控台預設 cp950 會印不出中文。
+- 資料庫新增欄位：在 `db.py` 的 model 加上可為空的欄位即可，`init_db()` 會自動補到舊的資料表。
+- commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`*.db`。
 
 ## 每次工作結束前
 

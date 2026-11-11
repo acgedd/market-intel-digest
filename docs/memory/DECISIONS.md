@@ -27,3 +27,9 @@
 | 2026-11-11 | Sonnet 5.5 呼叫開啟 server-side fallback（`fallbacks="default"`） | 被安全機制誤擋時自動換模型重跑，避免流程中斷；實際回答的模型記在 activity_log |
 | 2026-11-11 | Haiku 篩選預設 effort = low | 篩選是簡單判斷，壓低費用與延遲 |
 | 2026-11-11 | 費用是依官方價目表的估計值，價格寫在 `llm.PRICES` | 調價時只改一處；實際帳單以 Anthropic Console 為準 |
+| 2026-11-11 | 搜尋排除社群網站：facebook.com、x.com、twitter.com、instagram.com、tiktok.com、reddit.com、youtube.com、linkedin.com（含子網域）。清單放 `config/search.toml`，client 可自行增減。**資料來源範圍仍待 client 確認（Q2）** | 使用者決定；社群貼文多為轉述、價值低且難擷取 |
+| 2026-11-11 | 技術類查詢一律加工業修飾詞（industrial、OT、factory），英文查詢再加報告詞（white paper、market report、industry report、survey、trend report）；設定在 `config/search.toml` | 使用者決定，依查詢組合規則「技術」與「報告型態」；實測後結果從產品販售頁轉為市場報告頁 |
+| 2026-11-11 | 技術類主題加報告詞後可用結果少於 3 篇，自動用不加報告詞的查詢重搜，寫入 activity_log（step=search_fallback）。可用結果包含資料庫已有的網址 | 使用者決定；計入已有網址，避免第二次執行時誤觸重搜 |
+| 2026-11-11 | 報告詞使用使用者指定的 5 個，與關鍵字清單「報告型態」列（market research report、industry survey、analyst report、forecast、標竿報告等）不完全相同 | 使用者指定；兩者差異待使用者或 client 確認 |
+| 2026-11-11 | 產品販售頁不在搜尋階段刪除，交給 Haiku 篩選標為低相關 | 使用者決定 |
+| 2026-11-11 | 查詢中的多字修飾詞加引號（例 "market report"），所有類別適用 | 讓 Tavily 找完整詞組，不拆字 |

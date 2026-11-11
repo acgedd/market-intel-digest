@@ -1,0 +1,29 @@
+# Search settings. The client may edit this file; no code change needed.
+# Lines starting with # are comments.
+
+# Results from these sites are never kept (subdomains included,
+# e.g. tw.linkedin.com matches linkedin.com).
+# Data source scope is still pending client confirmation (roadmap Q2).
+exclude_domains = [
+  "facebook.com",
+  "x.com",
+  "twitter.com",
+  "instagram.com",
+  "tiktok.com",
+  "reddit.com",
+  "youtube.com",
+  "linkedin.com",
+]
+
+[technology]
+# Always added to Technology queries to filter out consumer content
+# (keyword workbook, 查詢組合規則 > 技術).
+industrial_modifiers = ["industrial", "OT", "factory"]
+
+# Added to English Technology queries to prefer reports over product pages
+# (keyword workbook, 查詢組合規則 > 報告型態).
+report_terms = ["white paper", "market report", "industry report", "survey", "trend report"]
+
+# If a Technology topic gets fewer usable results than this with report terms,
+# its queries are run again without report terms.
+min_results_before_fallback = 3
