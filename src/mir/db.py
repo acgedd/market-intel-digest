@@ -1,0 +1,256 @@
+"""SQLite storage: reports and activity_log.
+
+activity_log follows the CLAUDE.md rule: every pipeline step writes one row
+with time, step, keyword ID, source, result count, reason, tokens, error.
+It also stores kept_count and cost_usd because the dashboard (roadmap
+section 7) shows "found vs kept" and spending.
+
+All timestamps are stored in UTC.
+
+Usage from other modules:
+
+    from mir.db import init_db, log_activity, new_run_id
+
+    init_db()
+    run_id = new_run_id()
+    log_activity("search", run_id=run_id, keyword_id="MT-01",
+                 source="tavily", result_count=12)
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import uuid
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Engine,
+    Float,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    event,
+    select,
+)
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DB_URL = f"sqlite:///{(PROJECT_ROOT / 'mir.db').as_posix()}"
+
+STATUS_OK = "ok"
+STATUS_ERROR = "error"
+
+# Report lifecycle
+REPORT_STATUSES = ("new", "filtered_out", "summarized", "selected", "rejected")
+
+# Strings that look like API keys are masked before they reach the log.
+_SECRET_PATTERNS = [
+    re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
+    re.compile(r"tvly-[A-Za-z0-9_\-]+"),
+    re.compile(r"(?i)(api[_-]?key\s*[=:]\s*)\S+"),
+    re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"),
+]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def redact(text: str | None) -> str | None:
+    """Mask anything that looks like an API key."""
+    if text is None:
+        return None
+    for pattern in _SECRET_PATTERNS:
+        if pattern.groups:
+            text = pattern.sub(lambda m: m.group(1) + "***", text)
+        else:
+            text = pattern.sub("***", text)
+    return text
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Report(Base):
+    __tablename__ = "reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    url: Mapped[str] = mapped_column(String(2048), unique=True, index=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    title: Mapped[str | None] = mapped_column(String(1024))
+    publisher: Mapped[str | None] = mapped_column(String(256))
+    published_at: Mapped[date | None] = mapped_column(Date)
+    source_domain: Mapped[str | None] = mapped_column(String(256), index=True)
+    source_type: Mapped[str | None] = mapped_column(String(32))  # tavily / rss / upload
+    keyword_id: Mapped[str | None] = mapped_column(String(32), index=True)
+
+    # Null for paid / restricted content: only link + summary are kept.
+    extracted_text: Mapped[str | None] = mapped_column(Text)
+
+    relevance_score: Mapped[float | None] = mapped_column(Float)
+    relevance_reason: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(64))      # Market Trend / Competitors / Technology
+    subcategory: Mapped[str | None] = mapped_column(String(128))
+    library: Mapped[str | None] = mapped_column(String(64))       # Public source / Internal Insight
+    internal_only: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    status: Mapped[str] = mapped_column(String(32), default="new", index=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)  # 時間
+    run_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    step: Mapped[str] = mapped_column(String(64))                     # 步驟
+    keyword_id: Mapped[str | None] = mapped_column(String(32))        # 關鍵字 ID
+    source: Mapped[str | None] = mapped_column(String(256))           # 來源
+    result_count: Mapped[int | None] = mapped_column(Integer)         # 結果數量（找到）
+    kept_count: Mapped[int | None] = mapped_column(Integer)           # 留下
+    reason: Mapped[str | None] = mapped_column(Text)                  # 原因
+    input_tokens: Mapped[int | None] = mapped_column(Integer)         # tokens
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(16), default=STATUS_OK, index=True)
+    error: Mapped[str | None] = mapped_column(Text)                   # 錯誤
+
+
+# ---------- engine ----------
+
+_engines: dict[str, Engine] = {}
+
+
+def _resolve_url(url: str | None) -> str:
+    if url is None:
+        load_dotenv(PROJECT_ROOT / ".env")
+        url = os.getenv("DATABASE_URL") or DEFAULT_DB_URL
+    parsed = make_url(url)
+    if not parsed.drivername.startswith("sqlite"):
+        return url
+    if parsed.database in (None, "", ":memory:"):
+        return url
+    # Relative SQLite paths are relative to the project root, not the cwd.
+    # Build the string by hand: render_as_string() would encode "C:" as "C%3A".
+    db_path = Path(parsed.database)
+    if not db_path.is_absolute():
+        db_path = PROJECT_ROOT / db_path
+    return f"{parsed.drivername}:///{db_path.as_posix()}"
+
+
+def get_engine(url: str | None = None) -> Engine:
+    """Return a cached engine. Default: DATABASE_URL in .env, else <project>/mir.db."""
+    resolved = _resolve_url(url)
+    if resolved not in _engines:
+        engine = create_engine(resolved)
+        if engine.dialect.name == "sqlite":
+            @event.listens_for(engine, "connect")
+            def _sqlite_pragmas(dbapi_conn, _record):
+                cur = dbapi_conn.cursor()
+                cur.execute("PRAGMA journal_mode=WAL")  # dashboard can read while pipeline writes
+                cur.execute("PRAGMA foreign_keys=ON")
+                cur.close()
+        _engines[resolved] = engine
+    return _engines[resolved]
+
+
+def init_db(engine: Engine | None = None) -> Engine:
+    """Create tables if they do not exist. Safe to call many times."""
+    engine = engine or get_engine()
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def new_run_id() -> str:
+    return uuid.uuid4().hex
+
+
+# ---------- activity log ----------
+
+def _check_count(name: str, value: int | None) -> None:
+    if value is not None and (not isinstance(value, int) or value < 0):
+        raise ValueError(f"{name} 必須是 0 以上的整數，目前是 {value!r}")
+
+
+def log_activity(
+    step: str,
+    *,
+    run_id: str | None = None,
+    keyword_id: str | None = None,
+    source: str | None = None,
+    result_count: int | None = None,
+    kept_count: int | None = None,
+    reason: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cost_usd: float | None = None,
+    error: str | BaseException | None = None,
+    engine: Engine | None = None,
+) -> int:
+    """Write one activity_log row and return its id.
+
+    Pass `error` (a message or the exception itself) when the step failed;
+    status becomes "error". Key-like strings in reason/error are masked.
+    If the write itself fails, the exception is printed to stderr and
+    re-raised so the failure is never silent.
+    """
+    if not step or not step.strip():
+        raise ValueError("step 不能是空的")
+    for name, value in (("result_count", result_count), ("kept_count", kept_count),
+                        ("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+        _check_count(name, value)
+    if cost_usd is not None and cost_usd < 0:
+        raise ValueError(f"cost_usd 不能是負數，目前是 {cost_usd!r}")
+
+    if isinstance(error, BaseException):
+        error = f"{type(error).__name__}: {error}"
+
+    row = ActivityLog(
+        run_id=run_id,
+        step=step.strip(),
+        keyword_id=keyword_id,
+        source=source,
+        result_count=result_count,
+        kept_count=kept_count,
+        reason=redact(reason),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=cost_usd,
+        status=STATUS_ERROR if error else STATUS_OK,
+        error=redact(error),
+    )
+    engine = engine or get_engine()
+    try:
+        with Session(engine) as session, session.begin():
+            session.add(row)
+            session.flush()
+            return row.id
+    except Exception as exc:
+        print(f"[activity_log] 寫入失敗（step={step}）：{type(exc).__name__}: {redact(str(exc))}",
+              file=sys.stderr)
+        raise
+
+
+def recent_activity(limit: int = 100, run_id: str | None = None,
+                    engine: Engine | None = None) -> list[ActivityLog]:
+    """Newest first. Used by tests now and by the dashboard later."""
+    engine = engine or get_engine()
+    stmt = select(ActivityLog).order_by(ActivityLog.id.desc()).limit(limit)
+    if run_id:
+        stmt = stmt.where(ActivityLog.run_id == run_id)
+    with Session(engine, expire_on_commit=False) as session:
+        return list(session.scalars(stmt))

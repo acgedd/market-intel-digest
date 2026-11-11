@@ -16,6 +16,8 @@ venv/
 *.sqlite
 *.sqlite3
 *.db-journal
+*.db-wal
+*.db-shm
 
 # Frontend (stage 2)
 node_modules/

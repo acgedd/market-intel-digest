@@ -30,7 +30,7 @@
 1. （已完成）git init 與專案骨架。
 2. （已完成）使用者建立 `.env` 並填入 key。
 3. （已完成 2026-11-11）`keywords.py`：讀三個工作表，只取啟用 = Y。19 個測試通過。實際檔案：59 個主題（P1 40、P2 15、P3 4），產品線 9，排除與消歧 20。執行：`$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m mir.keywords`。尚未寫入動態紀錄（等 `db.py`）。
-4. `db.py`：SQLite 資料表（reports、activity_log）。
+4. （已完成 2026-11-11）`db.py`：reports、activity_log 兩張表；`log_activity()`、`recent_activity()`、`init_db()`、`new_run_id()`。錯誤訊息中像 API key 的字串會遮蔽；寫入失敗會印到 stderr 並拋出。21 個測試，全部 40 個測試通過。`mir.db` 已建立（含一筆 smoke_test 紀錄）。尚未 commit。
 5. `llm.py`：Claude 呼叫的包裝。
 6. 搜尋、擷取、去重、篩選、摘要，最後跑一次看能不能產出 10 篇。
 
