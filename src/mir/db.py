@@ -38,7 +38,9 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    inspect,
     select,
+    text,
 )
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -94,6 +96,7 @@ class Report(Base):
     source_type: Mapped[str | None] = mapped_column(String(32))  # tavily / rss / upload
     keyword_id: Mapped[str | None] = mapped_column(String(32), index=True)
 
+    snippet: Mapped[str | None] = mapped_column(Text)            # short excerpt from the search API
     # Null for paid / restricted content: only link + summary are kept.
     extracted_text: Mapped[str | None] = mapped_column(Text)
 
@@ -169,10 +172,26 @@ def get_engine(url: str | None = None) -> Engine:
 
 
 def init_db(engine: Engine | None = None) -> Engine:
-    """Create tables if they do not exist. Safe to call many times."""
+    """Create tables if they do not exist, and add columns added since. Safe to call many times."""
     engine = engine or get_engine()
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return engine
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """create_all() never alters existing tables; add new nullable columns by hand."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                if not col.nullable:
+                    raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
+                col_type = col.type.compile(engine.dialect)
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
 
 
 def new_run_id() -> str:

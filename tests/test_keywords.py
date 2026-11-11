@@ -35,9 +35,17 @@ DEFAULT_EX = [
     ["消歧", "CRA", "only with Cyber Resilience Act"],
     ["排除", "recruitment; hiring; 徵才", "HR content"],
 ]
+QR_HEADER = list(keywords.QUERY_RULE_COLUMNS)
+DEFAULT_QR = [
+    ["競品動態", "[競品名稱] + (new product | launch | 新品 | 併購)"],
+    ["產業展會", "[展會名稱] + (exhibitor | recap | 展後報導) + 年份(當年與次年)"],
+    ["市場趨勢", "[趨勢關鍵字] + (market report | forecast | 市場規模)"],
+    ["技術", "[技術關鍵字] + (industrial | OT | 工業) 以過濾消費性內容"],
+    ["日期", "預設只收錄過去 18 個月內發布"],
+]
 
 
-def make_workbook(path: Path, topics=None, pls=None, ex=None,
+def make_workbook(path: Path, topics=None, pls=None, ex=None, qr=None,
                   topic_header=None, skip_sheet=None) -> Path:
     wb = Workbook()
     wb.active.title = "說明"
@@ -45,6 +53,7 @@ def make_workbook(path: Path, topics=None, pls=None, ex=None,
         keywords.SHEET_TOPICS: (topic_header or TOPIC_HEADER, DEFAULT_TOPICS if topics is None else topics),
         keywords.SHEET_PRODUCT_LINES: (PL_HEADER, DEFAULT_PLS if pls is None else pls),
         keywords.SHEET_EXCLUSIONS: (EX_HEADER, DEFAULT_EX if ex is None else ex),
+        keywords.SHEET_QUERY_RULES: (QR_HEADER, DEFAULT_QR if qr is None else qr),
     }
     for name, (header, rows) in sheets.items():
         if name == skip_sheet:
@@ -90,6 +99,30 @@ def test_product_lines_and_exclusions(xlsx):
     assert cfg.product_lines[0].anchors_en == ("switch", "managed switch")
     assert cfg.exclusions[1].terms == ("recruitment", "hiring", "徵才")
     assert cfg.exclusions[0].kind == "消歧"
+
+
+def test_query_rules_modifiers_split_by_language(xlsx):
+    cfg = load_keyword_config(xlsx)
+    topic = cfg.topics[0]  # Market Trend
+    en, zh = cfg.modifiers_for(topic)
+    assert en == ("market report", "forecast")
+    assert zh == ("市場規模",)
+
+
+def test_date_window_read_from_rule(xlsx):
+    assert load_keyword_config(xlsx).date_window_months() == 18
+
+
+def test_date_window_default_when_no_number(tmp_path):
+    qr = DEFAULT_QR[:4] + [["日期", "只收最近的"]]
+    cfg = load_keyword_config(make_workbook(tmp_path / "k.xlsx", qr=qr))
+    assert cfg.date_window_months() == 12
+
+
+def test_missing_query_scope_raises(tmp_path):
+    path = make_workbook(tmp_path / "k.xlsx", qr=DEFAULT_QR[1:])  # no 競品動態
+    with pytest.raises(KeywordFileError, match="競品動態"):
+        load_keyword_config(path)
 
 
 def test_column_order_does_not_matter(tmp_path):

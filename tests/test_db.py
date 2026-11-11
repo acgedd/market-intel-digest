@@ -36,6 +36,17 @@ def test_activity_log_has_required_columns(engine):
     assert required <= cols
 
 
+def test_init_db_adds_new_columns_to_old_table(tmp_path):
+    from sqlalchemy import text
+    eng = db.get_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    with eng.begin() as conn:  # simulate a reports table created before `snippet` existed
+        conn.execute(text("CREATE TABLE reports (id INTEGER PRIMARY KEY, url VARCHAR(2048) UNIQUE, "
+                          "status VARCHAR(32), internal_only BOOLEAN, created_at DATETIME, updated_at DATETIME)"))
+    init_db(eng)
+    cols = {c["name"] for c in inspect(eng).get_columns("reports")}
+    assert {"snippet", "summary", "keyword_id"} <= cols
+
+
 def test_init_db_is_idempotent(engine):
     init_db(engine)
     init_db(engine)
