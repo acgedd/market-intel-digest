@@ -1,0 +1,218 @@
+"""Tests for mir.pipeline (whole run with fakes) and mir.review (review file and spot check)."""
+
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mir import db, llm
+from mir.__main__ import main as mir_main
+from mir.extract import PoliteFetcher
+from mir.keywords import KeywordConfig, ProductLine, QueryRule, Topic
+from mir.pipeline import run_pipeline
+from mir.review import locate, write_review
+from mir.settings import ExtractSettings, SearchSettings
+
+TODAY = date(2026, 11, 11)
+BODY = "Industrial Ethernet adoption keeps growing across factories and utilities. " * 5
+ARTICLE = f"""<html><head><title>TSN Report</title>
+<meta property="article:published_time" content="2026-03-04"></head>
+<body><article><h1>TSN Report</h1><p>{BODY}</p><p>{BODY}</p></article></body></html>"""
+
+
+def topic(id_, category):
+    return Topic(id=id_, category=category, subcategory="", topic_en=id_, topic_zh=id_,
+                 keywords_en=("alpha",), keywords_zh=("甲",), priority="P1", product_lines=(),
+                 readers=(), note="")
+
+
+CONFIG = KeywordConfig(
+    topics=[topic("MT-01", "Market Trend")],
+    product_lines=[ProductLine("SW", "工業乙太網路交換器", "Industrial Ethernet Switch",
+                               ("industrial Ethernet switch",), ())],
+    exclusions=[],
+    query_rules=[QueryRule("市場趨勢", "[趨勢] + (market report | forecast | 市場規模)"),
+                 QueryRule("日期", "預設只收錄過去 12 個月內發布")])
+SEARCH_SETTINGS = SearchSettings(exclude_domains=("linkedin.com",), industrial_modifiers=("industrial",),
+                                 min_results_before_fallback=3)
+EXTRACT_SETTINGS = ExtractSettings(user_agent="MIR-Digest/0.1 (test)", robots_agent="MIR-Digest",
+                                   restricted_domains=("dataintelo.com",), min_interval_seconds=1.0,
+                                   timeout_seconds=5, max_download_mb=1, min_text_chars=50)
+
+
+class FakeTavily:
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), []
+
+    def search(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.responses.pop(0) if self.responses else {"results": []}
+
+
+def fake_fetcher(routes):
+    def handler(request):
+        if str(request.url).endswith("/robots.txt"):
+            return httpx.Response(404)
+        return routes.get(str(request.url), httpx.Response(404))
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+    return PoliteFetcher(EXTRACT_SETTINGS, httpx.Client(transport=httpx.MockTransport(handler)),
+                         clock=lambda: clock.now, sleep=sleep,
+                         resolver=lambda host, port, **_: [(None, None, None, "", ("93.184.216.34", port))])
+
+
+class FakeMessages:
+    def __init__(self, model, texts):
+        self.model, self.texts, self.calls = model, list(texts), []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=self.texts.pop(0))], model=self.model,
+            stop_reason="end_turn", stop_details=None,
+            usage=SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0,
+                                  cache_creation_input_tokens=0))
+
+
+class FakeLLM:
+    """Haiku goes through client.messages, Sonnet through client.beta.messages."""
+    def __init__(self, haiku_texts, sonnet_texts):
+        self.messages = FakeMessages(llm.HAIKU, haiku_texts)
+        self.beta = SimpleNamespace(messages=FakeMessages(llm.SONNET, sonnet_texts))
+
+
+def verdict(relevance):
+    return json.dumps({"relevance": relevance, "reason": "測試", "topic_ids": ["MT-01"],
+                       "product_lines": ["SW"], "report_type": "研究報告"}, ensure_ascii=False)
+
+
+SUMMARY = json.dumps({
+    "summary": "報告指出工業乙太網路在工廠與公用事業的採用持續成長，對交換器需求有幫助。",
+    "key_points": ["工業乙太網路採用成長", "工廠是主要場域", "公用事業也在採用"],
+    "cited_numbers": [],
+    "readers": [{"reader": "研發", "reason": "技術趨勢"}]}, ensure_ascii=False)
+
+
+@pytest.fixture
+def engine(tmp_path):
+    return db.init_db(db.get_engine(f"sqlite:///{(tmp_path / 'p.db').as_posix()}"))
+
+
+def run(engine, tavily, llm_client, fetcher):
+    return run_pipeline(["MT-01"], engine=engine, config=CONFIG, search_settings=SEARCH_SETTINGS,
+                        search_client=tavily, llm_client=llm_client, fetcher=fetcher, today=TODAY)
+
+
+def test_new_report_goes_from_search_to_summary(engine):
+    tavily = FakeTavily([{"results": [
+        {"url": "https://news.example/a", "title": "TSN Report", "content": "snippet a",
+         "published_date": "2026-03-04"},
+        {"url": "https://dataintelo.com/b", "title": "Paid", "content": "paid snippet",
+         "published_date": "2026-06-01"}]}])
+    fetcher = fake_fetcher({"https://news.example/a": httpx.Response(
+        200, text=ARTICLE, headers={"content-type": "text/html"})})
+    client = FakeLLM([verdict("高"), verdict("低")], [SUMMARY])
+
+    s = run(engine, tavily, client, fetcher)
+
+    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要"]
+    assert all(x.error is None for x in s.steps) and s.failed == 0
+    steps = {x.name: x for x in s.steps}
+    assert steps["擷取"].count == 2 and "全文 1、付費 1" in steps["擷取"].detail
+    assert steps["篩選"].count == 2 and "高 1" in steps["篩選"].detail
+    assert steps["摘要"].count == 1 and "通過 1" in steps["摘要"].detail
+    assert s.cost_usd == pytest.approx(steps["篩選"].cost_usd + steps["摘要"].cost_usd) and s.cost_usd > 0
+
+    with Session(engine) as session:
+        reports = {r.url: r for r in session.scalars(select(db.Report))}
+    a = reports["https://news.example/a"]
+    assert a.status == db.STATUS_SUMMARIZED and a.summary_basis == db.BASIS_FULL_TEXT
+    assert reports["https://dataintelo.com/b"].extracted_text is None     # paid page never downloaded
+
+    logged = [row.step for row in db.recent_activity(run_id=s.run_id, engine=engine, limit=200)]
+    assert logged.count("pipeline_step") == 6 and "pipeline_run" in logged
+    for step in ("search_run", "extract_run", "date_check_run", "filter_run", "summarize_run"):
+        assert step in logged
+
+
+def test_no_new_reports_skips_paid_steps(engine):
+    client = FakeLLM([], [])
+    s = run(engine, FakeTavily([{"results": []}]), client, fake_fetcher({}))
+    steps = {x.name: x for x in s.steps}
+    assert steps["篩選"].skipped and steps["摘要"].skipped and s.cost_usd == 0
+    assert client.messages.calls == [] and client.beta.messages.calls == []
+
+
+def test_failing_step_is_logged_and_later_steps_skipped(engine):
+    class Broken:
+        def search(self, **_):
+            raise type("InvalidAPIKeyError", (Exception,), {})("bad key")
+    s = run(engine, Broken(), FakeLLM([], []), fake_fetcher({}))
+    steps = {x.name: x for x in s.steps}
+    assert steps["搜尋"].error and "SearchError" in steps["搜尋"].error
+    assert all(steps[n].skipped for n in ("擷取", "日期檢查", "篩選", "摘要"))
+    assert s.failed >= 1
+    run_row = [r for r in db.recent_activity(run_id=s.run_id, engine=engine) if r.step == "pipeline_run"][0]
+    assert run_row.status == "error"
+
+
+def test_cli_without_command_prints_help(capsys):
+    assert mir_main([]) == 2
+    assert "run" in capsys.readouterr().out
+
+
+# ---------- review file ----------
+
+def add_summarized(engine, *, text, basis="full_text", numbers=(), relevance="高"):
+    with Session(engine) as session, session.begin():
+        session.add(db.Report(
+            url=f"https://r.example/{len(text)}/{basis}", title="Report", source_domain="r.example",
+            status=db.STATUS_SUMMARIZED, relevance_level=relevance, relevance_reason="理由",
+            extract_status="ok" if basis == "full_text" else "restricted",
+            extracted_text=text if basis == "full_text" else None, snippet="snip",
+            summary="摘要內容", key_points=json.dumps(["重點一"], ensure_ascii=False),
+            cited_numbers=json.dumps([{"number": n, "quote": q} for n, q in numbers], ensure_ascii=False),
+            readers=json.dumps([{"reader": "主管", "reason": "市場規模"}], ensure_ascii=False),
+            library="Public source", category="Market Trend", summary_basis=basis, summary_check="ok"))
+
+
+def test_locate_finds_quote_and_number_with_thousands_separator():
+    text = "Intro.\nShipments   passed 1,250,000 units in 2025. Growth was 7.2%."
+    loc = locate("1250000", "Shipments passed 1,250,000 units in 2025.", text, 30000)
+    assert loc.quote_at == text.index("Shipments") and loc.number_at == text.index("1,250,000")
+    assert loc.note == "找到"
+    assert locate("7.2", "Growth was 7.2%.", text, 30000).number_at == text.index("7.2")
+
+
+def test_locate_reports_missing_quote_and_number():
+    text = "Growth was 7.2% in 2025."
+    assert locate("9", "Growth was 9%.", text, 30000).note == "引用句在全文中找不到"
+    assert "不在引用句裡" in locate("9", "Growth was 7.2%", text, 30000).note
+    assert "超過" in locate("2025", "in 2025", text, 5).note
+
+
+def test_review_file_lists_reports_and_spot_check(engine, tmp_path):
+    full = "The market reached USD 5.8 billion in 2025, a CAGR of 7.2%."
+    add_summarized(engine, text=full, numbers=(("5.8", "The market reached USD 5.8 billion in 2025"),))
+    add_summarized(engine, text="x", basis="snippet_only", relevance="中")
+    out = tmp_path / "review.md"
+    _, n, seed = write_review(out, sample=3, seed=7, engine=engine)
+    text = out.read_text(encoding="utf-8")
+    assert n == 2 and seed == 7
+    assert "來源連結：https://r.example/" in text and "只有摘要" in text and "Market Trend" in text
+    assert "主管：市場規模" in text and "5.8：「The market reached USD 5.8 billion in 2025」" in text
+    assert "# 抽查" in text and "1 個引用數字中，1 個在原文找到位置" in text
+    assert f"| 5.8 | 0 | {full.index('5.8')} | 找到 |" in text
+
+
+def test_locate_number_after_full_width_comma():
+    text = "分階段實施：2026 年起通報，2027 年起全面合規。"
+    loc = locate("2027", "2026 年起通報，2027 年起全面合規。", text, 30000)
+    assert loc.number_at == text.index("2027")
+    assert locate("250", "passed 1,250 units", "passed 1,250 units", 30000).number_at is None

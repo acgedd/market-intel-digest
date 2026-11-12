@@ -1,0 +1,191 @@
+"""Write output/review_stage1.md: every summarized report in one file for a person to check.
+
+Per report: title, source link, relevance, basis (full text / snippet only),
+summary and key points, cited numbers with their quotes, SharePoint category,
+readers with reasons, and the number-check result.
+
+At the end: a spot check. A few random full-text summaries are picked, and
+for every cited number the code finds the quote in the stored full text and
+prints its character position and the text around it. Nothing is sent to an
+AI; this costs nothing. output/ is in .gitignore (it holds report content).
+
+Run: python -m mir review                  (3 random full-text reports in the spot check)
+     python -m mir review --sample 5 --seed 42
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import re
+import sys
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, PROJECT_ROOT,
+                    STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity)
+
+OUTPUT_PATH = PROJECT_ROOT / "output" / "review_stage1.md"
+RELEVANCE_ORDER = {"高": 0, "中": 1, "低": 2, "無關": 3}
+BASIS_LABEL = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要（搜尋摘要）"}
+CHECK_LABEL = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}
+CONTEXT_CHARS = 60
+_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+
+
+def _json(value: str | None) -> list:
+    return json.loads(value) if value else []
+
+
+def _md(text: str | None) -> str:
+    """One line, safe inside a Markdown table cell."""
+    return " ".join((text or "").split()).replace("|", "\\|")
+
+
+def summarized_reports(session: Session) -> list[Report]:
+    rows = list(session.scalars(select(Report).where(Report.status == STATUS_SUMMARIZED)))
+    return sorted(rows, key=lambda r: (RELEVANCE_ORDER.get(r.relevance_level, 9), r.id))
+
+
+def report_section(r: Report) -> list[str]:
+    lines = [f"## #{r.id} {_md(r.title) or '（無標題）'}", ""]
+    lines.append(f"- 來源連結：{r.url}")
+    lines.append(f"- 發布者／日期：{_md(r.publisher or r.source_domain)}／"
+                 f"{r.published_at.isoformat() if r.published_at else '日期不明'}")
+    lines.append(f"- 相關度：{r.relevance_level}（{_md(r.relevance_reason)}）")
+    lines.append(f"- 依據：{BASIS_LABEL.get(r.summary_basis, r.summary_basis or '-')}")
+    check = CHECK_LABEL.get(r.summary_check, r.summary_check or "-")
+    lines.append(f"- 數字檢查：{check}" + (f"（{_md(r.summary_check_note)}）" if r.summary_check_note else ""))
+    cat = f"{r.library or '-'} / {r.category or '-'}"
+    if r.subcategory:
+        cat += f"（子題：{_md(r.subcategory)}）"
+    if r.category_note:
+        cat += f"［{_md(r.category_note)}］"
+    lines.append(f"- 分類：{cat}")
+    lines += ["", f"**摘要**（{len(r.summary or '')} 字）", "", _md(r.summary), "", "**重點**", ""]
+    lines += [f"- {_md(p)}" for p in _json(r.key_points)]
+    lines += ["", "**引用數字與原句**", ""]
+    lines += [f"- {_md(c['number'])}：「{_md(c['quote'])}」" for c in _json(r.cited_numbers)] or ["- （無）"]
+    lines += ["", "**適合的讀者**", ""]
+    lines += [f"- {x['reader']}：{_md(x['reason'])}" for x in _json(r.readers)]
+    lines += ["", "---", ""]
+    return lines
+
+
+# ---------- spot check ----------
+
+@dataclass
+class Located:
+    number: str
+    quote: str
+    quote_at: int | None      # character position of the quote in the stored full text
+    number_at: int | None     # character position of the number in the stored full text
+    context: str
+    note: str
+
+
+def _norm_with_map(text: str) -> tuple[str, list[int]]:
+    """NFKC, straight quotes, whitespace collapsed; plus the original index of every kept character."""
+    out, pos, prev_space = [], [], False
+    for i, ch in enumerate(text):
+        for c in unicodedata.normalize("NFKC", ch).translate(_QUOTES):
+            if c.isspace():
+                if prev_space:
+                    continue
+                c, prev_space = " ", True
+            else:
+                prev_space = False
+            out.append(c)
+            pos.append(i)
+    return "".join(out), pos
+
+
+def locate(number: str, quote: str, full_text: str, seen_limit: int) -> Located:
+    norm_text, pos = _norm_with_map(full_text)
+    norm_quote = " ".join(unicodedata.normalize("NFKC", quote).translate(_QUOTES).split())
+    at = norm_text.find(norm_quote) if norm_quote else -1
+    if at < 0:
+        return Located(number, quote, None, None, "", "引用句在全文中找不到")
+    quote_start = pos[at]
+    digits = re.findall(r"\d+(?:\.\d+)?", unicodedata.normalize("NFKC", number).replace(",", ""))
+    number_at, note = None, ""
+    if digits:
+        # allow thousands separators in the source: 1250000 matches 1,250,000
+        target = r",?".join(re.escape(ch) for ch in digits[0]).replace(r",?\.,?", r"\.")
+        m = re.search(r"(?<!\d)(?<!\d[.,])" + target + r"(?!\d)", norm_text[at:at + len(norm_quote)])
+        if m:
+            number_at = pos[at + m.start()]
+        else:
+            note = f"數字 {number} 不在引用句裡"
+    else:
+        note = "引用數字欄位沒有阿拉伯數字"
+    anchor = number_at if number_at is not None else quote_start
+    context = " ".join(full_text[max(0, anchor - CONTEXT_CHARS):anchor + CONTEXT_CHARS].split())
+    if not note:
+        note = "找到" + ("" if quote_start < seen_limit else f"（位置超過送給 AI 的前 {seen_limit} 字）")
+    return Located(number, quote, quote_start, number_at, context, note)
+
+
+def spot_check(reports: list[Report], sample: int, seed: int, seen_limit: int) -> list[str]:
+    pool = [r for r in reports if r.summary_basis == BASIS_FULL_TEXT and r.extracted_text
+            and _json(r.cited_numbers)]
+    picked = sorted(random.Random(seed).sample(pool, min(sample, len(pool))), key=lambda r: r.id)
+    lines = ["# 抽查：引用數字對回原文位置", "",
+             f"從 {len(pool)} 篇有全文且有引用數字的摘要中，隨機抽 {len(picked)} 篇（seed={seed}，"
+             "同一個 seed 會抽到同樣的報告）。位置是資料庫存的全文中的第幾個字（從 0 起算）。", ""]
+    found = total = 0
+    for r in picked:
+        lines += [f"## #{r.id} {_md(r.title)}", "", f"- 來源連結：{r.url}",
+                  f"- 全文共 {len(r.extracted_text)} 字", "",
+                  "| 數字 | 引用句位置 | 數字位置 | 結果 | 原文前後文 |", "|---|---|---|---|---|"]
+        for c in _json(r.cited_numbers):
+            loc = locate(c["number"], c["quote"], r.extracted_text, seen_limit)
+            total += 1
+            found += loc.number_at is not None
+            lines.append(f"| {_md(loc.number)} | {loc.quote_at if loc.quote_at is not None else '-'} | "
+                         f"{loc.number_at if loc.number_at is not None else '-'} | {_md(loc.note)} | "
+                         f"…{_md(loc.context)}… |")
+        lines.append("")
+    lines.append(f"**抽查結果：{total} 個引用數字中，{found} 個在原文找到位置。**")
+    return lines
+
+
+def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None = None, engine=None,
+                 seen_limit: int = 30000) -> tuple[Path, int, int]:
+    engine = init_db(engine or get_engine())
+    seed = seed if seed is not None else random.SystemRandom().randrange(10_000)
+    with Session(engine) as session:
+        reports = summarized_reports(session)
+        counts = {k: sum(1 for r in reports if r.relevance_level == k) for k in RELEVANCE_ORDER}
+        snippet = sum(1 for r in reports if r.summary_basis == BASIS_SNIPPET_ONLY)
+        review = sum(1 for r in reports if r.summary_check == CHECK_NEEDS_REVIEW)
+        lines = ["# 階段 1 摘要檢查", "",
+                 f"產生時間：{datetime.now().strftime('%Y-%m-%d %H:%M')}。共 {len(reports)} 篇已摘要"
+                 f"（高 {counts['高']}、中 {counts['中']}）；只有摘要 {snippet} 篇；需人工確認 {review} 篇。",
+                 "", "依相關度（高、中）再依報告編號排序。", "", "---", ""]
+        for r in reports:
+            lines += report_section(r)
+        lines += spot_check(reports, sample, seed, seen_limit)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    log_activity("review_file", result_count=len(reports),
+                 reason=f"wrote {path.name} | spot check seed={seed} sample={sample}", engine=engine)
+    return path, len(reports), seed
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="python -m mir review", description="產生 output/review_stage1.md")
+    parser.add_argument("--sample", type=int, default=3, help="抽查幾篇（預設 3）")
+    parser.add_argument("--seed", type=int, help="隨機種子；同一個數字會抽到同樣的報告")
+    args = parser.parse_args(argv)
+    path, n, seed = write_review(sample=args.sample, seed=args.seed)
+    print(f"已寫入 {path}（{n} 篇，抽查 seed={seed}）")
+    return 0

@@ -234,6 +234,7 @@ def test_verdict_saved_and_irrelevant_filtered_out(engine):
     (verdict(topics=("XX-99",)), "不存在的主題 ID"),
     (verdict(lines=("ZZ",)), "不存在的產品線代碼"),
     (verdict(topics=()), "沒有對應的主題 ID"),
+    (verdict(relevance="中", topics=()), "沒有對應的主題 ID"),
     (json.dumps({"relevance": "高", "reason": "r", "topic_ids": ["MT-01"],
                  "product_lines": [], "report_type": "研究報告", "extra": 1}), "格式不符"),
 ])
@@ -369,3 +370,8 @@ def test_report_cannot_close_the_content_block(engine):
     _, user = sent(client)
     assert user.count("</report_content>") == 1          # only the template's own closing tag
     assert "[/report_content]" in user and "[REPORT_CONTENT]" in user
+
+
+def test_low_relevance_without_topic_is_accepted():
+    v = parse_verdict(verdict(relevance="低", topics=()), REL_CONFIG)
+    assert v.relevance == "低" and v.topic_ids == []

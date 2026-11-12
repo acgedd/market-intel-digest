@@ -202,7 +202,7 @@ def parse_verdict(text: str, config: KeywordConfig) -> FilterVerdict:
         raise VerdictError(f"AI 回傳不存在的主題 ID：{', '.join(bad_topics)}")
     if bad_lines:
         raise VerdictError(f"AI 回傳不存在的產品線代碼：{', '.join(bad_lines)}")
-    if verdict.relevance != "無關" and not verdict.topic_ids:
+    if verdict.relevance in ("高", "中") and not verdict.topic_ids:   # 低 / 無關 may have none
         raise VerdictError(f"相關度為「{verdict.relevance}」但沒有對應的主題 ID")
     return verdict
 
