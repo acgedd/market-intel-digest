@@ -298,6 +298,21 @@ def test_pdf_decompression_bomb_is_failed():
     assert out.status == "failed" and out.reason.startswith("PDF:")
 
 
+def test_pdf_total_decoded_size_is_limited():
+    # three pages, each 0.6 MB decoded (under the 1 MB per-stream limit, 1.8 MB in total)
+    import io
+    from pypdf import PdfReader, PdfWriter
+    page_pdf = pdf_with_flate_stream(b"BT ET" + b" " * (600 * 1024))
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_page(PdfReader(io.BytesIO(page_pdf)).pages[0])
+    buf = io.BytesIO()
+    writer.write(buf)
+    settings = ExtractSettings(**{**SETTINGS.__dict__, "pdf_max_decompressed_mb": 1})
+    out = extract.parse_pdf_isolated(buf.getvalue(), "https://a.com/many.pdf", settings)
+    assert out.status == "failed" and "in total" in out.reason
+
+
 def test_same_pdf_parses_with_default_limit():
     out = extract.parse_pdf_isolated(pdf_with_flate_stream(b"BT /F1 12 Tf 20 700 Td (Hello) Tj ET" + b" " * 1000),
                                      "https://a.com/ok.pdf", SETTINGS)

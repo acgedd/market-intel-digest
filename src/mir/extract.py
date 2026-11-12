@@ -295,13 +295,18 @@ def parse_pdf(body: bytes, url: str, *, max_pages: int | None = None,
     pages = len(reader.pages)
     if max_pages and pages > max_pages:
         raise PdfLimitError(f"PDF has {pages} pages (limit {max_pages}), not parsed")
-    parts = []
+    parts, decoded_total = [], 0
     for page in reader.pages:
         # extract_text() swallows decode-limit errors and returns "", so decode the
         # content stream first: a decompression bomb then fails with a clear reason.
         contents = page.get_contents()
         if contents is not None:
-            contents.get_data()
+            decoded_total += len(contents.get_data())
+            # The same limit also applies to the whole document, so many pages that
+            # are each under the limit cannot add up to an unbounded amount.
+            if max_stream_bytes and decoded_total > max_stream_bytes:
+                raise PdfLimitError(f"PDF content expands to more than "
+                                    f"{max_stream_bytes // (1024 * 1024)} MB in total, not parsed")
         parts.append(page.extract_text() or "")
     text = _clean("\n\n".join(parts))
     meta = reader.metadata
