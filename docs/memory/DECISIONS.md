@@ -41,3 +41,10 @@
 | 2026-11-11 | 日期檢查放在 `filter.py`、呼叫 Haiku 之前，用程式判斷：超過 12 個月標 excluded（原因「發布超過 12 個月」）；展會（EV 開頭或 Industry Event）保留 24 個月（當屆與前一屆）；抓不到日期標 date_status=unknown（日期不明）並保留 | 使用者決定；不花 AI 費用 |
 | 2026-11-11 | 發布日期來源順序：Tavily → 網頁中繼資料（trafilatura）→ htmldate 深度搜尋；PDF 用建立日期。發布單位用網站名稱，抓不到填網域 | 不自行推測；動態紀錄記下日期來源 |
 | 2026-11-11 | 擷取加 SSRF 防護：每次連線前（含轉址與 robots.txt）只允許 http/https，且網域解析出的 IP 必須是公開位址，否則標 blocked（internal address）。尚未防 DNS rebinding（檢查與連線之間 IP 被換掉），部署到 Agent37 前再評估 | 自動安全審查提出；網址來自搜尋結果與轉址，系統跑在伺服器上，不能被導向內網或雲端中繼資料服務 |
+| 2026-11-12 | Haiku 篩選輸入：標題、發布者、日期（或「日期不明」）、搜尋主題 ID，加全文前 8,000 字；付費、被擋、失敗的報告只送搜尋摘要，標 filter_basis=snippet_only（只有摘要）。長度上限、輸出上限、單次花費上限（US$1）、prompt 版本放 `config/filter.toml` | 使用者決定；全文仍完整存在資料庫 |
+| 2026-11-12 | 篩選 prompt 檔名帶版本（`prompts/filter_v1.md` 與 `filter_v1_input.md`）；消歧、排除、產品線、主題、報告型態規則在執行時從關鍵字清單 Excel 填入；附 3 個正例與 3 個反例 | 使用者要求；client 改 Excel 即生效；比賽評 Prompt 設計 |
+| 2026-11-12 | 篩選輸出用 structured outputs（JSON schema，主題 ID 與產品線限定 Excel 裡的值），再用 Pydantic 驗證：相關度（高/中/低/無關）、一句理由、主題 ID、產品線、報告型態（研究報告/新聞稿/產品頁）。驗證失敗記錯誤，報告保持未篩選，下次重跑 | 使用者要求；失敗不能靜默略過 |
+| 2026-11-12 | 判「無關」的報告改 status=filtered_out（原因「AI 判定無關：理由」），不刪除；高、中、低留在 new 等摘要 | 與 excluded 相同做法，可追溯 |
+| 2026-11-12 | 單次篩選累計花費達 `max_cost_usd_per_run`（US$1）就停止並記錄，等人決定 | 使用者要求超過 US$1 停下來問 |
+| 2026-11-12 | 之後的 summarize：只有摘要的報告，摘要只能根據 snippet 寫，畫面要標示；數字檢查只跟 snippet 比對 | 使用者決定（尚未實作） |
+| 2026-11-12 | `--retry-failed` 放進排程，但只重試逾時、5xx、連線錯誤；403、robots、restricted 不重試；同一篇最多 3 次，超過標「永久失敗」並記錄原因。排程在階段 2，屆時一起改 extract.py | 使用者決定（尚未實作） |

@@ -1,0 +1,18 @@
+# Relevance filter settings (Haiku). The client may edit this file.
+
+# Only the first N characters of a report's full text are sent to the AI.
+# The full text in the database is never cut. Keeps cost low; Haiku 5.5 costs
+# 5x when one request exceeds 100,000 tokens.
+max_input_chars = 8000
+
+# Upper limit for the AI's answer. Includes Haiku's thinking tokens, so keep
+# well above the size of the JSON answer (600 was too small for some reports).
+max_output_tokens = 1500
+
+# The run stops once this much (US$) has been spent in one run,
+# so a person can check before spending more.
+max_cost_usd_per_run = 1.0
+
+# Prompt file in src/mir/prompts/ (filter_v2.md + filter_v2_input.md).
+# Change this to switch to a new prompt version.
+prompt_version = "filter_v2"

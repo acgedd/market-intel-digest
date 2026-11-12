@@ -16,7 +16,10 @@ For every report with status "new" that has not been extracted yet:
    otherwise "blocked" ("internal address"). Known gap: the address is not
    pinned, so DNS rebinding between check and connect is not prevented.
 4. HTML -> trafilatura (text, site name, publish date; htmldate as fallback).
-   PDF  -> pypdf, in memory only (the file is never saved).
+   PDF  -> pypdf, in memory only (the file is never saved), in a separate
+   process with limits from config/extract.toml: max pages, parse time, and
+   decompressed size per stream (stops decompression bombs). Over a limit
+   -> "failed" with the reason. Download size is capped by max_download_mb.
 5. Store text (full, not truncated), publisher, publish date, final URL and
    extraction time. Anything that goes wrong is stored in extract_error and
    logged; nothing is skipped silently.
@@ -35,6 +38,7 @@ from __future__ import annotations
 import argparse
 import io
 import ipaddress
+import multiprocessing
 import re
 import socket
 import sys
@@ -259,13 +263,47 @@ def parse_html(body: bytes, url: str, today: date) -> Outcome:
                    title=(doc.title if doc else None) or None, final_url=url, content_type="html")
 
 
-def parse_pdf(body: bytes, url: str) -> Outcome:
+# pypdf 7 Configuration fields that cap how large one stream may grow when decoded.
+_PYPDF_OUTPUT_LIMITS = (
+    "zlib_maximum_output_length", "lzw_maximum_output_length", "jbig2_maximum_output_length",
+    "run_length_maximum_output_length", "brotli_maximum_output_length",
+    "array_based_stream_maximum_output_length", "maximum_declared_stream_length",
+    "image_maximum_buffer_size",
+)
+
+
+class PdfLimitError(ValueError):
+    """The PDF is over a safety limit in config/extract.toml."""
+
+
+def parse_pdf(body: bytes, url: str, *, max_pages: int | None = None,
+              max_stream_bytes: int | None = None) -> Outcome:
+    """Parse a PDF in memory. Raises on a broken PDF or one over the limits.
+
+    The decode limits are set for the current execution context only; call this
+    through parse_pdf_isolated so they apply to the child process.
+    """
+    import pypdf
     from pypdf import PdfReader
 
+    if max_stream_bytes:
+        # pypdf raises LimitReachedError instead of decompressing beyond this size.
+        pypdf.overwrite_configuration(**{name: max_stream_bytes for name in _PYPDF_OUTPUT_LIMITS})
     reader = PdfReader(io.BytesIO(body))
     if reader.is_encrypted and not reader.decrypt(""):
         raise ValueError("PDF is password-protected")
-    text = _clean("\n\n".join(page.extract_text() or "" for page in reader.pages))
+    pages = len(reader.pages)
+    if max_pages and pages > max_pages:
+        raise PdfLimitError(f"PDF has {pages} pages (limit {max_pages}), not parsed")
+    parts = []
+    for page in reader.pages:
+        # extract_text() swallows decode-limit errors and returns "", so decode the
+        # content stream first: a decompression bomb then fails with a clear reason.
+        contents = page.get_contents()
+        if contents is not None:
+            contents.get_data()
+        parts.append(page.extract_text() or "")
+    text = _clean("\n\n".join(parts))
     meta = reader.metadata
     try:
         published = _to_date(meta.creation_date) if meta else None
@@ -275,6 +313,45 @@ def parse_pdf(body: bytes, url: str) -> Outcome:
     return Outcome(EXTRACT_OK, text=text, published_at=published,
                    date_source="PDF creation date" if published else None,
                    publisher=_host(url), title=title or None, final_url=url, content_type="pdf")
+
+
+def _pdf_worker(conn, body: bytes, url: str, max_pages: int, max_stream_bytes: int) -> None:
+    """Runs in a child process so a hostile PDF cannot hang or exhaust the main program."""
+    try:
+        conn.send(("ok", parse_pdf(body, url, max_pages=max_pages, max_stream_bytes=max_stream_bytes)))
+    except Exception as exc:  # noqa: BLE001 - reported back to the parent as a failure reason
+        conn.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        conn.close()
+
+
+def parse_pdf_isolated(body: bytes, url: str, settings: ExtractSettings) -> Outcome:
+    """parse_pdf in a separate process with a time limit. Never raises."""
+    ctx = multiprocessing.get_context("spawn")
+    receiver, sender = ctx.Pipe(duplex=False)
+    max_stream = int(settings.pdf_max_decompressed_mb * 1024 * 1024)
+    proc = ctx.Process(target=_pdf_worker, daemon=True,
+                       args=(sender, body, url, settings.max_pdf_pages, max_stream))
+    proc.start()
+    sender.close()
+    try:
+        if not receiver.poll(settings.pdf_parse_timeout_seconds):
+            return Outcome(EXTRACT_FAILED, f"PDF parsing took longer than "
+                                           f"{settings.pdf_parse_timeout_seconds:g}s, stopped",
+                           final_url=url, content_type="pdf")
+        kind, value = receiver.recv()
+    except (EOFError, OSError):
+        proc.join(5)
+        return Outcome(EXTRACT_FAILED, f"PDF parser stopped unexpectedly (exit code {proc.exitcode}); "
+                                       "possibly out of memory", final_url=url, content_type="pdf")
+    finally:
+        receiver.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
+    if kind == "error":
+        return Outcome(EXTRACT_FAILED, f"PDF: {value}", final_url=url, content_type="pdf")
+    return value
 
 
 def _kind(content_type: str, body: bytes) -> str | None:
@@ -298,7 +375,9 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date) -> Outcome:
             return early
         kind = _kind(content_type, body)
         if kind == "pdf":
-            outcome = parse_pdf(body, final_url)
+            outcome = parse_pdf_isolated(body, final_url, fetcher.settings)
+            if outcome.status != EXTRACT_OK:
+                return outcome
         elif kind == "html":
             outcome = parse_html(body, final_url, today)
         elif kind == "text":
