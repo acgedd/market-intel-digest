@@ -59,7 +59,7 @@ from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, DATE_OK, DATE_TOO_OLD, 
                     get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import SCOPE_REPORT_TYPE, KeywordConfig, load_keyword_config
 from mir.llm import LLMError, call_haiku
-from mir.prompts import load_prompt
+from mir.prompts import load_prompt, neutralize_tags
 from mir.search import EVENT_CATEGORY, months_ago
 from mir.settings import FilterSettings, load_filter_settings
 
@@ -254,12 +254,12 @@ def build_user_prompt(r: Report, basis: str, content: str, version: str, max_cha
         label = SNIPPET_ONLY_LABEL
     return load_prompt(
         f"{version}_input",
-        title=r.title or "（無標題）",
-        publisher=r.publisher or r.source_domain or "（不明）",
+        title=neutralize_tags(r.title or "（無標題）"),
+        publisher=neutralize_tags(r.publisher or r.source_domain or "（不明）"),
         published=r.published_at.isoformat() if r.published_at else DATE_UNKNOWN_NOTE,
         keyword_id=r.keyword_id or "（不明）",
         basis=label,
-        content=content,
+        content=neutralize_tags(content),
     )
 
 

@@ -48,3 +48,12 @@
 | 2026-11-12 | 單次篩選累計花費達 `max_cost_usd_per_run`（US$1）就停止並記錄，等人決定 | 使用者要求超過 US$1 停下來問 |
 | 2026-11-12 | 之後的 summarize：只有摘要的報告，摘要只能根據 snippet 寫，畫面要標示；數字檢查只跟 snippet 比對 | 使用者決定（尚未實作） |
 | 2026-11-12 | `--retry-failed` 放進排程，但只重試逾時、5xx、連線錯誤；403、robots、restricted 不重試；同一篇最多 3 次，超過標「永久失敗」並記錄原因。排程在階段 2，屆時一起改 extract.py | 使用者決定（尚未實作） |
+| 2026-11-12 | 篩選 prompt 改 filter_v2：「研究機構或分析師的報告（市場研究、趨勢、預測、白皮書），且內容直接對應至少一個主題 ID」一律為「高」，不需要提到產品線；理由改為 80 字以內，不做硬性驗證。v1 保留供追溯，85 篇全部用 v2 重新篩選 | 使用者決定；通用規則，不為單篇調整 |
+| 2026-11-12 | 篩選輸出上限 600 改 1500 tokens | Haiku 5.5 預設開 thinking，思考 token 也算輸出，600 會截斷 |
+| 2026-11-12 | Prompt caching：固定內容（規則、範例、Excel 表格）放 system 並設 cache_control，每篇報告放 user message；activity_log 新增 cache_read_tokens、cache_write_tokens，reason 記估計節省金額 | 使用者要求；篩選 85 篇省約 US$0.07 |
+| 2026-11-12 | PDF 安全上限放 `config/extract.toml`：頁數 300、解析逾時 60 秒、每個串流與整份文件解壓後各 50 MB；PDF 在子程序解析，超過就標 failed 並寫原因。下載大小上限沿用 30 MB。DNS rebinding 維持部署前處理 | 使用者決定；自動安全審查提出壓縮炸彈與總量問題 |
+| 2026-11-12 | 報告內容填入 prompt 前，把 `<report_content>`、`<source_text>` 標籤改成方括號，避免內容跳出資料區塊（prompt injection 防護） | 自動安全審查提出 |
+| 2026-11-12 | summarize：對象為相關度高與中；claude-sonnet-5-5、effort medium；輸入上限 30,000 字；輸出摘要（150-250 字，不硬性驗證）、3-5 重點、引用數字（附原文句）、讀者（業務/研發/PM/主管，各附理由）；設定放 `config/summarize.toml` | 使用者決定 |
+| 2026-11-12 | 數字檢查用程式：摘要、重點、讀者理由中的每個數字都必須出現在 AI 看到的原文（標題加內容；只有摘要的報告就是 snippet）；引用句必須逐字出現在原文且含該數字。不過就重寫一次，還不過標 summary_check=needs_review（需人工確認）並記下問題 | 使用者決定；硬性規則 2 |
+| 2026-11-12 | 只有摘要的報告，摘要開頭由程式加「【僅依搜尋摘要】」 | 使用者決定；由程式加比交給 AI 可靠 |
+| 2026-11-12 | SharePoint 分類由程式依主題類別對照：搜尋來的一律 Public source；Market Trend→Market Trend、Key Competitor→Competitors、Technology→Technology、Industry Event→Market Trend（註記「待確認 Q3」）。主題以搜尋主題為主（篩選也確認時），否則用篩選的第一個主題。對照表放 `config/summarize.toml`，Q3 確定後 client 自己改 | 使用者決定 |

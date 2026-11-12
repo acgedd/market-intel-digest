@@ -75,6 +75,11 @@ BASIS_FULL_TEXT = "full_text"        # first N chars of the extracted text
 BASIS_SNIPPET_ONLY = "snippet_only"  # 只有摘要: search snippet only (paid, blocked or failed page)
 STATUS_FILTERED_OUT = "filtered_out"
 
+# Summary step (reports.summary_check)
+STATUS_SUMMARIZED = "summarized"
+CHECK_OK = "ok"
+CHECK_NEEDS_REVIEW = "needs_review"   # 需人工確認: numbers still not found after one rewrite
+
 # Strings that look like API keys are masked before they reach the log.
 _SECRET_PATTERNS = [
     re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
@@ -146,6 +151,18 @@ class Report(Base):
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     filter_error: Mapped[str | None] = mapped_column(Text)           # last failure; cleared on success
+
+    # Summary (Sonnet). summary / category / subcategory / library above hold the main results.
+    key_points: Mapped[str | None] = mapped_column(Text)        # JSON list of strings
+    cited_numbers: Mapped[str | None] = mapped_column(Text)     # JSON list of {"number", "quote"}
+    readers: Mapped[str | None] = mapped_column(Text)           # JSON list of {"reader", "reason"}
+    category_note: Mapped[str | None] = mapped_column(String(64))       # e.g. 待確認 Q3
+    summary_basis: Mapped[str | None] = mapped_column(String(16))       # full_text / snippet_only
+    summary_check: Mapped[str | None] = mapped_column(String(16), index=True)  # ok / needs_review
+    summary_check_note: Mapped[str | None] = mapped_column(Text)        # numbers not found in the source
+    summary_prompt_version: Mapped[str | None] = mapped_column(String(32))
+    summarized_at: Mapped[datetime | None] = mapped_column(DateTime)    # UTC
+    summary_error: Mapped[str | None] = mapped_column(Text)             # last failure; cleared on success
 
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out

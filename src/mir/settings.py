@@ -3,6 +3,7 @@
 - config/search.toml  -> SearchSettings  (excluded domains, Technology modifiers, fallback threshold)
 - config/extract.toml -> ExtractSettings (User-Agent, restricted sites, politeness, limits)
 - config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
+- config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping)
 
 Report terms are not here: they come from the keyword workbook (查詢組合規則 > 報告型態).
 Invalid or missing settings raise SettingsError with the file and key name.
@@ -19,6 +20,9 @@ from mir.db import PROJECT_ROOT
 SEARCH_SETTINGS_PATH = PROJECT_ROOT / "config" / "search.toml"
 EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
+SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
+SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology")
+EFFORT_LEVELS = ("low", "medium", "high")
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
 
 
@@ -66,6 +70,19 @@ class FilterSettings:
     max_output_tokens: int
     max_cost_usd_per_run: float   # the run stops once this much has been spent
     prompt_version: str           # prompt file name in src/mir/prompts/, e.g. filter_v1
+
+
+@dataclass(frozen=True)
+class SummarizeSettings:
+    max_input_chars: int
+    max_output_tokens: int
+    effort: str
+    max_cost_usd_per_run: float
+    prompt_version: str
+    relevance_levels: tuple[str, ...]
+    library: str
+    subfolder_by_category: dict[str, str]   # workbook topic category -> SharePoint sub folder
+    subfolder_notes: dict[str, str]         # workbook topic category -> note (e.g. 待確認 Q3)
 
 
 # ---------- helpers ----------
@@ -181,4 +198,55 @@ def load_filter_settings(path: str | Path = FILTER_SETTINGS_PATH) -> FilterSetti
         max_output_tokens=max_out,
         max_cost_usd_per_run=_positive(data, "max_cost_usd_per_run", path),
         prompt_version=version,
+    )
+
+
+def _prompt_version(data: dict, path: Path) -> str:
+    version = _text(data, "prompt_version", path)
+    if not version.replace("_", "").isalnum():
+        raise SettingsError(f"{path.name}：prompt_version 只能用英數字和底線（例：summarize_v1）")
+    return version
+
+
+def _str_table(data: dict, key: str, path: Path) -> dict[str, str]:
+    table = data.get(key, {})
+    if not isinstance(table, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
+                                              for k, v in table.items()):
+        raise SettingsError(f"{path.name}：[{key}] 每一行都要是「\"名稱\" = \"文字\"」")
+    return {k.strip(): v.strip() for k, v in table.items()}
+
+
+def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> SummarizeSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    max_chars = _int(data, "max_input_chars", path)
+    if max_chars < 1000:
+        raise SettingsError(f"{path.name}：max_input_chars 至少要 1000")
+    max_out = _int(data, "max_output_tokens", path)
+    if max_out < 1000:
+        raise SettingsError(f"{path.name}：max_output_tokens 至少要 1000")
+    effort = _text(data, "effort", path)
+    if effort not in EFFORT_LEVELS:
+        raise SettingsError(f"{path.name}：effort 只能是 {' / '.join(EFFORT_LEVELS)}")
+    levels = _str_list(data, "relevance_levels", path, allow_empty=False)
+    bad = [x for x in levels if x not in ("高", "中", "低")]
+    if bad:
+        raise SettingsError(f"{path.name}：relevance_levels 只能是 高 / 中 / 低，不能是 {', '.join(bad)}")
+    mapping = _str_table(data, "subfolder_by_category", path)
+    if not mapping:
+        raise SettingsError(f"{path.name}：缺少 [subfolder_by_category]")
+    wrong = [v for v in mapping.values() if v not in SHAREPOINT_SUBFOLDERS]
+    if wrong:
+        raise SettingsError(f"{path.name}：子資料夾只能是 {' / '.join(SHAREPOINT_SUBFOLDERS)}，"
+                            f"不能是 {', '.join(wrong)}")
+    return SummarizeSettings(
+        max_input_chars=max_chars,
+        max_output_tokens=max_out,
+        effort=effort,
+        max_cost_usd_per_run=_positive(data, "max_cost_usd_per_run", path),
+        prompt_version=_prompt_version(data, path),
+        relevance_levels=levels,
+        library=_text(data, "library", path),
+        subfolder_by_category=mapping,
+        subfolder_notes=_str_table(data, "subfolder_notes", path),
     )

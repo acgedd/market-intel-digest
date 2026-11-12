@@ -1,0 +1,265 @@
+"""Tests for mir.summarize with a fake Sonnet client (no network, no cost)."""
+
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.orm import Session
+
+from mir import db, llm
+from mir.keywords import KeywordConfig, Topic
+from mir.settings import SummarizeSettings
+from mir.summarize import (SNIPPET_LABEL, SummaryOutput, check_numbers, main_topic_id, numbers_in,
+                           reset_summary, sharepoint_category, summarize_reports, with_snippet_label)
+
+
+def topic(id_, category, sub=""):
+    return Topic(id=id_, category=category, subcategory=sub, topic_en=id_, topic_zh=id_, keywords_en=(),
+                 keywords_zh=(), priority="P1", product_lines=(), readers=(), note="")
+
+
+CONFIG = KeywordConfig(
+    topics=[topic("MT-01", "Market Trend", "IT/OT Convergence"), topic("CP-04", "Key Competitor"),
+            topic("TE-01", "Technology", "Switch"), topic("EV-01", "Industry Event", "Industry Event")],
+    product_lines=[], exclusions=[])
+SETTINGS = SummarizeSettings(
+    max_input_chars=2000, max_output_tokens=16000, effort="medium", max_cost_usd_per_run=1.0,
+    prompt_version="summarize_v1", relevance_levels=("高", "中"), library="Public source",
+    subfolder_by_category={"Market Trend": "Market Trend", "Key Competitor": "Competitors",
+                           "Technology": "Technology", "Industry Event": "Market Trend"},
+    subfolder_notes={"Industry Event": "待確認 Q3"})
+
+SOURCE = ("The industrial Ethernet switch market is expected to reach USD 5.8 billion by 2030, "
+          "growing at a CAGR of 7.2%. Shipments passed 1,250,000 units in 2025.")
+
+
+def output(summary="報告預估市場到 2030 年達 5.8 billion 美元，年複合成長率 7.2%。" * 3,
+           points=("市場 2030 年達 5.8 billion 美元", "CAGR 7.2%", "2025 年出貨 1,250,000 台"),
+           numbers=(("5.8", "The industrial Ethernet switch market is expected to reach USD 5.8 billion "
+                            "by 2030, growing at a CAGR of 7.2%."),),
+           readers=(("主管", "市場規模預測"), ("PM", "產品規劃參考"))):
+    return json.dumps({"summary": summary, "key_points": list(points),
+                       "cited_numbers": [{"number": n, "quote": q} for n, q in numbers],
+                       "readers": [{"reader": r, "reason": why} for r, why in readers]}, ensure_ascii=False)
+
+
+# ---------- number check ----------
+
+def test_numbers_in_normalizes_commas_and_full_width():
+    assert numbers_in("出貨 1,250,000 台，成長 7.2%，２０３０ 年") == ["1250000", "7.2", "2030"]
+
+
+def test_number_check_passes_when_all_numbers_in_source():
+    assert check_numbers(SummaryOutput.model_validate_json(output()), SOURCE) == []
+
+
+@pytest.mark.parametrize("summary, problem", [
+    ("市場規模約 58 億美元，成長迅速。" * 3, "「58」"),          # converted unit
+    ("每年成長約 7%，市場持續擴大。" * 3, "「7」"),              # rounded
+    ("報告預估 2031 年市場持續成長。" * 3, "「2031」"),          # wrong year
+])
+def test_number_check_finds_numbers_not_in_source(summary, problem):
+    problems = check_numbers(SummaryOutput.model_validate_json(output(summary=summary)), SOURCE)
+    assert any(problem in p for p in problems)
+
+
+def test_number_check_covers_key_points_and_reader_reasons():
+    out = output(points=("A", "B", "成長 9.9%"), readers=(("業務", "有 300 個新案"),))
+    problems = check_numbers(SummaryOutput.model_validate_json(out), SOURCE)
+    assert any("9.9" in p for p in problems) and any("300" in p for p in problems)
+
+
+def test_quote_must_be_verbatim_and_contain_its_number():
+    translated = output(numbers=(("5.8", "工業乙太網路交換器市場到 2030 年達 58 億美元"),))
+    assert any("引用句不在原文中" in p
+               for p in check_numbers(SummaryOutput.model_validate_json(translated), SOURCE))
+    wrong = output(numbers=(("7.2", "Shipments passed 1,250,000 units in 2025."),))
+    assert any("不在它的引用句裡" in p
+               for p in check_numbers(SummaryOutput.model_validate_json(wrong), SOURCE))
+
+
+def test_quote_matches_despite_whitespace_and_curly_quotes():
+    src = "He said “growth”   reached 12% in 2026."
+    out = output(summary="成長達 12%，時間是 2026 年。" * 3, points=("12%", "2026", "成長"),
+                 numbers=(("12", 'He said "growth" reached 12% in 2026.'),))
+    assert check_numbers(SummaryOutput.model_validate_json(out), src) == []
+
+
+# ---------- SharePoint category ----------
+
+@pytest.mark.parametrize("topic_id, subfolder, note", [
+    ("MT-01", "Market Trend", None),
+    ("CP-04", "Competitors", None),
+    ("TE-01", "Technology", None),
+    ("EV-01", "Market Trend", "待確認 Q3"),
+    ("EV-99", "Market Trend", "待確認 Q3"),       # disabled event topic: by ID prefix
+])
+def test_category_mapping(topic_id, subfolder, note):
+    c = sharepoint_category(topic_id, CONFIG, SETTINGS)
+    assert c.library == "Public source" and c.subfolder == subfolder and c.note == note
+
+
+def test_unknown_topic_needs_manual_category():
+    c = sharepoint_category("XX-01", CONFIG, SETTINGS)
+    assert c.subfolder is None and "需人工分類" in c.note
+
+
+def test_main_topic_prefers_confirmed_search_topic():
+    assert main_topic_id(SimpleNamespace(keyword_id="TE-01", topic_ids="MT-01,TE-01")) == "TE-01"
+    assert main_topic_id(SimpleNamespace(keyword_id="EV-01", topic_ids="MT-03,MT-01")) == "MT-03"
+    assert main_topic_id(SimpleNamespace(keyword_id="MT-01", topic_ids=None)) == "MT-01"
+
+
+# ---------- snippet-only label ----------
+
+def test_snippet_label_added_once():
+    assert with_snippet_label("市場成長。", "snippet_only") == SNIPPET_LABEL + "市場成長。"
+    assert with_snippet_label("【僅依搜尋摘要】市場成長。", "snippet_only") == SNIPPET_LABEL + "市場成長。"
+    assert with_snippet_label("僅依搜尋摘要：市場成長。", "snippet_only") == SNIPPET_LABEL + "市場成長。"
+    assert with_snippet_label("市場成長。", "full_text") == "市場成長。"
+
+
+# ---------- full run with fake client ----------
+
+class FakeMessages:
+    def __init__(self, texts):
+        self.texts, self.calls = list(texts), []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=self.texts.pop(0))],
+            model=llm.SONNET, stop_reason="end_turn", stop_details=None,
+            usage=SimpleNamespace(input_tokens=3000, output_tokens=800,
+                                  cache_read_input_tokens=2500, cache_creation_input_tokens=0))
+
+
+class FakeClient:
+    def __init__(self, *texts):
+        self.beta = SimpleNamespace(messages=FakeMessages(texts))
+
+    @property
+    def calls(self):
+        return self.beta.messages.calls
+
+
+@pytest.fixture
+def engine(tmp_path):
+    return db.init_db(db.get_engine(f"sqlite:///{(tmp_path / 's.db').as_posix()}"))
+
+
+def add(engine, *, relevance="高", extract_status="ok", text=SOURCE, snippet="Snippet: CAGR 7.2% to 2030.",
+        keyword_id="MT-01", topic_ids="MT-01", title="Switch market"):
+    with Session(engine) as session, session.begin():
+        r = db.Report(url=f"https://a.com/{title}/{relevance}/{extract_status}", title=title,
+                      source_domain="a.com", keyword_id=keyword_id, topic_ids=topic_ids,
+                      published_at=date(2026, 6, 1), extract_status=extract_status, extracted_text=text,
+                      snippet=snippet, relevance_level=relevance, status="new")
+        session.add(r)
+        session.flush()
+        return r.id
+
+
+def get(engine, rid):
+    with Session(engine) as session:
+        return session.get(db.Report, rid)
+
+
+def run(engine, client, **kw):
+    return summarize_reports(CONFIG, SETTINGS, engine=engine, client=client, run_id="s1", **kw)
+
+
+def test_summary_saved_with_category_and_readers(engine):
+    rid = add(engine, keyword_id="EV-01", topic_ids="EV-01")
+    client = FakeClient(output())
+    s = run(engine, client)
+    r = get(engine, rid)
+    assert r.status == "summarized" and r.summary_check == "ok" and r.summary_basis == "full_text"
+    assert (r.library, r.category, r.category_note) == ("Public source", "Market Trend", "待確認 Q3")
+    assert [x["reader"] for x in json.loads(r.readers)] == ["主管", "PM"]
+    assert len(json.loads(r.key_points)) == 3 and json.loads(r.cited_numbers)[0]["number"] == "5.8"
+    call = client.calls[0]
+    assert call["model"] == llm.SONNET and call["output_config"]["effort"] == "medium"
+    assert call["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert call["output_config"]["format"]["type"] == "json_schema"
+    assert s.counts["ok"] == 1
+
+
+def test_snippet_only_report_uses_snippet_and_label(engine):
+    rid = add(engine, extract_status="restricted", text="SECRET FULL TEXT 999",
+              snippet="Snippet: CAGR 7.2% to 2030.")
+    out = output(summary="市場到 2030 年，年複合成長率 7.2%。" * 3, points=("7.2%", "2030", "成長"),
+                 numbers=(("7.2", "Snippet: CAGR 7.2% to 2030."),))
+    client = FakeClient(out)
+    run(engine, client)
+    user = client.calls[0]["messages"][0]["content"]
+    assert "SECRET FULL TEXT" not in user and "只有摘要" in user
+    r = get(engine, rid)
+    assert r.summary.startswith(SNIPPET_LABEL) and r.summary_basis == "snippet_only"
+    assert r.summary_check == "ok"
+
+
+def test_snippet_only_numbers_checked_against_snippet(engine):
+    # 5.8 is in neither the snippet nor the title: the full text is not used for checking
+    rid = add(engine, extract_status="blocked", text=SOURCE, snippet="Snippet: CAGR 7.2% to 2030.")
+    run(engine, FakeClient(output(), output()))
+    r = get(engine, rid)
+    assert r.summary_check == "needs_review" and "5.8" in r.summary_check_note
+
+
+def test_failed_number_check_rewrites_once_then_passes(engine):
+    rid = add(engine)
+    bad = output(summary="市場規模約 58 億美元。" * 5)
+    client = FakeClient(bad, output())
+    s = run(engine, client)
+    assert len(client.calls) == 2
+    assert "數字「58」不在原文中" in client.calls[1]["messages"][0]["content"]
+    r = get(engine, rid)
+    assert r.summary_check == "ok" and r.summary_check_note is None
+    assert s.rows[0].attempts == 2 and s.rows[0].cost_usd > 0
+
+
+def test_failing_twice_marks_needs_review(engine):
+    rid = add(engine)
+    bad = output(summary="市場規模約 58 億美元。" * 5)
+    run(engine, FakeClient(bad, bad))
+    r = get(engine, rid)
+    assert r.status == "summarized" and r.summary_check == "needs_review"
+    assert "58" in r.summary_check_note
+    log = db.recent_activity(run_id="s1", engine=engine)
+    assert any(a.step == "summarize_result" and "需人工確認" in a.reason for a in log)
+
+
+def test_invalid_output_is_error_and_report_stays_new(engine):
+    rid = add(engine)
+    run(engine, FakeClient(output(points=("only one",))))
+    r = get(engine, rid)
+    assert r.status == "new" and r.summary is None and "key_points" in r.summary_error
+
+
+def test_only_high_and_medium_are_summarized(engine):
+    add(engine, relevance="低", title="low")
+    add(engine, relevance="無關", title="none")
+    target = add(engine, relevance="中", title="mid")
+    s = run(engine, FakeClient(output()))
+    assert [r.report_id for r in s.rows] == [target]
+
+
+def test_calls_log_tokens_cache_and_cost(engine):
+    add(engine)
+    s = run(engine, FakeClient(output()))
+    log = db.recent_activity(run_id="s1", engine=engine)
+    call = next(a for a in log if a.step == "summarize")
+    assert call.cache_read_tokens == 2500 and call.cost_usd > 0
+    total = log[0]
+    assert total.step == "summarize_run" and total.cost_usd == pytest.approx(s.cost_usd)
+    assert "cache saved" in total.reason
+
+
+def test_reset_summary_allows_redo(engine):
+    rid = add(engine)
+    run(engine, FakeClient(output()))
+    assert reset_summary([rid], engine=engine) == 1
+    r = get(engine, rid)
+    assert r.status == "new" and r.summary is None and r.category is None

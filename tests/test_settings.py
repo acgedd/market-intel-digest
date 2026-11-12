@@ -4,8 +4,8 @@ import pytest
 
 from mir.prompts import PROMPT_DIR
 from mir.settings import (EXTRACT_SETTINGS_PATH, FILTER_SETTINGS_PATH, SEARCH_SETTINGS_PATH,
-                          SettingsError, load_extract_settings, load_filter_settings,
-                          load_search_settings)
+                          SUMMARIZE_SETTINGS_PATH, SettingsError, load_extract_settings,
+                          load_filter_settings, load_search_settings, load_summarize_settings)
 
 VALID = """
 exclude_domains = ["LinkedIn.com", "www.youtube.com", "linkedin.com"]
@@ -158,3 +158,30 @@ def test_project_filter_config_is_valid():
     assert s.max_cost_usd_per_run <= 1.0
     assert (PROMPT_DIR / f"{s.prompt_version}.md").exists()
     assert (PROMPT_DIR / f"{s.prompt_version}_input.md").exists()
+
+
+def test_project_summarize_config_is_valid():
+    s = load_summarize_settings(SUMMARIZE_SETTINGS_PATH)
+    assert s.max_input_chars == 30000 and s.relevance_levels == ("高", "中")
+    assert s.library == "Public source"
+    assert s.subfolder_by_category["Key Competitor"] == "Competitors"
+    assert s.subfolder_by_category["Industry Event"] == "Market Trend"
+    assert s.subfolder_notes["Industry Event"] == "待確認 Q3"
+    assert (PROMPT_DIR / f"{s.prompt_version}.md").exists()
+    assert (PROMPT_DIR / f"{s.prompt_version}_input.md").exists()
+    assert (PROMPT_DIR / f"{s.prompt_version}_retry.md").exists()
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ('"Technology" = "Technology"', '"Technology" = "Tech"', "子資料夾只能是"),
+    ('effort = "medium"', 'effort = "max"', "effort"),
+    ('relevance_levels = ["高", "中"]', 'relevance_levels = ["很高"]', "relevance_levels"),
+    ("max_input_chars = 30000", "max_input_chars = 10", "至少要 1000"),
+])
+def test_summarize_invalid(tmp_path, old, new, message):
+    text = SUMMARIZE_SETTINGS_PATH.read_text(encoding="utf-8")
+    assert old in text
+    p = tmp_path / "summarize.toml"
+    p.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(SettingsError, match=message):
+        load_summarize_settings(p)

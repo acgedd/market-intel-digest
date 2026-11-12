@@ -1,0 +1,35 @@
+# Summary settings (Sonnet). The client may edit this file.
+
+# Only the first N characters of a report's full text are sent to the AI.
+# The full text in the database is never cut.
+max_input_chars = 30000
+
+# Upper limit for the AI's answer, including its thinking tokens.
+max_output_tokens = 16000
+
+# How hard Sonnet thinks: low / medium / high. Higher costs more.
+effort = "medium"
+
+# The run stops once this much (US$) has been spent in one run.
+max_cost_usd_per_run = 1.0
+
+# Prompt file in src/mir/prompts/ (summarize_v1.md + summarize_v1_input.md).
+prompt_version = "summarize_v1"
+
+# Only reports with these relevance levels are summarized.
+relevance_levels = ["高", "中"]
+
+# SharePoint library for reports found by search (uploads will be "Internal Insight").
+library = "Public source"
+
+# SharePoint sub folder for each topic category in the keyword workbook.
+# Allowed sub folders: Market Trend, Competitors, Technology.
+[subfolder_by_category]
+"Market Trend" = "Market Trend"
+"Key Competitor" = "Competitors"
+"Technology" = "Technology"
+"Industry Event" = "Market Trend"
+
+# Note shown with the category (e.g. not yet confirmed by the client).
+[subfolder_notes]
+"Industry Event" = "待確認 Q3"
