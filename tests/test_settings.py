@@ -2,13 +2,13 @@
 
 import pytest
 
-from mir.settings import SEARCH_SETTINGS_PATH, SettingsError, load_search_settings
+from mir.settings import (EXTRACT_SETTINGS_PATH, SEARCH_SETTINGS_PATH, SettingsError,
+                          load_extract_settings, load_search_settings)
 
 VALID = """
 exclude_domains = ["LinkedIn.com", "www.youtube.com", "linkedin.com"]
 [technology]
 industrial_modifiers = ["industrial", "OT"]
-report_terms = ["white paper"]
 min_results_before_fallback = 3
 """
 
@@ -23,7 +23,6 @@ def test_valid_file(tmp_path):
     s = load_search_settings(write(tmp_path, VALID))
     assert s.exclude_domains == ("linkedin.com", "youtube.com")  # lowercased, www. removed, deduped
     assert s.industrial_modifiers == ("industrial", "OT")
-    assert s.report_terms == ("white paper",)
     assert s.min_results_before_fallback == 3
 
 
@@ -62,3 +61,50 @@ def test_project_config_is_valid():
     assert "linkedin.com" in s.exclude_domains
     assert len(s.exclude_domains) == 8
     assert s.min_results_before_fallback == 3
+
+    assert not hasattr(s, "report_terms")  # report terms now come from the keyword workbook
+
+
+# ---------- extract.toml ----------
+
+EXTRACT_VALID = """
+user_agent = "MIR-Digest/0.1 (test)"
+robots_agent = "MIR-Digest"
+restricted_domains = ["GII.tw", "www.factmr.com"]
+min_interval_seconds = 1.5
+timeout_seconds = 20
+max_download_mb = 30
+min_text_chars = 200
+"""
+
+
+def write_extract(tmp_path, text):
+    p = tmp_path / "extract.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_extract_valid(tmp_path):
+    s = load_extract_settings(write_extract(tmp_path, EXTRACT_VALID))
+    assert s.restricted_domains == ("gii.tw", "factmr.com")
+    assert s.is_restricted("cn.gii.tw") and not s.is_restricted("notgii.tw")
+    assert s.min_interval_seconds == 1.5 and s.min_text_chars == 200
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("min_interval_seconds = 1.5", "min_interval_seconds = 0.5", "至少要 1 秒"),
+    ('user_agent = "MIR-Digest/0.1 (test)"', 'user_agent = ""', "user_agent"),
+    ('robots_agent = "MIR-Digest"', 'robots_agent = "MIR Digest"', "空白"),
+    ("timeout_seconds = 20", "timeout_seconds = 0", "timeout_seconds"),
+    ("min_text_chars = 200", "min_text_chars = -1", "min_text_chars"),
+])
+def test_extract_invalid(tmp_path, old, new, message):
+    with pytest.raises(SettingsError, match=message):
+        load_extract_settings(write_extract(tmp_path, EXTRACT_VALID.replace(old, new)))
+
+
+def test_project_extract_config_is_valid():
+    s = load_extract_settings(EXTRACT_SETTINGS_PATH)
+    assert s.min_interval_seconds >= 1
+    assert "MIR-Digest" in s.user_agent
+    assert s.is_restricted("cn.gii.tw") and s.is_restricted("dataintelo.com")

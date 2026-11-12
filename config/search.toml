@@ -20,9 +20,9 @@ exclude_domains = [
 # (keyword workbook, 查詢組合規則 > 技術).
 industrial_modifiers = ["industrial", "OT", "factory"]
 
-# Added to English Technology queries to prefer reports over product pages
-# (keyword workbook, 查詢組合規則 > 報告型態).
-report_terms = ["white paper", "market report", "industry report", "survey", "trend report"]
+# Report terms (e.g. white paper, 標竿報告) are NOT set here: they are read from
+# the keyword workbook, sheet 查詢組合規則, row 報告型態. English Technology
+# queries get the English terms, Chinese ones get the Chinese terms.
 
 # If a Technology topic gets fewer usable results than this with report terms,
 # its queries are run again without report terms.

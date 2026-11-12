@@ -41,6 +41,7 @@ DEFAULT_QR = [
     ["產業展會", "[展會名稱] + (exhibitor | recap | 展後報導) + 年份(當年與次年)"],
     ["市場趨勢", "[趨勢關鍵字] + (market report | forecast | 市場規模)"],
     ["技術", "[技術關鍵字] + (industrial | OT | 工業) 以過濾消費性內容"],
+    ["報告型態", "優先保留：market research report、white paper、標竿報告；其餘新聞稿視為 P3 補充"],
     ["日期", "預設只收錄過去 18 個月內發布"],
 ]
 
@@ -194,3 +195,22 @@ def test_real_file_loads():
     cfg = load_keyword_config()
     assert len(cfg.topics) > 0
     assert sum(cfg.priority_counts().values()) == len(cfg.topics)
+
+
+def test_report_terms_read_from_report_type_row(xlsx):
+    cfg = keywords.load_keyword_config(xlsx)
+    assert cfg.report_terms() == (("market research report", "white paper"), ("標竿報告",))
+
+
+@pytest.mark.parametrize("rule, expected", [
+    ("優先保留：a report、b survey；其餘略", ("a report", "b survey")),
+    ("優先保留: x, y，z 等", ("x", "y", "z")),
+    ("[x] + (p | q | 標竿報告)", ("p", "q", "標竿報告")),  # parentheses form also works
+])
+def test_listed_terms_formats(rule, expected):
+    assert keywords.QueryRule("報告型態", rule).listed_terms == expected
+
+
+def test_report_terms_empty_when_row_missing(tmp_path):
+    path = make_workbook(tmp_path / "k.xlsx", qr=[r for r in DEFAULT_QR if r[0] != "報告型態"])
+    assert keywords.load_keyword_config(path).report_terms() == ((), ())

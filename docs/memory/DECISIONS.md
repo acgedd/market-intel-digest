@@ -28,8 +28,16 @@
 | 2026-11-11 | Haiku 篩選預設 effort = low | 篩選是簡單判斷，壓低費用與延遲 |
 | 2026-11-11 | 費用是依官方價目表的估計值，價格寫在 `llm.PRICES` | 調價時只改一處；實際帳單以 Anthropic Console 為準 |
 | 2026-11-11 | 搜尋排除社群網站：facebook.com、x.com、twitter.com、instagram.com、tiktok.com、reddit.com、youtube.com、linkedin.com（含子網域）。清單放 `config/search.toml`，client 可自行增減。**資料來源範圍仍待 client 確認（Q2）** | 使用者決定；社群貼文多為轉述、價值低且難擷取 |
-| 2026-11-11 | 技術類查詢一律加工業修飾詞（industrial、OT、factory），英文查詢再加報告詞（white paper、market report、industry report、survey、trend report）；設定在 `config/search.toml` | 使用者決定，依查詢組合規則「技術」與「報告型態」；實測後結果從產品販售頁轉為市場報告頁 |
-| 2026-11-11 | 技術類主題加報告詞後可用結果少於 3 篇，自動用不加報告詞的查詢重搜，寫入 activity_log（step=search_fallback）。可用結果包含資料庫已有的網址 | 使用者決定；計入已有網址，避免第二次執行時誤觸重搜 |
-| 2026-11-11 | 報告詞使用使用者指定的 5 個，與關鍵字清單「報告型態」列（market research report、industry survey、analyst report、forecast、標竿報告等）不完全相同 | 使用者指定；兩者差異待使用者或 client 確認 |
+| 2026-11-11 | 技術類查詢一律加工業修飾詞（英文 industrial、OT、factory，設定在 `config/search.toml`；中文用查詢組合規則「技術」列的工業、工廠），再加報告詞（見下一筆） | 使用者決定，依查詢組合規則「技術」與「報告型態」；實測後結果從產品販售頁轉為市場報告頁 |
+| 2026-11-11 | 技術類主題（英文與中文查詢都是）加報告詞後可用結果少於 3 篇，自動用不加報告詞的查詢重搜，寫入 activity_log（step=search_fallback）。可用結果包含資料庫已有的網址 | 使用者決定；計入已有網址，避免第二次執行時誤觸重搜 |
+| 2026-11-11 | 報告詞改從關鍵字清單「查詢組合規則 > 報告型態」列讀取，不寫死在程式或設定檔；英文查詢用英文詞（market research report、white paper、industry survey、analyst report、trend report、forecast），中文查詢用中文詞（標竿報告）。原本使用者指定的 5 個詞已移除 | 使用者決定（取代同日「使用指定 5 個詞」的決定）；client 改 Excel 即可生效 |
 | 2026-11-11 | 產品販售頁不在搜尋階段刪除，交給 Haiku 篩選標為低相關 | 使用者決定 |
 | 2026-11-11 | 查詢中的多字修飾詞加引號（例 "market report"），所有類別適用 | 讓 Tavily 找完整詞組，不拆字 |
+| 2026-11-11 | 被規則排除的報告不刪除，改 status=excluded 並在 status_reason 寫原因；儀表板預設不顯示（`db.list_reports()`），動態紀錄保留。第一次搜尋留下的 13 筆社群網站已標為「社群網站，依設定排除」 | 使用者決定；保留紀錄可追溯 |
+| 2026-11-11 | 付費或限制轉載網站清單放 `config/extract.toml`（gii、dataintelo、marketsandmarkets、factmr 等 16 個），這些網站完全不連線，只留連結與搜尋摘要（extract_status=restricted） | 硬性規則 3；清單由 client 自行修改 |
+| 2026-11-11 | 擷取有禮貌：User-Agent 寫明 MIR-Digest 與用途；遵守 robots.txt（4xx 視為無規則，5xx 視為全部禁止，依 RFC 9309）；同網域請求間隔至少 1 秒；轉址逐站檢查 | 使用者要求 |
+| 2026-11-11 | 擷取結果分四種：ok；restricted（付費網站或 HTTP 401/402）；blocked（robots.txt 禁止或 HTTP 403）；failed（其他，原因記在 extract_error） | 使用者要求 403 與 401/402 分開 |
+| 2026-11-11 | 全文存入資料庫不截斷；送給 AI 時才限制長度（篩選與摘要時處理） | 使用者決定；Haiku 5.5 輸入超過 10 萬 tokens 價格變 5 倍 |
+| 2026-11-11 | 日期檢查放在 `filter.py`、呼叫 Haiku 之前，用程式判斷：超過 12 個月標 excluded（原因「發布超過 12 個月」）；展會（EV 開頭或 Industry Event）保留 24 個月（當屆與前一屆）；抓不到日期標 date_status=unknown（日期不明）並保留 | 使用者決定；不花 AI 費用 |
+| 2026-11-11 | 發布日期來源順序：Tavily → 網頁中繼資料（trafilatura）→ htmldate 深度搜尋；PDF 用建立日期。發布單位用網站名稱，抓不到填網域 | 不自行推測；動態紀錄記下日期來源 |
+| 2026-11-11 | 擷取加 SSRF 防護：每次連線前（含轉址與 robots.txt）只允許 http/https，且網域解析出的 IP 必須是公開位址，否則標 blocked（internal address）。尚未防 DNS rebinding（檢查與連線之間 IP 被換掉），部署到 Agent37 前再評估 | 自動安全審查提出；網址來自搜尋結果與轉址，系統跑在伺服器上，不能被導向內網或雲端中繼資料服務 |

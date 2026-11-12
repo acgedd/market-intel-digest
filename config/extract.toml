@@ -1,0 +1,42 @@
+# Extraction settings (downloading full text). The client may edit this file.
+
+# Sent with every request so site owners can see what this tool is.
+user_agent = "MIR-Digest/0.1 (market intelligence report collector; respects robots.txt; max 1 request per second per site)"
+
+# Name matched against "User-agent:" lines in robots.txt.
+robots_agent = "MIR-Digest"
+
+# Paid or redistribution-restricted report sites. These are never downloaded:
+# only the link and the search snippet are kept (extract_status "restricted").
+# Subdomains included (cn.gii.tw matches gii.tw).
+restricted_domains = [
+  "gii.tw",
+  "giiresearch.com",
+  "gii.co.jp",
+  "dataintelo.com",
+  "factmr.com",
+  "marketsandmarkets.com",
+  "mordorintelligence.com",
+  "grandviewresearch.com",
+  "researchandmarkets.com",
+  "fortunebusinessinsights.com",
+  "precedenceresearch.com",
+  "alliedmarketresearch.com",
+  "imarcgroup.com",
+  "technavio.com",
+  "gartner.com",
+  "idc.com",
+]
+
+# Minimum seconds between two requests to the same site (at least 1).
+min_interval_seconds = 1.0
+
+# Give up on a page after this many seconds.
+timeout_seconds = 20
+
+# Larger files are not downloaded (extract_status "failed", reason logged).
+# This is a download safety limit; extracted text is stored in full.
+max_download_mb = 30
+
+# Pages yielding less text than this are marked "failed" (likely blank or script-only).
+min_text_chars = 200

@@ -60,14 +60,17 @@ docs/
   memory/                 決策紀錄、目前進度（Claude 要維護）
 data/                     關鍵字清單、收件人名單（系統讀取；*.xlsx 不進 Git）
 config/
-  search.toml             可調整的搜尋設定（排除網域、技術類修飾詞與報告詞、重搜門檻）
+  search.toml             可調整的搜尋設定（排除網域、技術類修飾詞、重搜門檻；報告詞在 Excel）
+  extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
   db.py                   SQLite：reports、activity_log；log_activity()
   llm.py                  唯一呼叫 Claude 的地方：call_haiku()、call_sonnet()
   prompts/                prompt 檔（*.md）與 load_prompt()
   settings.py             讀 config/*.toml
-  search.py               Tavily 搜尋、網址正規化去重
+  search.py               Tavily 搜尋、網址正規化去重、標記排除網域的舊資料
+  extract.py              下載網頁與 PDF 轉純文字（robots.txt、付費網站不連線）
+  filter.py               日期檢查（程式判斷）；之後加 Haiku 篩選
 tests/                    自動測試（用假資料與假 client）
 mir.db                    SQLite 資料庫（不進 Git）
 .venv/                    虛擬環境（Python 3.14，不進 Git）
@@ -86,6 +89,10 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.llm                        # Haiku 測試呼叫（會花錢，極少）
 .\.venv\Scripts\python.exe -m mir.search                     # 3 個 P1 主題搜尋（用 Tavily 額度）
 .\.venv\Scripts\python.exe -m mir.search --ids MT-01,TE-01   # 指定主題
+.\.venv\Scripts\python.exe -m mir.search --mark-excluded     # 把排除網域的舊資料標為 excluded
+.\.venv\Scripts\python.exe -m mir.extract                    # 擷取全文（不花錢，會連到各網站）
+.\.venv\Scripts\python.exe -m mir.extract --retry-failed     # 重試失敗的
+.\.venv\Scripts\python.exe -m mir.filter                     # 日期檢查（不花錢）
 ```
 
 ## 程式慣例
