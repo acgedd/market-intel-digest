@@ -11,7 +11,7 @@ max_output_tokens = 16000
 effort = "medium"
 
 # The run stops once this much (US$) has been spent in one run.
-max_cost_usd_per_run = 1.0
+max_cost_usd_per_run = 2.0
 
 # Prompt file in src/mir/prompts/ (summarize_v1.md + summarize_v1_input.md).
 prompt_version = "summarize_v1"

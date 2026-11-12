@@ -156,13 +156,64 @@ def numbers_in(text: str) -> list[str]:
     return found
 
 
+# Only "data" numbers are checked: money, percentages (incl. CAGR), forecast years,
+# quantities. Topic IDs (MT-01), dates, section numbers, standard names (IEC 62443),
+# product names (Q3, Wi-Fi 7) are not data and are skipped.
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_DATE_RES = [
+    re.compile(r"(?<!\d)\d{4}\s*[-/年]\s*(?:0?[1-9]|1[0-2])(?:\s*[-/月]\s*\d{1,2}\s*日?|\s*月)?(?!\d)"),
+    re.compile(r"(?<!\d)\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?"),
+    re.compile(r"(?<!\d)\d{1,2}\s*日"),
+    re.compile(r"(?<!\d)\d{1,2}/\d{1,2}/\d{2,4}(?!\d)"),
+    re.compile(_MONTHS + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"(?<!\d)\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTHS + r",?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"\b" + _MONTHS + r"\s+\d{4}(?!\d)", re.IGNORECASE),
+]
+_SKIP_BEFORE = re.compile(
+    r"(?:[A-Za-z]-?|第\s*|#\s*|\b(?:chapter|section|sec\.|page|pp?\.|fig\.|figure|table|appendix|part|step|"
+    r"item|no\.|iec|iso|ieee|en|ul|nist|sp|release|rel\.|gen|industry|level|version|wi-fi|wifi|class|"
+    r"cat|type|tier|phase)\s*)$", re.IGNORECASE)
+_SKIP_AFTER = re.compile(r"^\s*(?:[章節頁條]|\.\d+\s*[節章])")
+_CURRENCY_BEFORE = re.compile(r"(?:US\$|NT\$|HK\$|\$|USD|EUR|TWD|NTD|RMB|€|£|¥)\s*$", re.IGNORECASE)
+_UNIT = (r"(?:%|percent|個?百分點|億|萬|千|百萬|兆|美元|元|台幣|歐元|人民幣|日圓|million|billion|trillion|"
+         r"thousand|bn|mn|[BMKT](?![A-Za-z])|倍|x(?![A-Za-z])|家|個|項|台|部|座|名|人|位|次|種|款|套|件|筆|處|國|"
+         r"年|個?月|週|天|小時|分鐘|秒|毫秒|ms\b|GB|TB|MB|Gbps|Mbps|GHz|MHz|kW|MW|GW|units?|devices?|"
+         r"companies|vendors?|nodes?|ports?|sites?|factories|plants?|employees|customers?|countries|"
+         r"years?|months?|days?|hours?)")
+_UNIT_AFTER = re.compile(r"^\s*(?:[-–~至到]\s*\d+(?:\.\d+)?\s*)?" + _UNIT, re.IGNORECASE)
+
+
+def data_numbers_in(text: str) -> list[str]:
+    """Numbers that are data (money, %, CAGR, forecast years, quantities), normalized like numbers_in."""
+    text = _normalize(text)
+    date_spans = [m.span() for rx in _DATE_RES for m in rx.finditer(text)]
+    found = []
+    for m in _NUMBER_RE.finditer(text):
+        start, end = m.span()
+        token = m.group().replace(",", "")
+        if any(s <= start and end <= e for s, e in date_spans):
+            continue
+        before, after = text[max(0, start - 12):start], text[end:end + 16]
+        money = _CURRENCY_BEFORE.search(before) is not None
+        if not money and (_SKIP_BEFORE.search(before) or _SKIP_AFTER.match(after)):
+            continue
+        if re.fullmatch(r"0\d+", token):          # zero-padded: 01, 007 (IDs, numbering)
+            continue
+        is_year = re.fullmatch(r"(?:19|20)\d\d", token) is not None
+        is_big = "," in m.group() or (token.isdigit() and int(token) >= 1000)
+        if (money or _UNIT_AFTER.match(after) or is_year or is_big) \
+                and token not in found:
+            found.append(token)
+    return found
+
+
 def check_numbers(output: SummaryOutput, source: str) -> list[str]:
-    """Problems found; empty list = every number and quote is in the source text."""
+    """Problems found; empty list = every data number and every quote is in the source text."""
     source_numbers = set(numbers_in(source))
     source_norm = _normalize(source)
     problems = []
     written = "\n".join([output.summary, *output.key_points, *(r.reason for r in output.readers)])
-    for n in numbers_in(written):
+    for n in data_numbers_in(written):
         if n not in source_numbers:
             problems.append(f"數字「{n}」不在原文中")
     for c in output.cited_numbers:

@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from mir import db, llm
 from mir.keywords import KeywordConfig, Topic
 from mir.settings import SummarizeSettings
-from mir.summarize import (SNIPPET_LABEL, SummaryOutput, check_numbers, main_topic_id, numbers_in,
+from mir.summarize import (SNIPPET_LABEL, SummaryOutput, check_numbers, data_numbers_in, main_topic_id,
+                           numbers_in,
                            reset_summary, sharepoint_category, summarize_reports, with_snippet_label)
 
 
@@ -77,6 +78,40 @@ def test_quote_must_be_verbatim_and_contain_its_number():
     wrong = output(numbers=(("7.2", "Shipments passed 1,250,000 units in 2025."),))
     assert any("不在它的引用句裡" in p
                for p in check_numbers(SummaryOutput.model_validate_json(wrong), SOURCE))
+
+
+@pytest.mark.parametrize("text", [
+    "本報告屬於主題 MT-01 與 CP-04。",                  # topic IDs
+    "發布日期 2026-11-12，更新於 2026/03/05。",          # dates
+    "報告於 2025年11月20日 發布，11月 有更新。",          # Chinese dates
+    "Published Nov 20, 2025; revised 3 March 2026.",     # English dates
+    "詳見第 3 章與 Section 4、Figure 12、第5節。",        # section numbers
+    "符合 IEC 62443、Wi-Fi 7 與 Industry 4.0，Q3 上市。",  # standards and names
+    "清單編號 01、02、03。",                               # zero-padded numbering
+])
+def test_non_data_numbers_are_not_checked(text):
+    assert data_numbers_in(text) == []
+    out = output(summary=text * 3, points=(text, "B", "C"))
+    assert check_numbers(SummaryOutput.model_validate_json(out), SOURCE) == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("市場達 US$4.5 billion", ["4.5"]),
+    ("市場達 $12M，另有 NT$300 億", ["12", "300"]),
+    ("CAGR 8.2%，毛利 35 %", ["8.2", "35"]),
+    ("成長 8-10%", ["8", "10"]),
+    ("預估到 2030 年，期間 2024-2030", ["2030", "2024"]),
+    ("超過 1,200 座工廠、15 家廠商、3 倍", ["1200", "15", "3"]),
+    ("出貨 450 units，延遲 5 ms", ["450", "5"]),
+])
+def test_data_numbers_are_checked(text, expected):
+    assert data_numbers_in(text) == expected
+
+
+def test_data_number_not_in_source_still_fails_next_to_ignored_ones():
+    out = output(summary="主題 MT-01，2026-11-12 發布，市場達 US$9.9 billion。" * 3)
+    problems = check_numbers(SummaryOutput.model_validate_json(out), SOURCE)
+    assert problems == ["數字「9.9」不在原文中"]
 
 
 def test_quote_matches_despite_whitespace_and_curly_quotes():

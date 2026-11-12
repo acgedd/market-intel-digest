@@ -37,3 +37,6 @@ data/*.xlsx
 Thumbs.db
 .vscode/
 .idea/
+
+# Generated review files (contain report content)
+output/

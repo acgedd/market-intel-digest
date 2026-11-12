@@ -74,7 +74,10 @@ src/mir/
   extract.py              下載網頁與 PDF 轉純文字（robots.txt、付費網站不連線）
   filter.py               日期檢查（程式判斷）；Haiku 相關度篩選（structured outputs + Pydantic 驗證）
   summarize.py            Sonnet 摘要、重點、引用數字、讀者；程式做數字檢查與 SharePoint 分類
+  pipeline.py             整條流程（python -m mir run）：關鍵字到摘要，共用 run_id，印出總結
+  review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
 tests/                    自動測試（用假資料與假 client）
+output/                   產生的檢查檔（含報告內容，不進 Git）
 mir.db                    SQLite 資料庫（不進 Git）
 .venv/                    虛擬環境（Python 3.14，不進 Git）
 .env                      API key（不進 Git）
@@ -100,6 +103,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.filter --relevance --ids 4,53 --redo  # 換 prompt 後重新篩選
 .\.venv\Scripts\python.exe -m mir.summarize --limit 3       # Sonnet 摘要（會花錢，每篇約 US$0.02-0.05）
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo  # 重新摘要
+.\.venv\Scripts\python.exe -m mir run --topics MT-08,CP-02  # 整條流程（會花錢，用 Tavily 額度）
+.\.venv\Scripts\python.exe -m mir review               # 產生 output/review_stage1.md（不花錢）
 ```
 
 ## 程式慣例
