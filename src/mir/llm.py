@@ -52,6 +52,7 @@ class LLMResult:
     cache_read_tokens: int
     cache_write_tokens: int
     cost_usd: float
+    cache_savings_usd: float = 0.0   # vs. sending the cached part at the normal input price
 
     @property
     def truncated(self) -> bool:
@@ -87,6 +88,17 @@ def estimate_cost(model: str, input_tokens: int, output_tokens: int,
     return round(cost, 8)
 
 
+def cache_savings(model: str, cache_read_tokens: int, cache_write_tokens: int) -> float:
+    """US$ saved by prompt caching compared with no caching (can be negative on a
+    cache write that is never read again)."""
+    if model not in PRICES or not (cache_read_tokens or cache_write_tokens):
+        return 0.0
+    price_in, _, price_cache_read = PRICES[model]
+    saved = (cache_read_tokens * (price_in - price_cache_read)
+             - cache_write_tokens * price_in * (CACHE_WRITE_MULTIPLIER - 1)) / 1_000_000
+    return round(saved, 8)
+
+
 def _text_of(response: Any) -> str:
     return "".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
 
@@ -99,6 +111,8 @@ def _call(
     system: str | None,
     max_tokens: int,
     effort: str | None,
+    json_schema: dict | None,
+    cache_system: bool,
     run_id: str | None,
     keyword_id: str | None,
     client: anthropic.Anthropic | None,
@@ -110,10 +124,20 @@ def _call(
         "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
     }
-    if system:
+    if system and cache_system:
+        # Prompt caching: the fixed system prompt (rules, examples, workbook tables)
+        # is cached; only the per-report user message changes between calls.
+        params["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    elif system:
         params["system"] = system
+    output_config: dict[str, Any] = {}
     if effort:
-        params["output_config"] = {"effort": effort}
+        output_config["effort"] = effort
+    if json_schema:
+        # Structured outputs: the reply is guaranteed to be JSON matching the schema.
+        output_config["format"] = {"type": "json_schema", "schema": json_schema}
+    if output_config:
+        params["output_config"] = output_config
 
     log_ctx = {"run_id": run_id, "keyword_id": keyword_id, "engine": engine}
     try:
@@ -151,10 +175,14 @@ def _call(
     elif response.stop_reason == "max_tokens":
         reason += "; output truncated, raise max_tokens"
 
+    savings = cache_savings(price_model, cache_read, cache_write)
+    if cache_read or cache_write:
+        reason += f"; cache read={cache_read} write={cache_write} saved=US${savings:.6f}"
     log_activity(
         step, source=served_by, reason=reason,
         input_tokens=input_tokens + cache_read + cache_write,
-        output_tokens=output_tokens, cost_usd=cost, error=error, **log_ctx,
+        output_tokens=output_tokens, cache_read_tokens=cache_read, cache_write_tokens=cache_write,
+        cost_usd=cost, error=error, **log_ctx,
     )
     if error:
         raise LLMError(f"{served_by} 拒絕回答：{error}")
@@ -163,26 +191,35 @@ def _call(
         text=_text_of(response), model=served_by, stop_reason=response.stop_reason,
         input_tokens=input_tokens, output_tokens=output_tokens,
         cache_read_tokens=cache_read, cache_write_tokens=cache_write, cost_usd=cost,
+        cache_savings_usd=savings,
     )
 
 
 def call_haiku(prompt: str, *, step: str, system: str | None = None,
                max_tokens: int = 4096, effort: str | None = "low",
+               json_schema: dict | None = None, cache_system: bool = False,
                run_id: str | None = None, keyword_id: str | None = None,
                client: anthropic.Anthropic | None = None, engine=None) -> LLMResult:
-    """Haiku 5.5 for cheap, high-volume work (relevance filtering)."""
+    """Haiku 5.5 for cheap, high-volume work (relevance filtering).
+
+    json_schema: optional JSON Schema; the reply text is then JSON matching it.
+    cache_system: cache the system prompt (use when it is the same for many calls).
+    """
     return _call(model=HAIKU, step=step, prompt=prompt, system=system,
-                 max_tokens=max_tokens, effort=effort, run_id=run_id,
+                 max_tokens=max_tokens, effort=effort, json_schema=json_schema,
+                 cache_system=cache_system, run_id=run_id,
                  keyword_id=keyword_id, client=client, engine=engine)
 
 
 def call_sonnet(prompt: str, *, step: str, system: str | None = None,
                 max_tokens: int = 16000, effort: str | None = None,
+                json_schema: dict | None = None, cache_system: bool = False,
                 run_id: str | None = None, keyword_id: str | None = None,
                 client: anthropic.Anthropic | None = None, engine=None) -> LLMResult:
     """Sonnet 5.5 for summaries, classification, newsletters."""
     return _call(model=SONNET, step=step, prompt=prompt, system=system,
-                 max_tokens=max_tokens, effort=effort, run_id=run_id,
+                 max_tokens=max_tokens, effort=effort, json_schema=json_schema,
+                 cache_system=cache_system, run_id=run_id,
                  keyword_id=keyword_id, client=client, engine=engine)
 
 

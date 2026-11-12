@@ -69,6 +69,12 @@ DATE_UNKNOWN = "unknown"   # 日期不明: kept, later steps and the client deci
 DATE_TOO_OLD = "too_old"
 DATE_STATUSES = (DATE_OK, DATE_UNKNOWN, DATE_TOO_OLD)
 
+# Relevance filter (reports.relevance_level, reports.filter_basis)
+RELEVANCE_LEVELS = ("高", "中", "低", "無關")
+BASIS_FULL_TEXT = "full_text"        # first N chars of the extracted text
+BASIS_SNIPPET_ONLY = "snippet_only"  # 只有摘要: search snippet only (paid, blocked or failed page)
+STATUS_FILTERED_OUT = "filtered_out"
+
 # Strings that look like API keys are masked before they reach the log.
 _SECRET_PATTERNS = [
     re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
@@ -131,6 +137,16 @@ class Report(Base):
 
     date_status: Mapped[str | None] = mapped_column(String(16))      # ok / unknown / too_old
 
+    # Relevance filter (Haiku). relevance_reason / relevance_score above hold the reason and 0-1 score.
+    relevance_level: Mapped[str | None] = mapped_column(String(8), index=True)  # 高 / 中 / 低 / 無關
+    topic_ids: Mapped[str | None] = mapped_column(String(256))       # comma separated, e.g. MT-01,TE-02
+    product_lines: Mapped[str | None] = mapped_column(String(128))   # comma separated codes, e.g. SW,RT
+    report_type: Mapped[str | None] = mapped_column(String(16))      # 研究報告 / 新聞稿 / 產品頁
+    filter_basis: Mapped[str | None] = mapped_column(String(16))     # full_text / snippet_only
+    filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
+    filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+    filter_error: Mapped[str | None] = mapped_column(Text)           # last failure; cleared on success
+
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out
     run_id: Mapped[str | None] = mapped_column(String(32), index=True)
@@ -152,6 +168,8 @@ class ActivityLog(Base):
     reason: Mapped[str | None] = mapped_column(Text)                  # 原因
     input_tokens: Mapped[int | None] = mapped_column(Integer)         # tokens
     output_tokens: Mapped[int | None] = mapped_column(Integer)
+    cache_read_tokens: Mapped[int | None] = mapped_column(Integer)    # prompt-cache hits (part of input_tokens)
+    cache_write_tokens: Mapped[int | None] = mapped_column(Integer)   # written to the cache (part of input_tokens)
     cost_usd: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), default=STATUS_OK, index=True)
     error: Mapped[str | None] = mapped_column(Text)                   # 錯誤
@@ -240,6 +258,8 @@ def log_activity(
     reason: str | None = None,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
+    cache_read_tokens: int | None = None,
+    cache_write_tokens: int | None = None,
     cost_usd: float | None = None,
     error: str | BaseException | None = None,
     engine: Engine | None = None,
@@ -254,7 +274,8 @@ def log_activity(
     if not step or not step.strip():
         raise ValueError("step 不能是空的")
     for name, value in (("result_count", result_count), ("kept_count", kept_count),
-                        ("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+                        ("input_tokens", input_tokens), ("output_tokens", output_tokens),
+                        ("cache_read_tokens", cache_read_tokens), ("cache_write_tokens", cache_write_tokens)):
         _check_count(name, value)
     if cost_usd is not None and cost_usd < 0:
         raise ValueError(f"cost_usd 不能是負數，目前是 {cost_usd!r}")
@@ -272,6 +293,8 @@ def log_activity(
         reason=redact(reason),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
         cost_usd=cost_usd,
         status=STATUS_ERROR if error else STATUS_OK,
         error=redact(error),

@@ -40,3 +40,12 @@ max_download_mb = 30
 
 # Pages yielding less text than this are marked "failed" (likely blank or script-only).
 min_text_chars = 200
+
+# PDF safety limits. A PDF over any limit is marked "failed" with the reason.
+# PDFs with more pages than this are not parsed.
+max_pdf_pages = 300
+# PDF parsing runs in a separate process and is stopped after this many seconds.
+pdf_parse_timeout_seconds = 60
+# Largest size (MB) one compressed part of a PDF may expand to.
+# Stops "decompression bombs" (small file that expands to gigabytes).
+pdf_max_decompressed_mb = 50

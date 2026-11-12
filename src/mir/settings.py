@@ -2,6 +2,7 @@
 
 - config/search.toml  -> SearchSettings  (excluded domains, Technology modifiers, fallback threshold)
 - config/extract.toml -> ExtractSettings (User-Agent, restricted sites, politeness, limits)
+- config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
 
 Report terms are not here: they come from the keyword workbook (查詢組合規則 > 報告型態).
 Invalid or missing settings raise SettingsError with the file and key name.
@@ -17,6 +18,7 @@ from mir.db import PROJECT_ROOT
 
 SEARCH_SETTINGS_PATH = PROJECT_ROOT / "config" / "search.toml"
 EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
+FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
 
 
@@ -49,9 +51,21 @@ class ExtractSettings:
     timeout_seconds: float
     max_download_mb: float
     min_text_chars: int
+    # PDF safety limits (a malicious PDF can expand to gigabytes when decompressed)
+    max_pdf_pages: int = 300
+    pdf_parse_timeout_seconds: float = 60.0
+    pdf_max_decompressed_mb: float = 50.0  # per compressed stream inside the PDF
 
     def is_restricted(self, domain: str) -> bool:
         return domain_matches(domain, self.restricted_domains)
+
+
+@dataclass(frozen=True)
+class FilterSettings:
+    max_input_chars: int          # only this much of the full text is sent to Haiku
+    max_output_tokens: int
+    max_cost_usd_per_run: float   # the run stops once this much has been spent
+    prompt_version: str           # prompt file name in src/mir/prompts/, e.g. filter_v1
 
 
 # ---------- helpers ----------
@@ -98,6 +112,13 @@ def _positive(data: dict, key: str, path: Path) -> float:
     return float(value)
 
 
+def _pdf_pages(data: dict, path: Path) -> int:
+    pages = _int(data, "max_pdf_pages", path)
+    if pages < 1:
+        raise SettingsError(f"{path.name}：max_pdf_pages 至少要 1")
+    return pages
+
+
 def _text(data: dict, key: str, path: Path) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -137,4 +158,27 @@ def load_extract_settings(path: str | Path = EXTRACT_SETTINGS_PATH) -> ExtractSe
         timeout_seconds=_positive(data, "timeout_seconds", path),
         max_download_mb=_positive(data, "max_download_mb", path),
         min_text_chars=_int(data, "min_text_chars", path),
+        max_pdf_pages=_pdf_pages(data, path),
+        pdf_parse_timeout_seconds=_positive(data, "pdf_parse_timeout_seconds", path),
+        pdf_max_decompressed_mb=_positive(data, "pdf_max_decompressed_mb", path),
+    )
+
+
+def load_filter_settings(path: str | Path = FILTER_SETTINGS_PATH) -> FilterSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    max_chars = _int(data, "max_input_chars", path)
+    if max_chars < 500:
+        raise SettingsError(f"{path.name}：max_input_chars 至少要 500")
+    max_out = _int(data, "max_output_tokens", path)
+    if max_out < 100:
+        raise SettingsError(f"{path.name}：max_output_tokens 至少要 100")
+    version = _text(data, "prompt_version", path)
+    if not version.replace("_", "").isalnum():
+        raise SettingsError(f"{path.name}：prompt_version 只能用英數字和底線（例：filter_v1）")
+    return FilterSettings(
+        max_input_chars=max_chars,
+        max_output_tokens=max_out,
+        max_cost_usd_per_run=_positive(data, "max_cost_usd_per_run", path),
+        prompt_version=version,
     )

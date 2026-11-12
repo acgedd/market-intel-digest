@@ -251,6 +251,71 @@ def test_unsupported_type_is_failed():
     assert out.status == "failed" and "application/zip" in out.reason
 
 
+def pdf_with_flate_stream(raw_content: bytes) -> bytes:
+    """One-page PDF whose content stream is zlib-compressed (FlateDecode)."""
+    import zlib
+    data = zlib.compress(raw_content, 9)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        b"<< /Length " + str(len(data)).encode() + b" /Filter /FlateDecode >>\nstream\n" + data + b"\nendstream",
+    ]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return bytes(out)
+
+
+def blank_pdf(pages: int) -> bytes:
+    import io
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_pdf_over_page_limit_is_failed():
+    settings = ExtractSettings(**{**SETTINGS.__dict__, "max_pdf_pages": 2})
+    out = extract.parse_pdf_isolated(blank_pdf(3), "https://a.com/r.pdf", settings)
+    assert out.status == "failed" and "3 pages (limit 2)" in out.reason
+
+
+def test_pdf_decompression_bomb_is_failed():
+    # 5 MB of spaces compresses to a few KB; the limit is 1 MB per stream
+    bomb = pdf_with_flate_stream(b"BT ET" + b" " * (5 * 1024 * 1024))
+    assert len(bomb) < 50_000
+    settings = ExtractSettings(**{**SETTINGS.__dict__, "pdf_max_decompressed_mb": 1})
+    out = extract.parse_pdf_isolated(bomb, "https://a.com/bomb.pdf", settings)
+    assert out.status == "failed" and out.reason.startswith("PDF:")
+
+
+def test_same_pdf_parses_with_default_limit():
+    out = extract.parse_pdf_isolated(pdf_with_flate_stream(b"BT /F1 12 Tf 20 700 Td (Hello) Tj ET" + b" " * 1000),
+                                     "https://a.com/ok.pdf", SETTINGS)
+    assert out.status == "ok"
+
+
+def test_pdf_parse_timeout_is_failed():
+    settings = ExtractSettings(**{**SETTINGS.__dict__, "pdf_parse_timeout_seconds": 0.001})
+    out = extract.parse_pdf_isolated(make_pdf("Industrial switch " * 4), "https://a.com/r.pdf", settings)
+    assert out.status == "failed" and "took longer than 0.001s" in out.reason
+
+
+def test_pdf_within_limits_is_parsed_in_child_process():
+    out = extract.parse_pdf_isolated(make_pdf("Industrial switch market grows " * 4),
+                                     "https://a.com/r.pdf", SETTINGS)
+    assert out.status == "ok" and "Industrial switch" in out.text
+
+
 def test_broken_pdf_is_failed_not_raised():
     site = Site({"https://a.com/b.pdf": httpx.Response(200, content=b"%PDF-1.4 garbage",
                                                         headers={"content-type": "application/pdf"})})

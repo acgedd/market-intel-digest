@@ -2,8 +2,10 @@
 
 import pytest
 
-from mir.settings import (EXTRACT_SETTINGS_PATH, SEARCH_SETTINGS_PATH, SettingsError,
-                          load_extract_settings, load_search_settings)
+from mir.prompts import PROMPT_DIR
+from mir.settings import (EXTRACT_SETTINGS_PATH, FILTER_SETTINGS_PATH, SEARCH_SETTINGS_PATH,
+                          SettingsError, load_extract_settings, load_filter_settings,
+                          load_search_settings)
 
 VALID = """
 exclude_domains = ["LinkedIn.com", "www.youtube.com", "linkedin.com"]
@@ -75,6 +77,9 @@ min_interval_seconds = 1.5
 timeout_seconds = 20
 max_download_mb = 30
 min_text_chars = 200
+max_pdf_pages = 300
+pdf_parse_timeout_seconds = 60
+pdf_max_decompressed_mb = 50
 """
 
 
@@ -97,6 +102,10 @@ def test_extract_valid(tmp_path):
     ('robots_agent = "MIR-Digest"', 'robots_agent = "MIR Digest"', "空白"),
     ("timeout_seconds = 20", "timeout_seconds = 0", "timeout_seconds"),
     ("min_text_chars = 200", "min_text_chars = -1", "min_text_chars"),
+    ("max_pdf_pages = 300", "max_pdf_pages = 0", "max_pdf_pages"),
+    ("max_pdf_pages = 300", "", "max_pdf_pages"),
+    ("pdf_parse_timeout_seconds = 60", "pdf_parse_timeout_seconds = 0", "pdf_parse_timeout_seconds"),
+    ("pdf_max_decompressed_mb = 50", "pdf_max_decompressed_mb = -1", "pdf_max_decompressed_mb"),
 ])
 def test_extract_invalid(tmp_path, old, new, message):
     with pytest.raises(SettingsError, match=message):
@@ -108,3 +117,44 @@ def test_project_extract_config_is_valid():
     assert s.min_interval_seconds >= 1
     assert "MIR-Digest" in s.user_agent
     assert s.is_restricted("cn.gii.tw") and s.is_restricted("dataintelo.com")
+
+
+FILTER_VALID = """
+max_input_chars = 8000
+max_output_tokens = 600
+max_cost_usd_per_run = 1.0
+prompt_version = "filter_v1"
+"""
+
+
+def write_filter(tmp_path, text):
+    p = tmp_path / "filter.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_filter_valid(tmp_path):
+    s = load_filter_settings(write_filter(tmp_path, FILTER_VALID))
+    assert s.max_input_chars == 8000 and s.max_cost_usd_per_run == 1.0
+    assert s.prompt_version == "filter_v1"
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("max_input_chars = 8000", "max_input_chars = 100", "至少要 500"),
+    ("max_input_chars = 8000", "", "max_input_chars"),
+    ("max_output_tokens = 600", "max_output_tokens = -5", "max_output_tokens"),
+    ("max_cost_usd_per_run = 1.0", "max_cost_usd_per_run = -1", "max_cost_usd_per_run"),
+    ("max_cost_usd_per_run = 1.0", "", "max_cost_usd_per_run"),
+    ('prompt_version = "filter_v1"', 'prompt_version = "../secret"', "prompt_version"),
+])
+def test_filter_invalid(tmp_path, old, new, message):
+    with pytest.raises(SettingsError, match=message):
+        load_filter_settings(write_filter(tmp_path, FILTER_VALID.replace(old, new)))
+
+
+def test_project_filter_config_is_valid():
+    s = load_filter_settings(FILTER_SETTINGS_PATH)
+    assert s.max_input_chars == 8000
+    assert s.max_cost_usd_per_run <= 1.0
+    assert (PROMPT_DIR / f"{s.prompt_version}.md").exists()
+    assert (PROMPT_DIR / f"{s.prompt_version}_input.md").exists()

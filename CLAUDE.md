@@ -62,6 +62,7 @@ data/                     關鍵字清單、收件人名單（系統讀取；*.x
 config/
   search.toml             可調整的搜尋設定（排除網域、技術類修飾詞、重搜門檻；報告詞在 Excel）
   extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
+  filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
   db.py                   SQLite：reports、activity_log；log_activity()
@@ -70,7 +71,7 @@ src/mir/
   settings.py             讀 config/*.toml
   search.py               Tavily 搜尋、網址正規化去重、標記排除網域的舊資料
   extract.py              下載網頁與 PDF 轉純文字（robots.txt、付費網站不連線）
-  filter.py               日期檢查（程式判斷）；之後加 Haiku 篩選
+  filter.py               日期檢查（程式判斷）；Haiku 相關度篩選（structured outputs + Pydantic 驗證）
 tests/                    自動測試（用假資料與假 client）
 mir.db                    SQLite 資料庫（不進 Git）
 .venv/                    虛擬環境（Python 3.14，不進 Git）
@@ -93,6 +94,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.extract                    # 擷取全文（不花錢，會連到各網站）
 .\.venv\Scripts\python.exe -m mir.extract --retry-failed     # 重試失敗的
 .\.venv\Scripts\python.exe -m mir.filter                     # 日期檢查（不花錢）
+.\.venv\Scripts\python.exe -m mir.filter --relevance --limit 5  # Haiku 篩選（會花錢，每篇約 US$0.001）
+.\.venv\Scripts\python.exe -m mir.filter --relevance --ids 4,53 # 指定報告 id
 ```
 
 ## 程式慣例

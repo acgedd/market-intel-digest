@@ -155,3 +155,26 @@ def test_load_prompt_substitution(tmp_path, monkeypatch):
 def test_load_prompt_missing():
     with pytest.raises(FileNotFoundError):
         load_prompt("does-not-exist")
+
+
+def test_cache_system_sends_cache_control_and_logs_cache_tokens(engine):
+    client = FakeClient(fake_response(input_tokens=100, output_tokens=10, cache_read=5000))
+    result = call_haiku("hi", step="filter", system="RULES", cache_system=True,
+                        client=client, engine=engine)
+    sent = client.messages.calls[0]["system"]
+    assert sent == [{"type": "text", "text": "RULES", "cache_control": {"type": "ephemeral"}}]
+    row = db.recent_activity(engine=engine)[0]
+    assert row.cache_read_tokens == 5000 and row.cache_write_tokens == 0
+    assert row.input_tokens == 5100
+    assert result.cache_savings_usd == pytest.approx(5000 * (0.10 - 0.01) / 1_000_000)
+
+
+def test_system_without_cache_is_plain_string(engine):
+    client = FakeClient(fake_response())
+    call_haiku("hi", step="t", system="RULES", client=client, engine=engine)
+    assert client.messages.calls[0]["system"] == "RULES"
+
+
+def test_cache_savings_negative_on_write_only():
+    assert llm.cache_savings(llm.HAIKU, 0, 1_000_000) == pytest.approx(-0.025)
+    assert llm.cache_savings(llm.HAIKU, 0, 0) == 0.0
