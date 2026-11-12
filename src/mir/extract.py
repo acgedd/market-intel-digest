@@ -1,0 +1,454 @@
+"""Extract step: download each new report and store its plain text.
+
+For every report with status "new" that has not been extracted yet:
+
+1. Restricted sites (config/extract.toml, paid or redistribution-limited
+   reports) are never contacted: only the link and the search snippet are
+   kept -> extract_status "restricted".
+2. robots.txt is checked first (cached per site). Disallowed -> "blocked".
+   Following RFC 9309: robots.txt 4xx = no rules; 5xx = treat as disallowed.
+3. Download with httpx: clear User-Agent, at least min_interval_seconds
+   between two requests to the same site (robots.txt included), redirects
+   followed by hand so every hop is checked against steps 1 and 2.
+   HTTP 401/402 -> "restricted"; HTTP 403 -> "blocked"; other errors -> "failed".
+   SSRF guard: before every request (redirect hops and robots.txt included)
+   only http/https is allowed and the host must resolve to public IPs only;
+   otherwise "blocked" ("internal address"). Known gap: the address is not
+   pinned, so DNS rebinding between check and connect is not prevented.
+4. HTML -> trafilatura (text, site name, publish date; htmldate as fallback).
+   PDF  -> pypdf, in memory only (the file is never saved).
+5. Store text (full, not truncated), publisher, publish date, final URL and
+   extraction time. Anything that goes wrong is stored in extract_error and
+   logged; nothing is skipped silently.
+
+The date window check is not done here: filter.check_dates runs next.
+
+Every report writes one activity_log row (step "extract"); failed ones have
+status "error". The run ends with one "extract_run" row.
+
+Run: python -m mir.extract                    (all new, not yet extracted)
+     python -m mir.extract --ids 3,7 --retry-failed
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import ipaddress
+import re
+import socket
+import sys
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from urllib.parse import urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+
+import httpx
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from mir.db import (EXTRACT_BLOCKED, EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRICTED, Report,
+                    get_engine, init_db, log_activity, new_run_id)
+from mir.settings import ExtractSettings, SettingsError, load_extract_settings
+
+STEP = "extract"
+MAX_REDIRECTS = 5
+ACCEPT = "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5"
+
+
+@dataclass
+class Outcome:
+    status: str                         # one of EXTRACT_STATUSES
+    reason: str = ""                    # why it is not "ok"
+    text: str | None = None
+    publisher: str | None = None
+    published_at: date | None = None
+    date_source: str | None = None      # where the date came from
+    title: str | None = None
+    final_url: str | None = None
+    content_type: str | None = None     # "html" / "pdf" / "text"
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+
+
+class UnsafeAddress(Exception):
+    """URL points to a non-public address (SSRF guard) or uses a scheme other than http(s)."""
+
+
+# ---------- polite HTTP ----------
+
+class PoliteFetcher:
+    """httpx wrapper: User-Agent, robots.txt, per-site interval, size limit, manual redirects."""
+
+    def __init__(self, settings: ExtractSettings, client: httpx.Client | None = None,
+                 clock=time.monotonic, sleep=time.sleep, resolver=socket.getaddrinfo):
+        self.settings = settings
+        self.client = client or httpx.Client(timeout=settings.timeout_seconds)
+        self.clock, self.sleep, self.resolver = clock, sleep, resolver
+        self._last_request: dict[str, float] = {}
+        self._robots: dict[str, RobotFileParser | str] = {}  # parser, or reason it blocks all
+        self.max_bytes = int(settings.max_download_mb * 1024 * 1024)
+
+    def close(self) -> None:
+        self.client.close()
+
+    def _wait_turn(self, host: str) -> None:
+        last = self._last_request.get(host)
+        if last is not None:
+            gap = self.settings.min_interval_seconds - (self.clock() - last)
+            if gap > 0:
+                self.sleep(gap)
+        self._last_request[host] = self.clock()
+
+    def check_address(self, url: str) -> None:
+        """SSRF guard, run before every request (pages, redirects, robots.txt).
+
+        Only http/https; every address the host resolves to must be public.
+        Search results and redirects come from the internet, and this runs on a
+        server, so a link must never reach localhost, the LAN or cloud metadata.
+        """
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            raise UnsafeAddress(f"scheme '{parts.scheme}' not allowed")
+        host = parts.hostname
+        if not host:
+            raise UnsafeAddress("URL has no host")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        try:
+            infos = self.resolver(host, port, proto=socket.IPPROTO_TCP)
+        except socket.gaierror as exc:
+            raise httpx.ConnectError(f"DNS lookup failed for {host}: {exc}") from exc
+        for info in infos:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+            if not ip.is_global or ip.is_multicast:
+                raise UnsafeAddress(f"{host} resolves to non-public address {ip}; not contacted")
+
+    def _send(self, url: str) -> httpx.Response:
+        """One GET (no redirects), streamed so large files can be refused early."""
+        self.check_address(url)
+        self._wait_turn(_host(url))
+        request = self.client.build_request(
+            "GET", url, headers={"User-Agent": self.settings.user_agent, "Accept": ACCEPT},
+            timeout=self.settings.timeout_seconds)
+        return self.client.send(request, stream=True, follow_redirects=False)
+
+    def _read(self, response: httpx.Response) -> bytes:
+        declared = response.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            raise ValueError(f"file too large ({int(declared) / 1048576:.1f} MB > "
+                             f"{self.settings.max_download_mb:g} MB), not downloaded")
+        chunks, size = [], 0
+        for chunk in response.iter_bytes():
+            size += len(chunk)
+            if size > self.max_bytes:
+                raise ValueError(f"file larger than {self.settings.max_download_mb:g} MB, download stopped")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    def robots_check(self, url: str) -> str | None:
+        """None if allowed; otherwise why it is blocked. Network errors propagate."""
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if origin not in self._robots:
+            self._robots[origin] = self._load_robots(origin)
+        rules = self._robots[origin]
+        if isinstance(rules, str):
+            return rules
+        if not rules.can_fetch(self.settings.robots_agent, url):
+            return f"robots.txt disallows {parts.path or '/'} for {self.settings.robots_agent}"
+        return None
+
+    def _load_robots(self, origin: str) -> RobotFileParser | str:
+        url = origin + "/robots.txt"
+        for _ in range(MAX_REDIRECTS + 1):
+            response = self._send(url)
+            try:
+                if response.is_redirect and response.headers.get("location"):
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if response.status_code >= 500:
+                    return (f"robots.txt returned HTTP {response.status_code}; "
+                            f"treated as disallow all (RFC 9309)")
+                parser = RobotFileParser(origin + "/robots.txt")
+                if response.status_code >= 400:
+                    parser.parse([])  # no robots.txt = no rules
+                else:
+                    parser.parse(self._read(response).decode("utf-8", errors="replace").splitlines())
+                return parser
+            finally:
+                response.close()
+        return "robots.txt redirected too many times; treated as disallow all"
+
+    def fetch(self, url: str) -> tuple[Outcome | None, bytes, str, str]:
+        """Return (outcome if stopped early, body, final URL, content-type header)."""
+        for _ in range(MAX_REDIRECTS + 1):
+            host = _host(url)
+            if self.settings.is_restricted(host):
+                return Outcome(EXTRACT_RESTRICTED, f"restricted site ({host}): link and snippet only",
+                               final_url=url), b"", url, ""
+            blocked = self.robots_check(url)
+            if blocked:
+                return Outcome(EXTRACT_BLOCKED, blocked, final_url=url), b"", url, ""
+            response = self._send(url)
+            try:
+                code = response.status_code
+                if response.is_redirect and response.headers.get("location"):
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if code in (401, 402):
+                    return Outcome(EXTRACT_RESTRICTED, f"HTTP {code} (login or payment required)",
+                                   final_url=url), b"", url, ""
+                if code == 403:
+                    return Outcome(EXTRACT_BLOCKED, "HTTP 403 (site refused access)",
+                                   final_url=url), b"", url, ""
+                if code >= 400:
+                    return Outcome(EXTRACT_FAILED, f"HTTP {code}", final_url=url), b"", url, ""
+                return None, self._read(response), url, response.headers.get("content-type", "")
+            finally:
+                response.close()
+        return Outcome(EXTRACT_FAILED, f"more than {MAX_REDIRECTS} redirects", final_url=url), b"", url, ""
+
+
+# ---------- parsing ----------
+
+def _clean(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\x00", "")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _to_date(value) -> date | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def parse_html(body: bytes, url: str, today: date) -> Outcome:
+    import trafilatura
+    from htmldate import find_date
+
+    max_date = today.isoformat()  # never accept a date in the future
+    doc = trafilatura.bare_extraction(
+        body, url=url, with_metadata=True, include_comments=False, include_tables=True,
+        date_extraction_params={"extensive_search": False, "original_date": True,
+                                "max_date": max_date},
+    )
+    text = _clean(doc.text or "") if doc else ""
+    published = _to_date(doc.date) if doc else None
+    source = "page metadata" if published else None
+    if published is None:
+        try:
+            published = _to_date(find_date(body, extensive_search=True, original_date=True,
+                                           url=url, max_date=max_date))
+        except Exception:  # noqa: BLE001 - a date we cannot find is "unknown", not a failure
+            published = None
+        source = "htmldate extensive search" if published else None
+    return Outcome(EXTRACT_OK, text=text, published_at=published, date_source=source,
+                   publisher=(doc.sitename if doc and doc.sitename else None) or _host(url),
+                   title=(doc.title if doc else None) or None, final_url=url, content_type="html")
+
+
+def parse_pdf(body: bytes, url: str) -> Outcome:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(body))
+    if reader.is_encrypted and not reader.decrypt(""):
+        raise ValueError("PDF is password-protected")
+    text = _clean("\n\n".join(page.extract_text() or "" for page in reader.pages))
+    meta = reader.metadata
+    try:
+        published = _to_date(meta.creation_date) if meta else None
+    except Exception:  # noqa: BLE001 - malformed metadata date: leave it unknown
+        published = None
+    title = meta.title.strip() if meta and meta.title else None
+    return Outcome(EXTRACT_OK, text=text, published_at=published,
+                   date_source="PDF creation date" if published else None,
+                   publisher=_host(url), title=title or None, final_url=url, content_type="pdf")
+
+
+def _kind(content_type: str, body: bytes) -> str | None:
+    ct = content_type.lower()
+    if "pdf" in ct or body[:5] == b"%PDF-":
+        return "pdf"
+    if "html" in ct or "xml" in ct:
+        return "html"
+    if ct.startswith("text/plain"):
+        return "text"
+    if not ct and body.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html")):
+        return "html"
+    return None
+
+
+def extract_url(url: str, fetcher: PoliteFetcher, today: date) -> Outcome:
+    """Fetch and parse one URL. Never raises: every problem becomes an Outcome."""
+    try:
+        early, body, final_url, content_type = fetcher.fetch(url)
+        if early:
+            return early
+        kind = _kind(content_type, body)
+        if kind == "pdf":
+            outcome = parse_pdf(body, final_url)
+        elif kind == "html":
+            outcome = parse_html(body, final_url, today)
+        elif kind == "text":
+            outcome = Outcome(EXTRACT_OK, text=_clean(body.decode("utf-8", errors="replace")),
+                              publisher=_host(final_url), final_url=final_url, content_type="text")
+        else:
+            return Outcome(EXTRACT_FAILED, f"unsupported content type: {content_type or 'unknown'}",
+                           final_url=final_url)
+    except UnsafeAddress as exc:
+        return Outcome(EXTRACT_BLOCKED, f"internal address: {exc}")
+    except httpx.TimeoutException:
+        return Outcome(EXTRACT_FAILED, f"timeout after {fetcher.settings.timeout_seconds:g}s")
+    except httpx.HTTPError as exc:
+        return Outcome(EXTRACT_FAILED, f"network error: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - parse errors are recorded, not raised
+        return Outcome(EXTRACT_FAILED, f"{type(exc).__name__}: {exc}")
+
+    chars = len(outcome.text or "")
+    if chars < fetcher.settings.min_text_chars:
+        return Outcome(EXTRACT_FAILED,
+                       f"only {chars} characters extracted from {outcome.content_type} "
+                       f"(< {fetcher.settings.min_text_chars}); page may need JavaScript or be empty",
+                       publisher=outcome.publisher, published_at=outcome.published_at,
+                       date_source=outcome.date_source, final_url=outcome.final_url,
+                       content_type=outcome.content_type)
+    return outcome
+
+
+# ---------- run ----------
+
+@dataclass
+class ExtractSummary:
+    run_id: str
+    counts: Counter = field(default_factory=Counter)
+    report_ids: list[int] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return sum(self.counts.values())
+
+
+def select_reports(session: Session, ids: list[int] | None = None, retry_failed: bool = False,
+                   limit: int | None = None) -> list[Report]:
+    """Reports with status "new" not extracted yet (plus failed ones if retry_failed)."""
+    pending = Report.extract_status.is_(None)
+    if retry_failed:
+        pending = or_(pending, Report.extract_status == EXTRACT_FAILED)
+    stmt = select(Report).where(Report.status == "new", pending).order_by(Report.id)
+    if ids:
+        stmt = stmt.where(Report.id.in_(ids))
+    if limit:
+        stmt = stmt.limit(limit)
+    return list(session.scalars(stmt))
+
+
+def _save(engine, report_id: int, outcome: Outcome) -> date | None:
+    with Session(engine) as session, session.begin():
+        r = session.get(Report, report_id)
+        r.extract_status = outcome.status
+        r.extract_error = None if outcome.status == EXTRACT_OK else (outcome.reason or None)
+        r.extracted_at = datetime.now(UTC)
+        r.final_url = outcome.final_url
+        if outcome.status == EXTRACT_OK:
+            r.extracted_text = outcome.text
+        if outcome.publisher:
+            r.publisher = outcome.publisher
+        if outcome.published_at and not r.published_at:
+            r.published_at = outcome.published_at
+        if outcome.title and not r.title:
+            r.title = outcome.title
+        return r.published_at
+
+
+def run_extract(*, engine=None, settings: ExtractSettings | None = None,
+                fetcher: PoliteFetcher | None = None, ids: list[int] | None = None,
+                retry_failed: bool = False, limit: int | None = None,
+                today: date | None = None, run_id: str | None = None, echo=None) -> ExtractSummary:
+    engine = init_db(engine or get_engine())
+    summary = ExtractSummary(run_id=run_id or new_run_id())
+    echo = echo or (lambda *_: None)
+    today = today or date.today()
+    try:
+        settings = settings or (fetcher.settings if fetcher else load_extract_settings())
+    except SettingsError as exc:
+        log_activity(f"{STEP}_run", run_id=summary.run_id, error=str(exc), engine=engine)
+        raise
+    own_fetcher = fetcher is None
+    fetcher = fetcher or PoliteFetcher(settings)
+
+    with Session(engine) as session:
+        todo = [(r.id, r.url, r.keyword_id) for r in select_reports(session, ids, retry_failed, limit)]
+
+    try:
+        for report_id, url, keyword_id in todo:
+            outcome = extract_url(url, fetcher, today)
+            published = _save(engine, report_id, outcome)
+            summary.counts[outcome.status] += 1
+            summary.report_ids.append(report_id)
+
+            ok = outcome.status == EXTRACT_OK
+            chars = len(outcome.text or "") if ok else 0
+            date_note = f" ({outcome.date_source})" if outcome.date_source else ""
+            detail = (f"{outcome.status} | chars={chars} | type={outcome.content_type or '-'} | "
+                      f"publisher={outcome.publisher or '-'} | published={published or 'unknown'}"
+                      f"{date_note} | report_id={report_id} | url={url}")
+            if outcome.final_url and outcome.final_url != url:
+                detail += f" | final_url={outcome.final_url}"
+            if outcome.reason and outcome.status != EXTRACT_FAILED:
+                detail += f" | reason: {outcome.reason}"
+            log_activity(STEP, run_id=summary.run_id, keyword_id=keyword_id, source=_host(url),
+                         result_count=1, kept_count=1 if ok else 0, reason=detail,
+                         error=outcome.reason if outcome.status == EXTRACT_FAILED else None,
+                         engine=engine)
+            mark = {EXTRACT_OK: "成功", EXTRACT_RESTRICTED: "付費", EXTRACT_BLOCKED: "禁止",
+                    EXTRACT_FAILED: "失敗"}[outcome.status]
+            echo(f"  [{mark}] #{report_id} {_host(url)}  {f'{chars} 字' if ok else outcome.reason}")
+    finally:
+        if own_fetcher:
+            fetcher.close()
+        failed = summary.counts[EXTRACT_FAILED]
+        log_activity(
+            f"{STEP}_run", run_id=summary.run_id, result_count=summary.total,
+            kept_count=summary.counts[EXTRACT_OK],
+            reason=" ".join(f"{s}={summary.counts[s]}" for s in
+                            (EXTRACT_OK, EXTRACT_RESTRICTED, EXTRACT_BLOCKED, EXTRACT_FAILED)),
+            error=f"{failed} reports failed" if failed else None, engine=engine)
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="Download and extract text for new reports")
+    parser.add_argument("--ids", help="comma-separated report IDs")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--retry-failed", action="store_true", help="also retry reports that failed before")
+    args = parser.parse_args(argv)
+    ids = [int(i) for i in args.ids.split(",")] if args.ids else None
+    try:
+        s = run_extract(ids=ids, retry_failed=args.retry_failed, limit=args.limit, echo=print)
+    except SettingsError as exc:
+        print(f"設定錯誤：{exc}（已寫入 activity_log）", file=sys.stderr)
+        return 1
+    c = s.counts
+    print(f"\nrun_id：{s.run_id}")
+    print(f"處理 {s.total} 篇：成功 {c[EXTRACT_OK]}、付費只留連結 {c[EXTRACT_RESTRICTED]}、"
+          f"被禁止 {c[EXTRACT_BLOCKED]}、失敗 {c[EXTRACT_FAILED]}")
+    return 1 if c[EXTRACT_FAILED] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

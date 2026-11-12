@@ -26,6 +26,7 @@ RULES = [
     QueryRule("產業展會", "[展會] + (exhibitor | recap | 展後報導) + 年份"),
     QueryRule("市場趨勢", "[趨勢] + (market report | forecast | 市場規模)"),
     QueryRule("技術", "[技術] + (industrial | OT | 工業) 以過濾"),
+    QueryRule("報告型態", "優先保留：white paper、survey、標竿報告；其餘新聞稿視為 P3 補充"),
     QueryRule("日期", "預設只收錄過去 12 個月內發布"),
 ]
 
@@ -37,7 +38,6 @@ def make_config(topics):
 SETTINGS = SearchSettings(
     exclude_domains=("linkedin.com", "youtube.com"),
     industrial_modifiers=("industrial", "OT", "factory"),
-    report_terms=("white paper", "survey"),
     min_results_before_fallback=3,
 )
 
@@ -116,16 +116,34 @@ def test_technology_always_industrial_plus_report_terms():
     assert qs[0].text == '"industrial Ethernet switch" (industrial OR OT OR factory) ("white paper" OR survey)'
     assert qs[0].fallback == '"industrial Ethernet switch" (industrial OR OT OR factory)'
     assert qs[1].text == '"TSN switch" (industrial OR OT OR factory) ("white paper" OR survey)'
-    # Chinese: industrial modifiers from the workbook, no English report terms, no fallback
-    assert qs[2].text == '"工業交換機" (工業)'
-    assert qs[2].fallback is None
+    # Chinese: workbook modifiers + Chinese report terms, with a fallback
+    assert qs[2].text == '"工業交換機" (工業) (標竿報告)'
+    assert qs[2].fallback == '"工業交換機" (工業)'
+
+
+def test_report_terms_come_from_workbook_not_settings():
+    t = topic("TE-01", "Technology", en=("TSN",), zh=())
+    cfg = make_config([t])
+    cfg.query_rules = [r for r in RULES if r.scope != "報告型態"] + [
+        QueryRule("報告型態", "優先保留：analyst report、forecast；其餘略")]
+    [q] = build_queries(t, cfg, TODAY, SETTINGS)
+    assert q.text == '"TSN" (industrial OR OT OR factory) ("analyst report" OR forecast)'
 
 
 def test_technology_without_report_terms_has_no_fallback():
-    s = SearchSettings((), ("industrial",), (), 3)
-    t = topic("TE-01", "Technology", en=("TSN",), zh=())
-    [q] = build_queries(t, make_config([t]), TODAY, s)
-    assert q.text == '"TSN" (industrial)' and q.fallback is None
+    s = SearchSettings((), ("industrial",), 3)
+    t = topic("TE-01", "Technology", en=("TSN",), zh=("時間敏感網路",))
+    cfg = make_config([t])
+    cfg.query_rules = [r for r in RULES if r.scope != "報告型態"]
+    qs = build_queries(t, cfg, TODAY, s)
+    assert qs[0].text == '"TSN" (industrial)' and qs[0].fallback is None
+    assert qs[1].text == '"時間敏感網路" (工業)' and qs[1].fallback is None
+
+
+def test_report_terms_only_for_technology():
+    t = topic("MT-01", "Market Trend", en=("TSN",), zh=("甲",))
+    qs = build_queries(t, make_config([t]), TODAY, SETTINGS)
+    assert all("survey" not in q.text and "標竿報告" not in q.text for q in qs)
 
 
 def test_query_trimmed_to_max_length(monkeypatch):
@@ -331,3 +349,43 @@ def test_missing_key_logged(engine, monkeypatch):
         run_search([t], make_config([t]), engine=engine, settings=SETTINGS, today=TODAY)
     [row] = db.recent_activity(engine=engine)
     assert row.status == "error"
+
+
+def test_chinese_technology_query_falls_back_too(engine):
+    t = topic("TE-01", "Technology", en=(), zh=("工業交換機",))
+    tavily = FakeTavily([{"results": [result("https://a.com/1")]}, {"results": []}])
+    s = run_search([t], make_config([t]), client=tavily, engine=engine, settings=SETTINGS, today=TODAY)
+    assert [c["query"] for c in tavily.calls] == ['"工業交換機" (工業) (標竿報告)', '"工業交換機" (工業)']
+    assert s.fallback_topics == ["TE-01"]
+
+
+# ---------- exclude_existing_reports ----------
+
+def _add_report(engine, url, domain, status="new"):
+    with Session(engine) as session, session.begin():
+        session.add(db.Report(url=url, source_domain=domain, status=status))
+
+
+def test_exclude_existing_marks_but_keeps_rows(engine):
+    _add_report(engine, "https://facebook.com/p/1", "facebook.com")
+    _add_report(engine, "https://tw.linkedin.com/p/2", "tw.linkedin.com")
+    _add_report(engine, "https://example.com/r", "example.com")
+    settings = SearchSettings(("facebook.com", "linkedin.com"), ("industrial",), 3)
+
+    ids = search.exclude_existing_reports(settings, engine=engine, run_id="r1")
+    assert len(ids) == 2
+    with Session(engine) as session:
+        rows = {r.source_domain: r for r in session.scalars(select(db.Report))}
+    assert len(rows) == 3  # nothing deleted
+    assert rows["facebook.com"].status == "excluded"
+    assert rows["facebook.com"].status_reason == "社群網站，依設定排除"
+    assert rows["example.com"].status == "new"
+    [log] = db.recent_activity(run_id="r1", engine=engine)
+    assert log.step == "exclude_existing" and log.result_count == 2
+
+    # default listing hides excluded rows; the full listing still has them
+    assert [r.source_domain for r in db.list_reports(engine=engine)] == ["example.com"]
+    assert len(db.list_reports(include_excluded=True, engine=engine)) == 3
+
+    # running again changes nothing
+    assert search.exclude_existing_reports(settings, engine=engine) == []

@@ -73,6 +73,7 @@ CATEGORY_TO_SCOPE = {
     "Technology": "技術",
 }
 SCOPE_DATE = "日期"
+SCOPE_REPORT_TYPE = "報告型態"
 DEFAULT_DATE_WINDOW_MONTHS = 12
 
 _CJK = re.compile(r"[㐀-鿿]")
@@ -128,6 +129,22 @@ class QueryRule:
         m = re.search(r"\(([^()]*)\)", self.rule)
         return _split(m.group(1), "|") if m else ()
 
+    @property
+    def listed_terms(self) -> tuple[str, ...]:
+        """Terms written as a list sentence, e.g. "優先保留：A、B、C；其餘...".
+
+        Uses (...) if present; otherwise the text after the first colon up to
+        the first semicolon, split on 、 , ， or |.
+        """
+        if self.modifiers:
+            return self.modifiers
+        text = re.split(r"[：:]", self.rule, maxsplit=1)[-1]
+        text = re.split(r"[；;。]", text, maxsplit=1)[0]
+        return tuple(dict.fromkeys(
+            t.strip().removesuffix("等").strip()
+            for t in re.split(r"[、,，|]", text) if t.strip()
+        ))
+
 
 @dataclass
 class KeywordConfig:
@@ -153,6 +170,13 @@ class KeywordConfig:
         mods = rule.modifiers
         return (tuple(m for m in mods if not is_chinese(m)),
                 tuple(m for m in mods if is_chinese(m)))
+
+    def report_terms(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(English, Chinese) report-type terms from the 報告型態 rule; empty if missing."""
+        rule = self.rule_for(SCOPE_REPORT_TYPE)
+        terms = rule.listed_terms if rule else ()
+        return (tuple(t for t in terms if not is_chinese(t)),
+                tuple(t for t in terms if is_chinese(t)))
 
     def date_window_months(self) -> int:
         """From the 日期 rule ("過去 12 個月"); falls back to 12."""

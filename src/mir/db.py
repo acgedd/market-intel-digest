@@ -51,8 +51,23 @@ DEFAULT_DB_URL = f"sqlite:///{(PROJECT_ROOT / 'mir.db').as_posix()}"
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
 
-# Report lifecycle
-REPORT_STATUSES = ("new", "filtered_out", "summarized", "selected", "rejected")
+# Report lifecycle. "excluded" = dropped by a rule (reason in status_reason);
+# the row is kept for the record but hidden from the dashboard by default.
+REPORT_STATUSES = ("new", "excluded", "filtered_out", "summarized", "selected", "rejected")
+STATUS_EXCLUDED = "excluded"
+
+# Result of the extract step (reports.extract_status)
+EXTRACT_OK = "ok"                  # full text stored
+EXTRACT_RESTRICTED = "restricted"  # paid / restricted site, or HTTP 401/402: link + snippet only
+EXTRACT_BLOCKED = "blocked"        # robots.txt disallows, or HTTP 403
+EXTRACT_FAILED = "failed"          # anything else; reason in extract_error
+EXTRACT_STATUSES = (EXTRACT_OK, EXTRACT_RESTRICTED, EXTRACT_BLOCKED, EXTRACT_FAILED)
+
+# Result of the date check (reports.date_status)
+DATE_OK = "ok"
+DATE_UNKNOWN = "unknown"   # 日期不明: kept, later steps and the client decide
+DATE_TOO_OLD = "too_old"
+DATE_STATUSES = (DATE_OK, DATE_UNKNOWN, DATE_TOO_OLD)
 
 # Strings that look like API keys are masked before they reach the log.
 _SECRET_PATTERNS = [
@@ -108,7 +123,16 @@ class Report(Base):
     library: Mapped[str | None] = mapped_column(String(64))       # Public source / Internal Insight
     internal_only: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Extract step
+    final_url: Mapped[str | None] = mapped_column(String(2048))      # after redirects
+    extract_status: Mapped[str | None] = mapped_column(String(16), index=True)
+    extract_error: Mapped[str | None] = mapped_column(Text)          # reason when not "ok"
+    extracted_at: Mapped[datetime | None] = mapped_column(DateTime)  # UTC, when attempted
+
+    date_status: Mapped[str | None] = mapped_column(String(16))      # ok / unknown / too_old
+
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
+    status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out
     run_id: Mapped[str | None] = mapped_column(String(32), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -262,6 +286,22 @@ def log_activity(
         print(f"[activity_log] 寫入失敗（step={step}）：{type(exc).__name__}: {redact(str(exc))}",
               file=sys.stderr)
         raise
+
+
+def list_reports(*, include_excluded: bool = False, status: str | None = None,
+                 limit: int | None = None, engine: Engine | None = None) -> list[Report]:
+    """Newest first. Excluded reports are hidden unless include_excluded=True
+    (the dashboard default); they stay in the table for the record."""
+    engine = engine or get_engine()
+    stmt = select(Report).order_by(Report.id.desc())
+    if status:
+        stmt = stmt.where(Report.status == status)
+    elif not include_excluded:
+        stmt = stmt.where(Report.status != STATUS_EXCLUDED)
+    if limit:
+        stmt = stmt.limit(limit)
+    with Session(engine, expire_on_commit=False) as session:
+        return list(session.scalars(stmt))
 
 
 def recent_activity(limit: int = 100, run_id: str | None = None,

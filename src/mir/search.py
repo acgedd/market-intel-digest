@@ -3,8 +3,9 @@
 For each topic:
 1. Build queries with the 查詢組合規則 sheet (keyword + modifiers for the
    topic's category; events also get current and next year). Technology
-   queries always get industrial modifiers, and English ones also get report
-   terms (config/search.toml).
+   queries always get industrial modifiers (config/search.toml) and report
+   terms from the 報告型態 rule: English terms for English queries, Chinese
+   terms (e.g. 標竿報告) for Chinese queries.
 2. Call Tavily with start_date = today - N months (日期 rule, default 12;
    events use 2N to keep the previous edition) and exclude_domains from
    config/search.toml.
@@ -24,6 +25,7 @@ key/quota errors stop the run because every later query would fail too.
 
 Run: python -m mir.search                 (3 P1 topics from different categories)
      python -m mir.search --ids MT-01,CP-01
+     python -m mir.search --mark-excluded  (mark saved reports from excluded domains; no search)
 """
 
 from __future__ import annotations
@@ -42,7 +44,8 @@ from dotenv import load_dotenv
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mir.db import PROJECT_ROOT, Report, get_engine, init_db, log_activity, new_run_id
+from mir.db import (PROJECT_ROOT, STATUS_EXCLUDED, Report, get_engine, init_db, log_activity,
+                    new_run_id)
 from mir.keywords import KeywordConfig, Topic, load_keyword_config
 from mir.settings import SearchSettings, SettingsError, load_search_settings
 
@@ -138,20 +141,19 @@ def build_queries(topic: Topic, config: KeywordConfig, today: date, settings: Se
     if topic.category == EVENT_CATEGORY:  # 產業展會: 年份(當年與次年)
         suffix = f"({today.year} OR {today.year + 1})"
 
-    queries: list[Query] = []
-    for kw in topic.keywords_en[:en_keywords]:
-        if topic.category == TECH_CATEGORY:
-            # 技術 + 報告型態: industrial modifiers always, report terms with a fallback.
-            mods = settings.industrial_modifiers
-            if settings.report_terms:
-                queries.append(Query(_compose(kw, mods, suffix, settings.report_terms),
-                                     fallback=_compose(kw, mods, suffix)))
-            else:
-                queries.append(Query(_compose(kw, mods, suffix)))
-        else:
-            queries.append(Query(_compose(kw, en_mods, suffix)))
-    for kw in topic.keywords_zh[:zh_keywords]:
-        queries.append(Query(_compose(kw, zh_mods, suffix)))
+    is_tech = topic.category == TECH_CATEGORY
+    en_reports, zh_reports = config.report_terms() if is_tech else ((), ())
+    if is_tech:
+        en_mods = settings.industrial_modifiers
+
+    def make(kw: str, mods: tuple[str, ...], reports: tuple[str, ...]) -> Query:
+        # 技術 + 報告型態: report terms with a fallback query without them.
+        if reports:
+            return Query(_compose(kw, mods, suffix, reports), fallback=_compose(kw, mods, suffix))
+        return Query(_compose(kw, mods, suffix))
+
+    queries = [make(kw, en_mods, en_reports) for kw in topic.keywords_en[:en_keywords]]
+    queries += [make(kw, zh_mods, zh_reports) for kw in topic.keywords_zh[:zh_keywords]]
     return list(dict.fromkeys(queries))  # drop exact repeats, keep order
 
 
@@ -375,6 +377,35 @@ def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engin
     return summary
 
 
+EXCLUDED_DOMAIN_REASON = "社群網站，依設定排除"
+
+
+def exclude_existing_reports(settings: SearchSettings | None = None, *, engine=None,
+                             run_id: str | None = None,
+                             reason: str = EXCLUDED_DOMAIN_REASON) -> list[int]:
+    """Mark already-saved reports from excluded domains as "excluded" (rows are kept).
+
+    New searches drop these domains before saving; this handles rows saved
+    before a domain was added to exclude_domains. Safe to run again.
+    """
+    engine = init_db(engine or get_engine())
+    settings = settings or load_search_settings()
+    run_id = run_id or new_run_id()
+    with Session(engine) as session, session.begin():
+        rows = [r for r in session.scalars(select(Report).where(Report.status != STATUS_EXCLUDED))
+                if settings.is_excluded(r.source_domain or domain_of(r.url))]
+        for r in rows:
+            r.status = STATUS_EXCLUDED
+            r.status_reason = reason
+        ids = [r.id for r in rows]
+        domains = sorted({r.source_domain or "" for r in rows})
+    log_activity("exclude_existing", run_id=run_id, source="config/search.toml",
+                 result_count=len(ids), kept_count=0,
+                 reason=f"{reason} | report ids: {ids or 'none'} | domains: {', '.join(domains) or 'none'}",
+                 engine=engine)
+    return ids
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -384,7 +415,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--priority", default="P1")
     parser.add_argument("--limit", type=int, default=3)
     parser.add_argument("--max-results", type=int, default=DEFAULT_MAX_RESULTS)
+    parser.add_argument("--mark-excluded", action="store_true",
+                        help="mark saved reports from excluded domains as excluded, then exit")
     args = parser.parse_args(argv)
+
+    if args.mark_excluded:
+        ids = exclude_existing_reports()
+        print(f"標示為已排除：{len(ids)} 筆（{EXCLUDED_DOMAIN_REASON}）")
+        return 0
 
     config = load_keyword_config()
     ids = [i.strip() for i in args.ids.split(",")] if args.ids else None
