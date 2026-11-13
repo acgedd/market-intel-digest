@@ -119,7 +119,10 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 - 會呼叫付費 API 的實測（Claude、Tavily）先告訴使用者大約花費或額度再跑。
 - 命令列程式開頭要 `sys.stdout.reconfigure(encoding="utf-8")`，Windows 主控台預設 cp950 會印不出中文。
 - 資料庫新增欄位：在 `db.py` 的 model 加上可為空的欄位即可，`init_db()` 會自動補到舊的資料表。
-- commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`*.db`。
+- commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`output/`、`*.db`，也用 grep 掃 `sk-ant-`、`tvly-` 開頭的字串。
+- 數字檢查（`summarize.check_numbers`）只檢查資料型數字：金額、百分比、年份、數量；主題 ID、日期、章節編號、標準名稱不檢查。改規則時同步更新 `tests/test_summarize.py`。
+- 篩選與摘要的單次花費上限放各自的 config（篩選 US$1、摘要 US$2）；超過就停止並記錄，等使用者決定。
+- 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 
 ## 每次工作結束前
 
