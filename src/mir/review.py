@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 import random
 import re
 import sys
@@ -30,6 +31,9 @@ from sqlalchemy.orm import Session
 
 from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, PROJECT_ROOT,
                     STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity)
+from mir.keywords import KeywordConfig, load_keyword_config
+from mir.quality import newsletter_eligible
+from mir.summarize import listed_readers, main_topic_id
 
 OUTPUT_PATH = PROJECT_ROOT / "output" / "review_stage1.md"
 RELEVANCE_ORDER = {"高": 0, "中": 1, "低": 2, "無關": 3}
@@ -53,6 +57,24 @@ def summarized_reports(session: Session) -> list[Report]:
     return sorted(rows, key=lambda r: (RELEVANCE_ORDER.get(r.relevance_level, 9), r.id))
 
 
+def topic_stats(session: Session, reports: list[Report], config: KeywordConfig | None) -> list[str]:
+    """Reports per topic ID (search topic, and summarized by main topic), plus topics with none."""
+    found = Counter(k for k in session.scalars(select(Report.keyword_id)) if k)
+    summarized = Counter(main_topic_id(r) for r in reports)
+    eligible = Counter(main_topic_id(r) for r in reports if newsletter_eligible(r))
+    topic_ids = [t.id for t in config.topics] if config else []
+    ids = topic_ids + sorted((set(found) | set(summarized)) - set(topic_ids), key=str)
+    lines = ["## 各主題篇數", "", "| 主題 ID | 主題 | 搜尋到 | 已摘要 | 電子報可用 |", "|---|---|---|---|---|"]
+    names = {t.id: t.topic_zh for t in config.topics} if config else {}
+    for tid in ids:
+        if found[tid] or summarized[tid]:
+            lines.append(f"| {tid} | {_md(names.get(tid, '-'))} | {found[tid]} | {summarized[tid]} | {eligible[tid]} |")
+    zero = [tid for tid in topic_ids if not summarized[tid]]
+    lines += ["", f"**沒有已摘要報告的主題：{len(zero)} 個**（共 {len(topic_ids)} 個啟用主題）", "",
+              "、".join(f"{tid} {names[tid]}" for tid in zero) or "（無）", "", "---", ""]
+    return lines
+
+
 def report_section(r: Report) -> list[str]:
     lines = [f"## #{r.id} {_md(r.title) or '（無標題）'}", ""]
     lines.append(f"- 來源連結：{r.url}")
@@ -68,12 +90,27 @@ def report_section(r: Report) -> list[str]:
     if r.category_note:
         cat += f"［{_md(r.category_note)}］"
     lines.append(f"- 分類：{cat}")
+    flags = []
+    if r.duplicate_of:
+        flags.append(f"近似重複，保留 #{r.duplicate_of}（{_md(r.duplicate_reason)}）")
+    if r.content_insufficient:
+        flags.append("內容不足（只有摘要、沒有關鍵數據、搜尋摘要太短）")
+    lines.append(f"- 電子報可用：{'是' if newsletter_eligible(r) else '否'}"
+                 + (f"；{'；'.join(flags)}" if flags else ""))
+    lines.append(f"- 摘要 prompt：{r.summary_prompt_version or '-'}")
     lines += ["", f"**摘要**（{len(r.summary or '')} 字）", "", _md(r.summary), "", "**重點**", ""]
     lines += [f"- {_md(p)}" for p in _json(r.key_points)]
-    lines += ["", "**引用數字與原句**", ""]
+    lines += ["", "**關鍵數據**（電子報只用這一欄）", ""]
+    lines += [f"- {k['type']}｜{_md(k['value'])}：「{_md(k['quote'])}」" for k in _json(r.key_numbers)]         or ["- （無）"]
+    lines += ["", "**全部引用數字與原句**（數字檢查用）", ""]
     lines += [f"- {_md(c['number'])}：「{_md(c['quote'])}」" for c in _json(r.cited_numbers)] or ["- （無）"]
     lines += ["", "**適合的讀者**", ""]
-    lines += [f"- {x['reader']}：{_md(x['reason'])}" for x in _json(r.readers)]
+    readers = _json(r.readers)
+    lines += [f"- {x['reader']}" + (f"（{x['score']} 分）" if "score" in x else "") + f"：{_md(x['reason'])}"
+              for x in listed_readers(readers)] or ["- （沒有 2 分以上的讀者）"]
+    hidden = [x for x in readers if x not in listed_readers(readers)]
+    if hidden:
+        lines.append("- 未列出（1 分）：" + "；".join(f"{x['reader']}：{_md(x['reason'])}" for x in hidden))
     lines += ["", "---", ""]
     return lines
 
@@ -157,7 +194,7 @@ def spot_check(reports: list[Report], sample: int, seed: int, seen_limit: int) -
 
 
 def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None = None, engine=None,
-                 seen_limit: int = 30000) -> tuple[Path, int, int]:
+                 seen_limit: int = 30000, config: KeywordConfig | None = None) -> tuple[Path, int, int]:
     engine = init_db(engine or get_engine())
     seed = seed if seed is not None else random.SystemRandom().randrange(10_000)
     with Session(engine) as session:
@@ -168,7 +205,12 @@ def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None 
         lines = ["# 階段 1 摘要檢查", "",
                  f"產生時間：{datetime.now().strftime('%Y-%m-%d %H:%M')}。共 {len(reports)} 篇已摘要"
                  f"（高 {counts['高']}、中 {counts['中']}）；只有摘要 {snippet} 篇；需人工確認 {review} 篇。",
+                 f"電子報可用 {sum(1 for r in reports if newsletter_eligible(r))} 篇"
+                 f"（排除近似重複 {sum(1 for r in reports if r.duplicate_of)} 篇、"
+                 f"內容不足 {sum(1 for r in reports if r.content_insufficient)} 篇、相關度低或無關"
+                 f" {sum(1 for r in reports if r.relevance_level not in ('高', '中'))} 篇）。",
                  "", "依相關度（高、中）再依報告編號排序。", "", "---", ""]
+        lines += topic_stats(session, reports, config)
         for r in reports:
             lines += report_section(r)
         lines += spot_check(reports, sample, seed, seen_limit)
@@ -186,6 +228,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample", type=int, default=3, help="抽查幾篇（預設 3）")
     parser.add_argument("--seed", type=int, help="隨機種子；同一個數字會抽到同樣的報告")
     args = parser.parse_args(argv)
-    path, n, seed = write_review(sample=args.sample, seed=args.seed)
+    path, n, seed = write_review(sample=args.sample, seed=args.seed, config=load_keyword_config())
     print(f"已寫入 {path}（{n} 篇，抽查 seed={seed}）")
     return 0

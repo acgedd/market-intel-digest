@@ -1,0 +1,260 @@
+"""Quality checks by plain code (no AI, free). Run after the summary step.
+
+For every summarized report:
+1. Number check again with the current rules (e.g. English dates "11 December 2027"
+   are read as 11 12 2027), so old false alarms are cleared.
+2. key_numbers: only key data from the cited numbers (summarize.select_key_numbers).
+   The newsletter uses this field only.
+3. SharePoint category again: if the title or the first summary sentence names a
+   competitor from the workbook, the report goes to Competitors.
+4. 內容不足: snippet only + no key data + snippet shorter than
+   config/quality.toml insufficient_snippet_chars.
+
+For all reports still in play (status new or summarized, not judged 無關):
+5. Near duplicates: similar title plus overlapping text, or one text mostly contained
+   in the other (reprints, resale pages). One report per group is kept: full text over
+   snippet only, original publisher over resale / reprint sites, then the lowest id.
+   The others get duplicate_of = kept id. Nothing is deleted.
+
+newsletter_eligible() is the single rule for what the newsletter may use:
+relevance 高 or 中, summarized, no duplicate_of, not 內容不足.
+
+Run: python -m mir quality
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, STATUS_SUMMARIZED, Report,
+                    get_engine, init_db, log_activity, new_run_id)
+from mir.keywords import KeywordConfig, load_keyword_config
+from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
+                          load_summarize_settings)
+from mir.summarize import (SNIPPET_LABEL, check_numbers, competitor_aliases, competitor_for, main_topic_id,
+                           report_input, select_key_numbers, sharepoint_category, summary_subject_texts)
+
+STEP = "quality"
+STEP_RUN = "quality_run"
+NEWSLETTER_LEVELS = ("高", "中")
+SHINGLE = 5
+TEXT_LIMIT = 6000        # characters of each text compared for duplicates
+FULL_LIMIT = 60000       # characters searched when checking whether a text is contained in another
+MIN_CONTAINMENT_CHARS = 150
+
+
+def newsletter_eligible(r: Report) -> bool:
+    return (r.status == STATUS_SUMMARIZED and r.relevance_level in NEWSLETTER_LEVELS
+            and r.duplicate_of is None and not r.content_insufficient)
+
+
+# ---------- near duplicates ----------
+
+def _clean(text: str | None) -> str:
+    return re.sub(r"\s+", " ", (text or "").lower()).strip()
+
+
+def _shingles(text: str, limit: int = TEXT_LIMIT) -> set[str]:
+    t = _clean(text)[:limit]
+    return {t[i:i + SHINGLE] for i in range(max(0, len(t) - SHINGLE + 1))}
+
+
+def _text_of(r: Report) -> str:
+    return r.extracted_text if r.extract_status == EXTRACT_OK and r.extracted_text else (r.snippet or "")
+
+
+def containment(a: set[str], b: set[str]) -> float:
+    """Share of a's pieces found in b."""
+    return len(a & b) / len(a) if a else 0.0
+
+
+def title_similarity(a: str | None, b: str | None) -> float:
+    a, b = _clean(a), _clean(b)
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def _keep_order(r: Report, settings: QualitySettings) -> tuple:
+    """Lower sorts first = better to keep."""
+    full = r.extract_status == EXTRACT_OK and bool(r.extracted_text)
+    return (not full, settings.is_reseller(r.source_domain), settings.is_reprint(r.source_domain),
+            r.summary is None, r.id)
+
+
+def find_duplicates(reports: list[Report], settings: QualitySettings) -> dict[int, tuple[int, str]]:
+    """{report id: (kept report id, reason)} for every report that is a near duplicate of a kept one."""
+    texts = {r.id: _text_of(r) for r in reports}
+    pieces = {r.id: _shingles(texts[r.id]) for r in reports}                    # start of each text
+    whole = {r.id: _shingles(texts[r.id], FULL_LIMIT) for r in reports}         # for "contained in"
+    parent = {r.id: r.id for r in reports}
+    reasons: dict[frozenset, str] = {}
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, a in enumerate(reports):
+        for b in reports[i + 1:]:
+            pa, pb = pieces[a.id], pieces[b.id]
+            if not pa or not pb:
+                continue
+            overlap = max(containment(pa, whole[b.id]), containment(pb, whole[a.id]))
+            short = min(len(_clean(texts[a.id])), len(_clean(texts[b.id])))
+            ts = title_similarity(a.title, b.title)
+            reason = None
+            if ts >= settings.title_similarity and overlap >= settings.title_content_min:
+                reason = f"標題相似 {ts:.2f}、內容重疊 {overlap:.2f}"
+            elif short >= MIN_CONTAINMENT_CHARS and overlap >= settings.content_containment:
+                reason = f"內容重疊 {overlap:.2f}"
+            if reason:
+                for x in (a, b):
+                    if settings.is_reseller(x.source_domain):
+                        reason += f"（{x.source_domain} 是轉售網站）"
+                    elif settings.is_reprint(x.source_domain):
+                        reason += f"（{x.source_domain} 是轉載網站）"
+                reasons[frozenset((a.id, b.id))] = reason
+                parent[root(a.id)] = root(b.id)
+
+    groups: dict[int, list[Report]] = {}
+    for r in reports:
+        groups.setdefault(root(r.id), []).append(r)
+    out: dict[int, tuple[int, str]] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keep = min(members, key=lambda r: _keep_order(r, settings))
+        for r in members:
+            if r.id == keep.id:
+                continue
+            reason = reasons.get(frozenset((r.id, keep.id))) or next(
+                (v for k, v in reasons.items() if r.id in k), "同一組近似重複")
+            out[r.id] = (keep.id, reason)
+    return out
+
+
+# ---------- run ----------
+
+@dataclass
+class QualitySummary:
+    run_id: str
+    rechecked: list[tuple[int, str, str]] = field(default_factory=list)       # id, old, new
+    recategorized: list[tuple[int, str, str]] = field(default_factory=list)   # id, old, new
+    duplicates: dict[int, tuple[int, str]] = field(default_factory=dict)
+    insufficient: list[int] = field(default_factory=list)
+    key_number_counts: dict[int, int] = field(default_factory=dict)
+
+
+def _stored_output(r: Report) -> SimpleNamespace:
+    summary = (r.summary or "").removeprefix(SNIPPET_LABEL)
+    return SimpleNamespace(
+        summary=summary,
+        key_points=json.loads(r.key_points or "[]"),
+        cited_numbers=[SimpleNamespace(**c) for c in json.loads(r.cited_numbers or "[]")],
+        readers=[SimpleNamespace(reason=x.get("reason", "")) for x in json.loads(r.readers or "[]")],
+    )
+
+
+def run_quality(config: KeywordConfig | None = None, settings: QualitySettings | None = None,
+                summarize_settings: SummarizeSettings | None = None, *, engine=None,
+                run_id: str | None = None, echo=None) -> QualitySummary:
+    engine = init_db(engine or get_engine())
+    config = config or load_keyword_config()
+    settings = settings or load_quality_settings()
+    summarize_settings = summarize_settings or load_summarize_settings()
+    echo = echo or (lambda *_: None)
+    s = QualitySummary(run_id=run_id or new_run_id())
+    aliases = competitor_aliases(config)
+    logs: list[tuple[Report, str]] = []
+
+    with Session(engine) as session, session.begin():
+        summarized = list(session.scalars(select(Report).where(Report.status == STATUS_SUMMARIZED)
+                                          .order_by(Report.id)))
+        for r in summarized:
+            notes = []
+            # 1. number check with current rules
+            prepared = report_input(r, summarize_settings.max_input_chars)
+            if prepared and r.cited_numbers is not None:
+                source = f"{r.title or ''}\n{prepared[1]}"
+                problems = check_numbers(_stored_output(r), source)
+                new_check = CHECK_NEEDS_REVIEW if problems else CHECK_OK
+                if new_check != r.summary_check:
+                    s.rechecked.append((r.id, r.summary_check or "-", new_check))
+                    notes.append(f"number check {r.summary_check} -> {new_check}")
+                r.summary_check = new_check
+                r.summary_check_note = "；".join(problems) or None
+            # 2. key numbers
+            keys = select_key_numbers(json.loads(r.cited_numbers or "[]"))
+            r.key_numbers = json.dumps(keys, ensure_ascii=False)
+            s.key_number_counts[r.id] = len(keys)
+            # 3. category (competitor subject first)
+            competitor = competitor_for(summary_subject_texts(r.title, r.summary), aliases)
+            cat = sharepoint_category(main_topic_id(r), config, summarize_settings, competitor)
+            if cat.subfolder != r.category:
+                s.recategorized.append((r.id, r.category or "-", cat.subfolder or "-"))
+                notes.append(f"category {r.category} -> {cat.subfolder}")
+            r.library, r.category, r.subcategory, r.category_note = (cat.library, cat.subfolder,
+                                                                      cat.subcategory, cat.note)
+            # 4. 內容不足
+            snippet_only = r.summary_basis == BASIS_SNIPPET_ONLY
+            short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars
+            r.content_insufficient = bool(snippet_only and not keys and short)
+            if r.content_insufficient:
+                s.insufficient.append(r.id)
+            if notes:
+                logs.append((r, " | ".join(notes)))
+
+        # 5. near duplicates among reports still in play
+        in_play = list(session.scalars(
+            select(Report).where(Report.status.in_(("new", STATUS_SUMMARIZED)),
+                                 Report.relevance_level.in_(("高", "中", "低"))).order_by(Report.id)))
+        s.duplicates = find_duplicates(in_play, settings)
+        for r in in_play:
+            dup = s.duplicates.get(r.id)
+            new_of, new_reason = (dup[0], dup[1]) if dup else (None, None)
+            if r.duplicate_of != new_of:
+                logs.append((r, f"duplicate_of {r.duplicate_of or '-'} -> {new_of or '-'}"
+                                + (f" ({new_reason})" if new_reason else "")))
+            r.duplicate_of, r.duplicate_reason = new_of, new_reason
+        log_rows = [(r.id, r.keyword_id, r.source_domain, note) for r, note in logs]
+        total = len(summarized)
+
+    for report_id, keyword_id, domain, note in log_rows:
+        log_activity(STEP, run_id=s.run_id, keyword_id=keyword_id, source=domain, result_count=1,
+                     reason=f"report_id={report_id} | {note}", engine=engine)
+        echo(f"  #{report_id} {note}")
+    log_activity(STEP_RUN, run_id=s.run_id, result_count=total,
+                 reason=(f"rechecked={len(s.rechecked)} recategorized={len(s.recategorized)} "
+                         f"duplicates={len(s.duplicates)} insufficient={len(s.insufficient)}"),
+                 engine=engine)
+    return s
+
+
+def print_quality(s: QualitySummary) -> None:
+    print(f"\nrun_id：{s.run_id}")
+    print(f"數字檢查結果改變：{len(s.rechecked)} 篇" + "".join(f"\n  #{i} {a} → {b}" for i, a, b in s.rechecked))
+    print(f"分類改變：{len(s.recategorized)} 篇" + "".join(f"\n  #{i} {a} → {b}" for i, a, b in s.recategorized))
+    print(f"近似重複：{len(s.duplicates)} 篇"
+          + "".join(f"\n  #{i} duplicate_of=#{k}（{why}）" for i, (k, why) in sorted(s.duplicates.items())))
+    print(f"內容不足：{len(s.insufficient)} 篇" + (f"：{', '.join(f'#{i}' for i in s.insufficient)}"
+                                               if s.insufficient else ""))
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    argparse.ArgumentParser(prog="python -m mir quality",
+                            description="程式品質檢查：數字重查、關鍵數據、競爭者分類、近似重複、內容不足（不花錢）"
+                            ).parse_args(argv)
+    s = run_quality(echo=print)
+    print_quality(s)
+    return 0

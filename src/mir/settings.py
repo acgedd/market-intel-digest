@@ -21,6 +21,7 @@ SEARCH_SETTINGS_PATH = PROJECT_ROOT / "config" / "search.toml"
 EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
+QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology")
 EFFORT_LEVELS = ("low", "medium", "high")
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
@@ -83,6 +84,22 @@ class SummarizeSettings:
     library: str
     subfolder_by_category: dict[str, str]   # workbook topic category -> SharePoint sub folder
     subfolder_notes: dict[str, str]         # workbook topic category -> note (e.g. 待確認 Q3)
+
+
+@dataclass(frozen=True)
+class QualitySettings:
+    title_similarity: float          # 0-1
+    title_content_min: float         # 0-1, text overlap needed together with a similar title
+    content_containment: float       # 0-1, share of one text found in the other
+    reseller_domains: tuple[str, ...]
+    reprint_domains: tuple[str, ...]
+    insufficient_snippet_chars: int
+
+    def is_reseller(self, domain: str | None) -> bool:
+        return bool(domain) and domain_matches(domain, self.reseller_domains)
+
+    def is_reprint(self, domain: str | None) -> bool:
+        return bool(domain) and domain_matches(domain, self.reprint_domains)
 
 
 # ---------- helpers ----------
@@ -249,4 +266,24 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
         library=_text(data, "library", path),
         subfolder_by_category=mapping,
         subfolder_notes=_str_table(data, "subfolder_notes", path),
+    )
+
+
+def _ratio(data: dict, key: str, path: Path) -> float:
+    value = _positive(data, key, path)
+    if value > 1:
+        raise SettingsError(f"{path.name}：{key} 必須介於 0 到 1")
+    return value
+
+
+def load_quality_settings(path: str | Path = QUALITY_SETTINGS_PATH) -> QualitySettings:
+    path = Path(path)
+    data = _read_toml(path)
+    return QualitySettings(
+        title_similarity=_ratio(data, "title_similarity", path),
+        title_content_min=_ratio(data, "title_content_min", path),
+        content_containment=_ratio(data, "content_containment", path),
+        reseller_domains=_domain_list(data, "reseller_domains", path),
+        reprint_domains=_domain_list(data, "reprint_domains", path),
+        insufficient_snippet_chars=_int(data, "insufficient_snippet_chars", path),
     )
