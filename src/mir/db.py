@@ -163,6 +163,12 @@ class Report(Base):
     summary_prompt_version: Mapped[str | None] = mapped_column(String(32))
     summarized_at: Mapped[datetime | None] = mapped_column(DateTime)    # UTC
     summary_error: Mapped[str | None] = mapped_column(Text)             # last failure; cleared on success
+    key_numbers: Mapped[str | None] = mapped_column(Text)   # JSON list of {"type", "value", "quote"}; newsletter uses this
+
+    # Quality checks (plain code, quality.py). Reports are never deleted.
+    duplicate_of: Mapped[int | None] = mapped_column(Integer, index=True)  # kept report of a near-duplicate group
+    duplicate_reason: Mapped[str | None] = mapped_column(Text)
+    content_insufficient: Mapped[bool | None] = mapped_column(Boolean)    # 內容不足: snippet only, no key data, short
 
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out

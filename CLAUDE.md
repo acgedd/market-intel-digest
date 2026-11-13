@@ -64,6 +64,7 @@ config/
   extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
   filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
   summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照）
+  quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
   db.py                   SQLite：reports、activity_log；log_activity()
@@ -74,7 +75,8 @@ src/mir/
   extract.py              下載網頁與 PDF 轉純文字（robots.txt、付費網站不連線）
   filter.py               日期檢查（程式判斷）；Haiku 相關度篩選（structured outputs + Pydantic 驗證）
   summarize.py            Sonnet 摘要、重點、引用數字、讀者；程式做數字檢查與 SharePoint 分類
-  pipeline.py             整條流程（python -m mir run）：關鍵字到摘要，共用 run_id，印出總結
+  quality.py              程式品質檢查（python -m mir quality）：數字重查、關鍵數據、競爭者分類、近似重複、內容不足；newsletter_eligible()
+  pipeline.py             整條流程（python -m mir run）：關鍵字到摘要再到品質檢查，共用 run_id，印出總結
   review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
 tests/                    自動測試（用假資料與假 client）
 output/                   產生的檢查檔（含報告內容，不進 Git）
@@ -105,6 +107,9 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo  # 重新摘要
 .\.venv\Scripts\python.exe -m mir run --topics MT-08,CP-02  # 整條流程（會花錢，用 Tavily 額度）
 .\.venv\Scripts\python.exe -m mir review               # 產生 output/review_stage1.md（不花錢）
+.\.venv\Scripts\python.exe -m mir quality              # 品質檢查（不花錢；換規則後重跑即可更新舊資料）
+.\.venv\Scripts\python.exe -m mir.filter --refilter    # 換篩選 prompt 後重跑所有已篩選報告（保留摘要，會花錢）
+.\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v2  # 用新 prompt 試跑，不改 config
 ```
 
 ## 程式慣例
@@ -122,6 +127,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 - commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`output/`、`*.db`，也用 grep 掃 `sk-ant-`、`tvly-` 開頭的字串。
 - 數字檢查（`summarize.check_numbers`）只檢查資料型數字：金額、百分比、年份、數量；主題 ID、日期、章節編號、標準名稱不檢查。改規則時同步更新 `tests/test_summarize.py`。
 - 篩選與摘要的單次花費上限放各自的 config（篩選 US$1、摘要 US$2）；超過就停止並記錄，等使用者決定。
+- 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位。
+- 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 
 ## 每次工作結束前

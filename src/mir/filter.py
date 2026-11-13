@@ -51,11 +51,11 @@ from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, DATE_OK, DATE_TOO_OLD, DATE_UNKNOWN,
-                    EXTRACT_OK, STATUS_EXCLUDED, STATUS_FILTERED_OUT, ActivityLog, Report,
+                    EXTRACT_OK, STATUS_EXCLUDED, STATUS_FILTERED_OUT, STATUS_SUMMARIZED, ActivityLog, Report,
                     get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import SCOPE_REPORT_TYPE, KeywordConfig, load_keyword_config
 from mir.llm import LLMError, call_haiku
@@ -149,6 +149,7 @@ RelevanceLevel = Literal["高", "中", "低", "無關"]
 ReportType = Literal["研究報告", "新聞稿", "產品頁"]
 RELEVANCE_SCORE = {"高": 1.0, "中": 0.67, "低": 0.33, "無關": 0.0}
 SNIPPET_ONLY_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
+AI_IRRELEVANT_PREFIX = "AI 判定無關："
 NO_CONTENT_ERROR = "沒有全文也沒有搜尋摘要，無法判斷"
 
 
@@ -204,6 +205,10 @@ def parse_verdict(text: str, config: KeywordConfig) -> FilterVerdict:
         raise VerdictError(f"AI 回傳不存在的產品線代碼：{', '.join(bad_lines)}")
     if verdict.relevance in ("高", "中") and not verdict.topic_ids:   # 低 / 無關 may have none
         raise VerdictError(f"相關度為「{verdict.relevance}」但沒有對應的主題 ID")
+    if verdict.report_type == "產品頁" and verdict.relevance in ("高", "中"):
+        # the prompt says product pages are always 低; the model sometimes labels the type but not the level
+        verdict = verdict.model_copy(update={
+            "relevance": "低", "reason": f"{verdict.reason}（產品頁一律判低，程式依規則調整）"})
     return verdict
 
 
@@ -278,6 +283,7 @@ class FilterRow:
     cache_write_tokens: int = 0
     cache_savings_usd: float = 0.0
     error: str | None = None
+    previous: str | None = None      # level before this run (refilter only), e.g. "中 (filter_v2)"
 
 
 @dataclass
@@ -315,6 +321,21 @@ def select_for_relevance(session: Session, ids: list[int] | None = None,
     return list(session.scalars(stmt))
 
 
+def select_for_refilter(session: Session, ids: list[int] | None = None) -> list[Report]:
+    """Reports already judged by the AI that are still in play (new, summarized, or set aside as 無關
+    by the AI). Used after a prompt change; summaries are kept."""
+    stmt = (select(Report)
+            .where(Report.relevance_level.is_not(None),
+                   Report.date_status.in_((DATE_OK, DATE_UNKNOWN)),
+                   or_(Report.status.in_(("new", STATUS_SUMMARIZED)),
+                       and_(Report.status == STATUS_FILTERED_OUT,
+                            Report.status_reason.like(f"{AI_IRRELEVANT_PREFIX}%"))))
+            .order_by(Report.id))
+    if ids:
+        stmt = stmt.where(Report.id.in_(ids))
+    return list(session.scalars(stmt))
+
+
 def _save_error(engine, report_id: int, message: str, basis: str | None) -> None:
     with Session(engine) as session, session.begin():
         r = session.get(Report, report_id)
@@ -335,14 +356,19 @@ def _save_verdict(engine, report_id: int, v: FilterVerdict, basis: str, version:
         r.filter_prompt_version = version
         r.filtered_at = datetime.now(UTC)
         r.filter_error = None
+        if r.status == STATUS_SUMMARIZED:
+            return            # keep the summary; the newsletter only uses 高 / 中 anyway
         if v.relevance == "無關":
             r.status = STATUS_FILTERED_OUT
-            r.status_reason = f"AI 判定無關：{v.reason}"
+            r.status_reason = f"{AI_IRRELEVANT_PREFIX}{v.reason}"
+        elif r.status == STATUS_FILTERED_OUT:
+            r.status, r.status_reason = "new", None
 
 
 def check_relevance(config: KeywordConfig | None = None, settings: FilterSettings | None = None, *,
                     ids: list[int] | None = None, limit: int | None = None, engine=None,
-                    client=None, run_id: str | None = None, echo=None) -> RelevanceSummary:
+                    client=None, run_id: str | None = None, echo=None,
+                    refilter: bool = False) -> RelevanceSummary:
     engine = init_db(engine or get_engine())
     config = config or load_keyword_config()
     settings = settings or load_filter_settings()
@@ -353,7 +379,7 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
     schema = verdict_schema(config)
 
     with Session(engine, expire_on_commit=False) as session:
-        reports = select_for_relevance(session, ids, limit)
+        reports = select_for_refilter(session, ids) if refilter else select_for_relevance(session, ids, limit)
 
     for r in reports:
         if summary.cost_usd >= settings.max_cost_usd_per_run:
@@ -366,7 +392,8 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             echo(f"  已達單次花費上限 US${settings.max_cost_usd_per_run:g}，停止。尚有 {remaining} 篇未篩選。")
             break
 
-        row = FilterRow(report_id=r.id, title=r.title or "", basis=None)
+        row = FilterRow(report_id=r.id, title=r.title or "", basis=None,
+                        previous=f"{r.relevance_level} ({r.filter_prompt_version})" if refilter else None)
         summary.rows.append(row)
         prepared = report_input(r, settings.max_input_chars)
         if prepared is None:
@@ -412,7 +439,8 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
                      kept_count=0 if v.relevance == "無關" else 1,
                      reason=(f"{v.relevance} | {v.report_type} | basis={row.basis}{date_note} | "
                              f"topics={','.join(v.topic_ids) or '-'} | lines={','.join(v.product_lines) or '-'} | "
-                             f"{v.reason} | report_id={r.id}"),
+                             f"{v.reason} | report_id={r.id}"
+                             + (f" | previous={row.previous}" if row.previous else "")),
                      engine=engine)
         echo(f"  [{v.relevance}] #{r.id} {v.reason}")
 
@@ -438,7 +466,7 @@ def reset_filter(ids: list[int], *, engine=None, run_id: str | None = None) -> i
     count = 0
     with Session(engine) as session, session.begin():
         for r in session.scalars(select(Report).where(Report.id.in_(ids))):
-            if r.status == STATUS_FILTERED_OUT and (r.status_reason or "").startswith("AI 判定無關"):
+            if r.status == STATUS_FILTERED_OUT and (r.status_reason or "").startswith(AI_IRRELEVANT_PREFIX):
                 r.status, r.status_reason = "new", None
             if r.status != "new":
                 continue
@@ -492,6 +520,17 @@ def print_relevance(s: RelevanceSummary, engine=None) -> None:
         print("已達單次花費上限，停止。要繼續請確認後再執行。")
 
 
+def print_changes(s: RelevanceSummary) -> None:
+    """After --refilter: reports whose level changed."""
+    changed = [r for r in s.rows if r.verdict and r.previous
+               and r.previous.split(" ")[0] != r.verdict.relevance]
+    print()
+    print(f"相關度有變：{len(changed)} 篇")
+    for r in changed:
+        print(f"  #{r.report_id} {r.previous.split(' ')[0]} → {r.verdict.relevance}　{_short(r.title, 50)}"
+              f"｜{r.verdict.reason}")
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -499,9 +538,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--relevance", action="store_true", help="執行 Haiku 相關度篩選")
     parser.add_argument("--ids", help="只處理這些報告 id，用逗號分隔，例如 3,8,15")
     parser.add_argument("--limit", type=int, help="最多處理幾篇")
+    parser.add_argument("--refilter", action="store_true",
+                        help="換 prompt 後重新篩選所有已篩過的報告（保留已有摘要），列出相關度有變的篇")
     parser.add_argument("--redo", action="store_true",
                         help="清掉 --ids 這些報告之前的篩選結果再重跑（例如換了 prompt）")
     args = parser.parse_args(argv)
+    if args.refilter:
+        args.relevance = True
     if args.redo and not (args.relevance and args.ids):
         parser.error("--redo 必須搭配 --relevance 和 --ids")
 
@@ -516,8 +559,10 @@ def main(argv: list[str] | None = None) -> int:
     run_id = new_run_id()
     if args.redo:
         print(f"清除 {reset_filter(ids, run_id=run_id)} 篇之前的篩選結果，重新篩選")
-    s = check_relevance(ids=ids, limit=args.limit, run_id=run_id, echo=print)
+    s = check_relevance(ids=ids, limit=args.limit, run_id=run_id, echo=print, refilter=args.refilter)
     print_relevance(s)
+    if args.refilter:
+        print_changes(s)
     return 1 if s.counts["error"] or s.stopped_for_budget else 0
 
 

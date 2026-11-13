@@ -1,0 +1,27 @@
+# Quality checks run by code after the summary step (python -m mir quality). The client may edit this file.
+
+# ---------- near duplicates ----------
+# Two reports are the same when:
+#   - their titles are at least this similar (0-1) AND their texts overlap at least title_content_min, or
+#   - most of one report's text appears in the other (content_containment, 0-1); this catches
+#     reprints (LINE TODAY / Yahoo) and resale pages that copy the publisher's description.
+title_similarity = 0.9
+title_content_min = 0.5
+content_containment = 0.8
+
+# Sites that resell other publishers' reports. Their pages are never kept over the original.
+reseller_domains = [
+  "giiresearch.com", "gii.tw", "researchandmarkets.com", "marketresearch.com",
+  "reportlinker.com", "giiresearch.jp",
+]
+
+# Sites that reprint articles from other publishers. Kept only if no original is found.
+reprint_domains = [
+  "today.line.me", "tw.news.yahoo.com", "news.yahoo.com", "yahoo.com", "msn.com",
+  "finance.yahoo.com", "globenewswire.com", "prnewswire.com", "einpresswire.com",
+]
+
+# ---------- 內容不足 ----------
+# A report is marked 內容不足 (not recommended in newsletters) when it is snippet only,
+# has no key data, and its snippet is shorter than this many characters.
+insufficient_snippet_chars = 300

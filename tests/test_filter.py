@@ -375,3 +375,32 @@ def test_report_cannot_close_the_content_block(engine):
 def test_low_relevance_without_topic_is_accepted():
     v = parse_verdict(verdict(relevance="低", topics=()), REL_CONFIG)
     assert v.relevance == "低" and v.topic_ids == []
+
+
+def test_refilter_keeps_summaries_and_reports_changes(engine):
+    summarized = add_report(engine, title="summarized")
+    dropped = add_report(engine, title="dropped")
+    low = add_report(engine, title="low")
+    run(engine, FakeClient(verdict("中"), verdict("無關", topics=(), lines=()), verdict("低", topics=())))
+    with Session(engine) as session, session.begin():
+        r = session.get(db.Report, summarized)
+        r.status, r.summary = db.STATUS_SUMMARIZED, "已有的摘要"
+    excluded = add_report(engine, title="excluded")
+    with Session(engine) as session, session.begin():
+        r = session.get(db.Report, excluded)
+        r.status, r.status_reason, r.relevance_level = "excluded", "發布超過 12 個月", "高"
+
+    s = check_relevance(REL_CONFIG, SETTINGS, engine=engine, refilter=True, run_id="r2",
+                        client=FakeClient(verdict("低", topics=()), verdict("中"), verdict("低", topics=())))
+    assert [row.report_id for row in s.rows] == [summarized, dropped, low]       # excluded untouched
+    assert [row.previous.split(" ")[0] for row in s.rows] == ["中", "無關", "低"]
+    a, b = get(engine, summarized), get(engine, dropped)
+    assert a.status == db.STATUS_SUMMARIZED and a.summary == "已有的摘要" and a.relevance_level == "低"
+    assert b.status == "new" and b.status_reason is None and b.relevance_level == "中"
+    assert any("previous=中" in (x.reason or "") for x in db.recent_activity(run_id="r2", engine=engine))
+
+
+def test_product_page_is_always_low():
+    v = parse_verdict(verdict(relevance="中", rtype="產品頁"), REL_CONFIG)
+    assert v.relevance == "低" and "產品頁一律判低" in v.reason
+    assert parse_verdict(verdict(relevance="中", rtype="新聞稿"), REL_CONFIG).relevance == "中"

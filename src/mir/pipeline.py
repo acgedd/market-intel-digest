@@ -1,6 +1,6 @@
 """Whole stage-1 pipeline in one command.
 
-Order: keywords -> search -> extract -> date check -> relevance filter -> summary.
+Order: keywords -> search -> extract -> date check -> relevance filter -> summary -> quality.
 All steps share one run_id, so the dashboard can show one run as a unit. Every
 step still writes its own activity_log rows; this module adds one "pipeline_step"
 row per step and one "pipeline_run" row at the end.
@@ -28,12 +28,13 @@ from mir.db import (CHECK_NEEDS_REVIEW, CHECK_OK, DATE_OK, DATE_TOO_OLD, DATE_UN
 from mir.extract import run_extract
 from mir.filter import check_dates, check_relevance
 from mir.keywords import load_keyword_config
+from mir.quality import run_quality
 from mir.search import pick_topics, run_search
 from mir.summarize import summarize_reports
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
-STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要")
+STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查")
 
 
 @dataclass
@@ -142,7 +143,13 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         if res.stopped_for_budget:
             r.error = "達到摘要單次花費上限，停止"
 
-    for name, fn in zip(STEP_NAMES, (keywords, search, extract, dates, relevance, summary)):
+    def quality(r: StepResult) -> None:
+        res = run_quality(state["config"], engine=engine, run_id=s.run_id, echo=echo)
+        r.count = sum(1 for _ in res.key_number_counts)
+        r.detail = (f"近似重複 {len(res.duplicates)}、內容不足 {len(res.insufficient)}、"
+                    f"分類改變 {len(res.recategorized)}、數字檢查改變 {len(res.rechecked)}")
+
+    for name, fn in zip(STEP_NAMES, (keywords, search, extract, dates, relevance, summary, quality)):
         result = StepResult(name)
         echo(f"\n== {name} ==")
         try:

@@ -121,7 +121,7 @@ def test_new_report_goes_from_search_to_summary(engine):
 
     s = run(engine, tavily, client, fetcher)
 
-    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要"]
+    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查"]
     assert all(x.error is None for x in s.steps) and s.failed == 0
     steps = {x.name: x for x in s.steps}
     assert steps["擷取"].count == 2 and "全文 1、付費 1" in steps["擷取"].detail
@@ -136,8 +136,8 @@ def test_new_report_goes_from_search_to_summary(engine):
     assert reports["https://dataintelo.com/b"].extracted_text is None     # paid page never downloaded
 
     logged = [row.step for row in db.recent_activity(run_id=s.run_id, engine=engine, limit=200)]
-    assert logged.count("pipeline_step") == 6 and "pipeline_run" in logged
-    for step in ("search_run", "extract_run", "date_check_run", "filter_run", "summarize_run"):
+    assert logged.count("pipeline_step") == 7 and "pipeline_run" in logged
+    for step in ("search_run", "extract_run", "date_check_run", "filter_run", "summarize_run", "quality_run"):
         assert step in logged
 
 
@@ -156,7 +156,7 @@ def test_failing_step_is_logged_and_later_steps_skipped(engine):
     s = run(engine, Broken(), FakeLLM([], []), fake_fetcher({}))
     steps = {x.name: x for x in s.steps}
     assert steps["搜尋"].error and "SearchError" in steps["搜尋"].error
-    assert all(steps[n].skipped for n in ("擷取", "日期檢查", "篩選", "摘要"))
+    assert all(steps[n].skipped for n in ("擷取", "日期檢查", "篩選", "摘要", "品質檢查"))
     assert s.failed >= 1
     run_row = [r for r in db.recent_activity(run_id=s.run_id, engine=engine) if r.step == "pipeline_run"][0]
     assert run_row.status == "error"
@@ -202,13 +202,15 @@ def test_review_file_lists_reports_and_spot_check(engine, tmp_path):
     add_summarized(engine, text=full, numbers=(("5.8", "The market reached USD 5.8 billion in 2025"),))
     add_summarized(engine, text="x", basis="snippet_only", relevance="中")
     out = tmp_path / "review.md"
-    _, n, seed = write_review(out, sample=3, seed=7, engine=engine)
+    _, n, seed = write_review(out, sample=3, seed=7, engine=engine, config=CONFIG)
     text = out.read_text(encoding="utf-8")
     assert n == 2 and seed == 7
     assert "來源連結：https://r.example/" in text and "只有摘要" in text and "Market Trend" in text
     assert "主管：市場規模" in text and "5.8：「The market reached USD 5.8 billion in 2025」" in text
     assert "# 抽查" in text and "1 個引用數字中，1 個在原文找到位置" in text
     assert f"| 5.8 | 0 | {full.index('5.8')} | 找到 |" in text
+    assert "## 各主題篇數" in text and "沒有已摘要報告的主題：1 個" in text and "MT-01 MT-01" in text
+    assert "**關鍵數據**（電子報只用這一欄）" in text and "電子報可用" in text
 
 
 def test_locate_number_after_full_width_comma():

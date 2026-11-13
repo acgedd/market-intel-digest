@@ -1,12 +1,13 @@
 """python -m mir <command>
 
   run      whole pipeline: keywords, search, extract, date check, filter, summary (costs money)
+  quality  quality checks: number recheck, key data, competitor category, duplicates, 內容不足 (free)
   review   write output/review_stage1.md with every summary and a spot check (free)
 """
 
 import sys
 
-COMMANDS = {"run": "mir.pipeline", "review": "mir.review"}
+COMMANDS = {"run": "mir.pipeline", "review": "mir.review", "quality": "mir.quality"}
 
 
 def main(argv: list[str] | None = None) -> int:

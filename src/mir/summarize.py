@@ -36,6 +36,7 @@ Run: python -m mir.summarize --limit 3          (costs money, Sonnet)
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import re
 import sys
@@ -125,13 +126,114 @@ class OutputError(ValueError):
     """The model's answer is not valid JSON or breaks a rule."""
 
 
-def parse_output(text: str) -> SummaryOutput:
+# ---------- summarize_v2: every reader scored 1-3 ----------
+
+class ReaderScore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reader: Literal["業務", "研發", "PM", "主管"]
+    score: int = Field(ge=1, le=3)
+    reason: str = Field(min_length=1)
+
+
+class SummaryOutputV2(BaseModel):
+    """summarize_v2: same as v1, but all four readers carry a 1-3 score."""
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(min_length=20)
+    key_points: list[str] = Field(min_length=3, max_length=5)
+    cited_numbers: list[CitedNumber]
+    readers: list[ReaderScore] = Field(min_length=1)
+
+    @field_validator("readers")
+    @classmethod
+    def _unique_readers(cls, v: list[ReaderScore]) -> list[ReaderScore]:
+        names = [r.reader for r in v]
+        if len(names) != len(set(names)):
+            raise ValueError("同一類讀者出現兩次")
+        return v
+
+
+SUMMARY_SCHEMA_V2 = {
+    **SUMMARY_SCHEMA,
+    "properties": {
+        **SUMMARY_SCHEMA["properties"],
+        "readers": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"reader": {"type": "string", "enum": list(READERS)},
+                           "score": {"type": "integer", "enum": [1, 2, 3]},
+                           "reason": {"type": "string"}},
+            "required": ["reader", "score", "reason"], "additionalProperties": False}},
+    },
+}
+
+OUTPUT_SPECS = {"summarize_v1": (SummaryOutput, SUMMARY_SCHEMA),
+                "summarize_v2": (SummaryOutputV2, SUMMARY_SCHEMA_V2)}
+MAX_SUMMARY_CHARS = 250
+MAX_TOP_READERS = 2          # readers with score 3
+LIST_MIN_SCORE = 2           # readers shown / used by the newsletter
+VAGUE_PHRASES = ("可作為參考", "可做為參考", "值得參考", "提供參考", "參考價值", "值得關注", "有助於了解",
+                 "有助了解", "可以參考", "具參考性")
+
+
+def output_spec(version: str) -> tuple[type[BaseModel], dict]:
     try:
-        return SummaryOutput.model_validate_json(text)
+        return OUTPUT_SPECS[version]
+    except KeyError:
+        raise OutputError(f"不支援的摘要 prompt 版本：{version}") from None
+
+
+def parse_output(text: str, model: type[BaseModel] = SummaryOutput):
+    try:
+        return model.model_validate_json(text)
     except ValidationError as exc:
         first = exc.errors()[0]
         where = ".".join(str(x) for x in first.get("loc", ())) or "JSON"
         raise OutputError(f"AI 回傳格式不符（{where}：{first.get('msg')}）") from exc
+
+
+_CJK = r"　-〿一-鿿＀-￯"
+_HALF_TO_FULL = {",": "，", ":": "：", ";": "；", "?": "？", "!": "！", "(": "（", ")": "）"}
+_PUNCT_NEAR_CJK = re.compile(r"(?<=[" + _CJK + r"])([,:;?!()])[ ]?|([,:;?!()])(?=[" + _CJK + r"])")
+
+
+def to_fullwidth_punct(text: str) -> str:
+    """Half-width , : ; ? ! ( ) next to Chinese become full-width. Numbers (3.8, 1,250) and
+    English names (IEC 62443-4-2) are left alone."""
+    text = _PUNCT_NEAR_CJK.sub(lambda m: _HALF_TO_FULL[m.group(1) or m.group(2)], text)
+    # a full-width opening bracket closes with a full-width one
+    return re.sub(r"（([^（）()]*)\)", r"（\1）", text)
+
+
+def normalize_v2(out: SummaryOutputV2) -> SummaryOutputV2:
+    return out.model_copy(update={
+        "summary": to_fullwidth_punct(out.summary),
+        "key_points": [to_fullwidth_punct(p) for p in out.key_points],
+        "readers": [r.model_copy(update={"reason": to_fullwidth_punct(r.reason)}) for r in out.readers],
+    })
+
+
+def check_format(out: SummaryOutputV2) -> list[str]:
+    """summarize_v2 rules checked by code; any problem sends the answer back for one rewrite."""
+    problems = []
+    if len(out.summary) > MAX_SUMMARY_CHARS:
+        problems.append(f"摘要有 {len(out.summary)} 字，超過 {MAX_SUMMARY_CHARS} 字")
+    missing = [r for r in READERS if r not in {x.reader for x in out.readers}]
+    if missing:
+        problems.append(f"讀者沒有評分：{'、'.join(missing)}")
+    top = [x.reader for x in out.readers if x.score == 3]
+    if len(top) > MAX_TOP_READERS:
+        problems.append(f"給 3 分的讀者有 {len(top)} 類（{'、'.join(top)}），最多 {MAX_TOP_READERS} 類")
+    for x in out.readers:
+        vague = [p for p in VAGUE_PHRASES if p in x.reason]
+        if vague:
+            problems.append(f"{x.reader} 的理由太空泛（{'、'.join(vague)}），要引用這篇的具體內容")
+    return problems
+
+
+def listed_readers(readers: list) -> list:
+    """Readers shown in the review file and used by the newsletter: v1 readers all, v2 score >= 2."""
+    return [x for x in readers if (x.get("score") if isinstance(x, dict) else getattr(x, "score", None))
+            in (None, 2, 3)]
 
 
 # ---------- number check (plain code) ----------
@@ -140,10 +242,35 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', " ": " "})
 
 
+_MARKDOWN_RE = re.compile(r"\*\*|__|`")
+
+
 def _normalize(text: str) -> str:
-    """Full-width to half-width, curly to straight quotes, collapse whitespace."""
-    text = unicodedata.normalize("NFKC", text).translate(_QUOTES)
+    """Full-width to half-width, curly to straight quotes, Markdown bold / code marks removed,
+    whitespace collapsed."""
+    text = _MARKDOWN_RE.sub("", unicodedata.normalize("NFKC", text).translate(_QUOTES))
     return " ".join(text.split())
+
+
+_MONTH_NUMBER = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                 "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_MONTH_WORD = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+               r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
+_EN_DATE_RES = [
+    re.compile(r"(?<!\d)\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH_WORD + r",?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"\b" + _MONTH_WORD + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"\b" + _MONTH_WORD + r"\s+\d{4}(?!\d)", re.IGNORECASE),
+]
+_MONTH_IN_DATE = re.compile(r"\b" + _MONTH_WORD + r"(?![a-z])", re.IGNORECASE)
+
+
+def months_to_numbers(text: str) -> str:
+    """English month names inside dates become numbers: '11 December 2027' -> '11 12 2027'."""
+    def fix(m: re.Match) -> str:
+        return _MONTH_IN_DATE.sub(lambda w: f" {_MONTH_NUMBER[w.group().lower()[:3]]} ", m.group())
+    for rx in _EN_DATE_RES:
+        text = rx.sub(fix, text)
+    return text
 
 
 def numbers_in(text: str) -> list[str]:
@@ -209,7 +336,7 @@ def data_numbers_in(text: str) -> list[str]:
 
 def check_numbers(output: SummaryOutput, source: str) -> list[str]:
     """Problems found; empty list = every data number and every quote is in the source text."""
-    source_numbers = set(numbers_in(source))
+    source_numbers = set(numbers_in(source)) | set(numbers_in(months_to_numbers(_normalize(source))))
     source_norm = _normalize(source)
     problems = []
     written = "\n".join([output.summary, *output.key_points, *(r.reason for r in output.readers)])
@@ -221,10 +348,200 @@ def check_numbers(output: SummaryOutput, source: str) -> list[str]:
         if quote not in source_norm:
             problems.append(f"引用句不在原文中：「{c.quote[:80]}」")
             continue
-        wanted = numbers_in(c.number)
-        if wanted and not set(wanted) <= set(numbers_in(quote)):
+        wanted = numbers_in(months_to_numbers(_normalize(c.number)))
+        if wanted and not set(wanted) <= set(numbers_in(months_to_numbers(quote))):
             problems.append(f"數字「{c.number}」不在它的引用句裡")
     return problems
+
+
+# ---------- key numbers (plain code) ----------
+# Every cited number is still checked. Only "key data" is shown to readers and used by the
+# newsletter: money, percentages, CAGR, market size, counts, fines, deadlines (full dates
+# and durations). Bare years, standard numbers (IEC 62443, 802.3, 2024/2847), model names
+# (MIC-770, IP30) and "Industry 4.0" are left out.
+
+KEY_TYPES = ("市場規模", "金額", "罰款", "CAGR", "百分比", "數量", "期限")
+_FULL_DATE_RES = [
+    re.compile(r"(?<!\d)\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH_WORD + r",?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"\b" + _MONTH_WORD + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)", re.IGNORECASE),
+    re.compile(r"(?<!\d)\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日"),
+    re.compile(r"(?<!\d)\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)"),
+]
+_SCALE = r"(?:億|萬|千|百萬|兆|million|billion|trillion|bn|mn)"
+_CURRENCY_WORD = r"(?:美元|美金|元|歐元|台幣|新台幣|人民幣|日圓|dollars?|euros?)"
+_SCALE_AFTER = re.compile(r"^\s*" + _SCALE + r"(?![A-Za-z])", re.IGNORECASE)
+_CURRENCY_AFTER = re.compile(r"^\s*(?:" + _SCALE + r"\s*)?" + _CURRENCY_WORD, re.IGNORECASE)
+_LETTER_SCALE_AFTER = re.compile(r"^(?:\s*" + _SCALE + r"|[BMKT])(?![A-Za-z])", re.IGNORECASE)  # after $
+_PERCENT_AFTER = re.compile(r"^\s*(?:%|percent|個?百分點)", re.IGNORECASE)
+_DURATION_AFTER = re.compile(r"^\s*(?:個)?(?:小時|天|日內|週|星期|個月|年內|hours?|days?|weeks?|months?)"
+                             r"(?![A-Za-z])", re.IGNORECASE)
+_COUNT_AFTER = re.compile(
+    r"^\s*(?:萬|億)?\s*(?:[A-Za-z][A-Za-z-]*\s+){0,2}"          # up to two words: "2,400 ransomware attacks"
+    r"(?:家|個|項|台|部|座|名|人|位(?!元)|次|種|款|套|件|筆|處|國|units?|devices?|companies|"
+    r"vendors?|nodes?|ports?|sites?|factories|plants?|employees|customers?|countries|organi[sz]ations|"
+    r"products?|incidents?|attacks?|vulnerabilit(?:y|ies)|respondents|manufacturers|members)(?![A-Za-z])",
+    re.IGNORECASE)
+_SPEC_UNIT_AFTER = re.compile(
+    r"^\s*(?:m|km|cm|mm|meters?|metres?|feet|ft|ms|µs|us|ns|Mbps|Gbps|kbps|MHz|GHz|Hz|W|kW|V|VDC|A|°C|"
+    r"公尺|公里|毫秒|位元|瓦|伏)(?![A-Za-z])", re.IGNORECASE)
+_FINE_WORDS = re.compile(r"罰|違規|fine[sd]?\b|penalt|non-compliance", re.IGNORECASE)
+_MARKET_WORDS = re.compile(r"市場|規模|產值|營收|market|size|revenue|valued", re.IGNORECASE)
+_CAGR_WORDS = re.compile(r"CAGR|年複合|複合成長|compound annual", re.IGNORECASE)
+_REG_NUMBER = re.compile(r"\d{4}/\d{2,4}")          # EU regulation numbers such as 2024/2847
+
+
+def _token_pattern(token: str) -> re.Pattern:
+    """A number token, allowing thousands separators in the text: 1250000 matches 1,250,000."""
+    body = r",?".join(re.escape(ch) for ch in token).replace(r",?\.,?", r"\.")
+    return re.compile(r"(?<!\d)(?<!\d[.,])" + body + r"(?!\d)(?![.,]\d)")
+
+
+def _money_kind(quote: str) -> str:
+    return "罰款" if _FINE_WORDS.search(quote) else "市場規模" if _MARKET_WORDS.search(quote) else "金額"
+
+
+def _classify(text: str, m: re.Match, quote: str, allow_bare: bool = True) -> tuple[str, str] | None:
+    """(type, shown value) for the number matched by m inside text, or None if not key data.
+    allow_bare=False: a number without any unit is not judged here (the number field alone
+    says nothing; the quote decides)."""
+    start, end = m.span()
+    before, after = text[max(0, start - 12):start], text[end:end + 24]
+    token = m.group().replace(",", "")
+    cur = _CURRENCY_BEFORE.search(before)
+    if cur:                                           # $3.8 billion, US$12M, NT$300 億, EUR 15 000 000
+        groups = re.match(r"^(?: \d{3})+(?!\d)", after)
+        number = m.group() + (groups.group() if groups else "")
+        after = after[len(groups.group()):] if groups else after
+        scale = _LETTER_SCALE_AFTER.match(after)
+        word = _CURRENCY_AFTER.match(after)
+        tail = (word or scale).group().rstrip() if (word or scale) else ""
+        return _money_kind(quote), (cur.group() + number + tail).strip()
+    if _SKIP_BEFORE.search(before) or _SKIP_AFTER.match(after):
+        return None                                   # IDs, sections, IEC 62443, MIC-770, IP30, Industry 4.0
+    if re.match(r"^/\d", after) or re.search(r"\d/$", before):
+        return None                                   # regulation numbers such as 2024/2847
+    word = _CURRENCY_AFTER.match(after)
+    if word:                                          # 5 億歐元, 300 萬美元
+        return _money_kind(quote), m.group() + word.group().rstrip()
+    pct = _PERCENT_AFTER.match(after)
+    if pct:
+        near = text[max(0, start - 60):end + 20]      # CAGR must be named next to this number
+        if text != quote:                             # judged from the number field: look in the quote
+            q = _token_pattern(token).search(quote)
+            near = quote[max(0, q.start() - 60):q.end() + 20] if q else quote
+        return ("CAGR" if _CAGR_WORDS.search(near) else "百分比"), (m.group() + pct.group().rstrip())
+    dur = _DURATION_AFTER.match(after)
+    if dur:
+        return "期限", f"{m.group()} {dur.group().strip()}"
+    if re.fullmatch(r"(?:19|20)\d\d", token):
+        return None                                   # a bare year is not key data ("2026 industrial devices")
+    count = _COUNT_AFTER.match(after)
+    if count:                                         # 120 萬台, 15 家, 450 units
+        return "數量", f"{m.group()} {count.group().strip()}"
+    scale = _SCALE_AFTER.match(after)
+    if scale:                                         # 3.8 billion: money in market / fine context, else a count
+        kind = _money_kind(quote) if (_MARKET_WORDS.search(quote) or _FINE_WORDS.search(quote)) else "數量"
+        return kind, m.group() + scale.group().rstrip()
+    if not allow_bare or re.fullmatch(r"(?:19|20)\d\d", token):
+        return None                                   # a bare year is not key data
+    if _SPEC_UNIT_AFTER.match(after):
+        return None                                   # 1000m, 1,000 meters: a spec, not a statistic
+    if token.isdigit() and int(token) >= 1000:
+        return "數量", m.group()
+    return None
+
+
+def select_key_numbers(cited: list) -> list[dict]:
+    """Key data among cited numbers: [{"type", "value", "quote"}], no duplicates."""
+    found: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(kind: str, value: str, quote: str) -> None:
+        if (kind, value) not in seen:
+            seen.add((kind, value))
+            found.append({"type": kind, "value": value, "quote": quote})
+
+    for c in cited:
+        number = _normalize(c["number"] if isinstance(c, dict) else c.number)
+        quote_raw = c["quote"] if isinstance(c, dict) else c.quote
+        quote = _normalize(quote_raw)
+        if _REG_NUMBER.fullmatch(number.strip()):
+            continue
+        # deadline: a full date in the number field, or the number is part of a full date in the quote
+        date = next((m.group() for rx in _FULL_DATE_RES for m in rx.finditer(number)), None)
+        if date is None:
+            tokens = set(numbers_in(months_to_numbers(number)))
+            for rx in _FULL_DATE_RES:
+                for m in rx.finditer(quote):
+                    if tokens and tokens <= set(numbers_in(months_to_numbers(m.group()))):
+                        date = m.group()
+                        break
+                if date:
+                    break
+        if date:
+            add("期限", date, quote_raw)
+            continue
+        # otherwise judge by the units next to the number: first in the number field, then in the quote
+        result = None
+        for m in _NUMBER_RE.finditer(number):
+            result = _classify(number, m, quote, allow_bare=False)
+            if result:
+                break
+        if result is None:
+            tokens = numbers_in(number)
+            if tokens:
+                m = _token_pattern(tokens[0]).search(quote)
+                if m:
+                    result = _classify(quote, m, quote)
+        if result:
+            add(result[0], result[1], quote_raw)
+    return found
+
+
+# ---------- competitor subject (plain code) ----------
+
+def competitor_aliases(config: KeywordConfig) -> dict[str, list[str]]:
+    """Competitor names and aliases from the workbook's Key Competitor topics:
+    'Belden (Hirschmann)' -> Belden, Hirschmann; '思科 Cisco' -> 思科, Cisco."""
+    out: dict[str, list[str]] = {}
+    for t in config.topics:
+        if t.category != "Key Competitor":
+            continue
+        names: list[str] = []
+        for text in (t.topic_en, t.topic_zh):
+            for part in re.split(r"[()（）/、,，]", text or ""):
+                part = part.strip()
+                if not part:
+                    continue
+                if re.search(r"[一-鿿]", part):    # Chinese name: split "思科 Cisco"
+                    names += [p for p in part.split() if p]
+                else:
+                    names.append(part)
+        out[t.id] = list(dict.fromkeys(n for n in names if len(n) >= 2))
+    return out
+
+
+def competitor_for(texts: list[str], aliases: dict[str, list[str]]) -> str | None:
+    """Topic ID of the first competitor named in the texts (title, first summary sentence)."""
+    for text in texts:
+        if not text:
+            continue
+        for topic_id, names in aliases.items():
+            for name in names:
+                if re.search(r"[一-鿿]", name):
+                    hit = name in text
+                else:
+                    hit = re.search(r"(?<![A-Za-z])" + re.escape(name) + r"(?![A-Za-z])", text,
+                                    re.IGNORECASE) is not None
+                if hit:
+                    return topic_id
+    return None
+
+
+def summary_subject_texts(title: str | None, summary: str | None) -> list[str]:
+    """Where the subject of a report is named: the title and the first sentence of the summary."""
+    first = re.split(r"[。！？!?]", (summary or "").replace(SNIPPET_LABEL, ""), maxsplit=1)[0]
+    return [title or "", first]
 
 
 # ---------- SharePoint category (plain code) ----------
@@ -245,8 +562,19 @@ def main_topic_id(r: Report) -> str | None:
     return filtered[0] if filtered else r.keyword_id
 
 
+COMPETITOR_CATEGORY = "Key Competitor"
+
+
 def sharepoint_category(topic_id: str | None, config: KeywordConfig,
-                        settings: SummarizeSettings) -> Category:
+                        settings: SummarizeSettings, competitor_id: str | None = None) -> Category:
+    """Sub folder from the topic category. If the report's subject is a competitor
+    (competitor_id, see competitor_for), it goes to Competitors whatever the search topic was."""
+    if competitor_id:
+        comp = next((t for t in config.topics if t.id == competitor_id), None)
+        subfolder = settings.subfolder_by_category.get(COMPETITOR_CATEGORY)
+        if subfolder:
+            return Category(settings.library, subfolder, comp.topic_zh if comp else competitor_id,
+                            settings.subfolder_notes.get(COMPETITOR_CATEGORY))
     topic = next((t for t in config.topics if t.id == topic_id), None)
     if topic:
         category, subcategory = topic.category, topic.subcategory or None
@@ -360,7 +688,8 @@ def select_for_summary(session: Session, levels: tuple[str, ...], ids: list[int]
 def _call(prompt: str, system: str, settings: SummarizeSettings, r: Report, run_id: str,
           client, engine) -> LLMResult:
     return call_sonnet(prompt, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
-                       effort=settings.effort, json_schema=SUMMARY_SCHEMA, cache_system=True,
+                       effort=settings.effort, json_schema=output_spec(settings.prompt_version)[1],
+                       cache_system=True,
                        run_id=run_id, keyword_id=r.keyword_id, client=client, engine=engine)
 
 
@@ -376,6 +705,7 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.summary = row.final_summary
         r.key_points = json.dumps(out.key_points, ensure_ascii=False)
         r.cited_numbers = json.dumps([c.model_dump() for c in out.cited_numbers], ensure_ascii=False)
+        r.key_numbers = json.dumps(select_key_numbers(out.cited_numbers), ensure_ascii=False)
         r.readers = json.dumps([x.model_dump() for x in out.readers], ensure_ascii=False)
         r.library, r.category, r.subcategory, r.category_note = (cat.library, cat.subfolder,
                                                                   cat.subcategory, cat.note)
@@ -397,7 +727,15 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
     echo = echo or (lambda *_: None)
     summary = SummarizeSummary(run_id=run_id or new_run_id())
     version = settings.prompt_version
+    model = output_spec(version)[0]
     system = load_prompt(version)
+
+    def review(out, source: str):
+        """(possibly normalized output, problems) for one answer."""
+        if model is SummaryOutputV2:
+            out = normalize_v2(out)
+            return out, check_numbers(out, source) + check_format(out)
+        return out, check_numbers(out, source)
 
     with Session(engine, expire_on_commit=False) as session:
         reports = select_for_summary(session, settings.relevance_levels, ids, limit)
@@ -427,8 +765,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             row.add(result)
             if result.truncated:
                 raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
-            row.output = parse_output(result.text)
-            row.problems = check_numbers(row.output, source)
+            row.output, row.problems = review(parse_output(result.text, model), source)
 
             if row.problems:   # one rewrite with the problems listed
                 echo(f"  [重寫] #{r.id} 數字檢查沒過：{'；'.join(row.problems)}")
@@ -439,8 +776,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                 try:
                     if result.truncated:
                         raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
-                    second = parse_output(result.text)
-                    row.output, row.problems = second, check_numbers(second, source)
+                    row.output, row.problems = review(parse_output(result.text, model), source)
                 except OutputError as exc:   # keep the first answer, flag it for a person
                     row.problems = row.problems + [f"重寫失敗：{exc}"]
         except (LLMError, OutputError) as exc:
@@ -453,7 +789,9 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             continue
 
         row.check = CHECK_NEEDS_REVIEW if row.problems else CHECK_OK
-        row.category = sharepoint_category(main_topic_id(r), config, settings)
+        competitor = competitor_for(summary_subject_texts(r.title, row.output.summary),
+                                    competitor_aliases(config))
+        row.category = sharepoint_category(main_topic_id(r), config, settings, competitor)
         row.final_summary = with_snippet_label(row.output.summary, row.basis)
         _save(engine, row, version)
         cat = row.category
@@ -461,7 +799,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                      result_count=1, kept_count=1,
                      reason=(f"{CHECK_LABEL[row.check]} | basis={row.basis} | attempts={row.attempts} | "
                              f"{cat.library} / {cat.subfolder or '-'}{' (' + cat.note + ')' if cat.note else ''} | "
-                             f"readers={','.join(x.reader for x in row.output.readers)} | "
+                             f"readers={','.join(x.reader + (f':{x.score}' if hasattr(x, 'score') else '') for x in row.output.readers)} | "
                              f"{len(row.output.summary)} chars | report_id={r.id}"
                              + (f" | problems: {'；'.join(row.problems)}" if row.problems else "")),
                      engine=engine)
@@ -525,7 +863,9 @@ def print_summaries(s: SummarizeSummary) -> None:
                 print(f"    - {c.number}：{c.quote}")
         print("  讀者：")
         for x in out.readers:
-            print(f"    - {x.reader}：{x.reason}")
+            score = getattr(x, "score", None)
+            shown = "" if score is None else f"（{score} 分{'' if score >= LIST_MIN_SCORE else '，不列出'}）"
+            print(f"    - {x.reader}{shown}：{x.reason}")
     c = s.counts
     print(f"\nrun_id：{s.run_id}")
     print(f"本次：{len(s.rows)} 篇｜通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}")
@@ -541,6 +881,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ids", help="只處理這些報告 id，用逗號分隔，例如 4,18,85")
     parser.add_argument("--limit", type=int, help="最多處理幾篇")
     parser.add_argument("--redo", action="store_true", help="清掉 --ids 這些報告之前的摘要再重做")
+    parser.add_argument("--prompt-version", help="這次改用的 prompt 版本，例如 summarize_v2（不改 config）")
     args = parser.parse_args(argv)
     if args.redo and not args.ids:
         parser.error("--redo 必須搭配 --ids")
@@ -548,7 +889,11 @@ def main(argv: list[str] | None = None) -> int:
     run_id = new_run_id()
     if args.redo:
         print(f"清除 {reset_summary(ids, run_id=run_id)} 篇之前的摘要，重新摘要")
-    s = summarize_reports(ids=ids, limit=args.limit, run_id=run_id, echo=print)
+    settings = load_summarize_settings()
+    if args.prompt_version:
+        output_spec(args.prompt_version)          # unknown versions stop here
+        settings = dataclasses.replace(settings, prompt_version=args.prompt_version)
+    s = summarize_reports(settings=settings, ids=ids, limit=args.limit, run_id=run_id, echo=print)
     print_summaries(s)
     return 1 if s.counts["error"] or s.stopped_for_budget else 0
 

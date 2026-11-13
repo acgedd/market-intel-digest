@@ -298,3 +298,78 @@ def test_reset_summary_allows_redo(engine):
     assert reset_summary([rid], engine=engine) == 1
     r = get(engine, rid)
     assert r.status == "new" and r.summary is None and r.category is None
+
+
+# ---------- summarize_v2 ----------
+
+import dataclasses  # noqa: E402
+
+from mir.summarize import (SummaryOutputV2, check_format, listed_readers,  # noqa: E402
+                           to_fullwidth_punct)
+
+SETTINGS_V2 = dataclasses.replace(SETTINGS, prompt_version="summarize_v2")
+GOOD_READERS = (("業務", 1, "內容是市場規模預測，沒有提到具體客戶或標案。"),
+                ("研發", 2, "提到工業乙太網路交換器市場，與交換器產品研發相關。"),
+                ("PM", 3, "市場到 2030 年達 5.8 billion 美元，可用於規劃交換器產品線。"),
+                ("主管", 3, "年複合成長率 7.2%，影響交換器投資決策。"))
+
+
+def output_v2(summary="報告預估市場到 2030 年達 5.8 billion 美元，年複合成長率 7.2%。" * 2,
+              readers=GOOD_READERS):
+    return json.dumps({"summary": summary,
+                       "key_points": ["市場 2030 年達 5.8 billion 美元", "CAGR 7.2%", "交換器"],
+                       "cited_numbers": [{"number": "5.8", "quote": "The industrial Ethernet switch market is "
+                                          "expected to reach USD 5.8 billion by 2030, growing at a CAGR of 7.2%."}],
+                       "readers": [{"reader": r, "score": sc, "reason": why} for r, sc, why in readers]},
+                      ensure_ascii=False)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("市場成長,需求增加:主要是工廠(OT)端。", "市場成長，需求增加：主要是工廠（OT）端。"),
+    ("規模 3.8 billion,年增 1,250 台", "規模 3.8 billion，年增 1,250 台"),
+    ("符合 IEC 62443-4-2 (2019) 標準", "符合 IEC 62443-4-2 (2019) 標準"),   # English context unchanged
+    ("Is it ready? 是的!", "Is it ready? 是的！"),
+])
+def test_fullwidth_punctuation(text, expected):
+    assert to_fullwidth_punct(text) == expected
+
+
+def v2(**kw):
+    return SummaryOutputV2.model_validate_json(output_v2(**kw))
+
+
+def test_v2_format_ok():
+    assert check_format(v2()) == []
+
+
+@pytest.mark.parametrize("kw, problem", [
+    ({"summary": "很長的摘要內容。" * 40}, "超過 250 字"),
+    ({"readers": (("業務", 3, "工廠採購 5.8 billion"), ("研發", 3, "交換器技術"), ("PM", 3, "競品"),
+                  ("主管", 2, "市場"))}, "給 3 分的讀者有 3 類"),
+    ({"readers": GOOD_READERS[:3]}, "讀者沒有評分：主管"),
+    ({"readers": GOOD_READERS[:3] + (("主管", 2, "可作為參考。"),)}, "主管 的理由太空泛"),
+])
+def test_v2_format_problems(kw, problem):
+    assert any(problem in p for p in check_format(v2(**kw)))
+
+
+def test_listed_readers_only_score_two_or_more():
+    readers = json.loads(output_v2())["readers"]
+    assert [x["reader"] for x in listed_readers(readers)] == ["研發", "PM", "主管"]
+    assert listed_readers([{"reader": "業務", "reason": "v1 has no score"}])  # v1 readers all listed
+
+
+def test_v2_run_rewrites_format_problems_and_stores_scores(engine):
+    rid = add(engine)
+    too_many = (("業務", 3, "工廠採購"), ("研發", 3, "交換器技術"), ("PM", 3, "競品"), ("主管", 3, "市場"))
+    client = FakeClient(output_v2(readers=too_many), output_v2())
+    summarize_reports(CONFIG, SETTINGS_V2, engine=engine, client=client, run_id="v2")
+    assert len(client.calls) == 2
+    assert "給 3 分的讀者有 4 類" in client.calls[1]["messages"][0]["content"]
+    assert client.calls[0]["output_config"]["format"]["schema"]["properties"]["readers"]["items"][
+        "properties"]["score"]["enum"] == [1, 2, 3]
+    r = get(engine, rid)
+    assert r.summary_check == "ok" and r.summary_prompt_version == "summarize_v2"
+    stored = json.loads(r.readers)
+    assert [(x["reader"], x["score"]) for x in stored] == [("業務", 1), ("研發", 2), ("PM", 3), ("主管", 3)]
+    assert json.loads(r.key_numbers)[0]["type"] == "市場規模"
