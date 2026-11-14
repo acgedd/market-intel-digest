@@ -1,10 +1,10 @@
 # 目前進度
 
-最後更新：2026-11-13
+最後更新：2026-11-14
 
 ## 現在在哪個階段
 
-階段 1 完成標準全部達成（人工抽查 10 篇由使用者與規劃顧問完成）。使用者提出 8 項品質問題，要求修完再進階段 2。目前做完 a（程式規則）、b（filter_v3 重跑）、c（summarize_v2 試跑 5 篇），**停下來等使用者確認 summarize_v2 的讀者分數與理由**。
+階段 1 完成標準全部達成。8 項品質修正完成；讀者評分改為 summarize_v3（主要讀者、每篇至少一類 1 分），46 篇電子報可用報告全部用 v3 重新摘要。篩選改為 filter_v4。下一步：使用者確認 review 檔後進階段 2。
 
 ## 階段 1 完成標準對照（路線圖第 9 節）
 
@@ -25,7 +25,7 @@
 | 4. filter_v3 | 完成 | 138 篇重跑，23 篇相關度改變（見實測紀錄） |
 | 5. 內容不足 | 完成 | #7、#10、#73、#79 |
 | 6. 競爭者分類 | 完成 | #124（研華）改到 Competitors；#147（Belden）在 Competitors |
-| 7. summarize_v2 | 試跑 5 篇，等確認 | config 仍是 summarize_v1 |
+| 7. 讀者評分 | 完成 | v2 試跑沒有任何 1 分，改做 summarize_v3（主要讀者、3 分最多 2 類、2 分以上最多 3 類、禁用句清單在 config），已設為 config |
 | 8. review 檔主題統計 | 完成 | 各主題篇數，59 個主題中 53 個沒有已摘要報告 |
 
 ## Git
@@ -34,22 +34,22 @@
 - 內部文件（`docs/requirements/`、`docs/competition/`、`data/*.xlsx`）與 `output/` 不進 Git。部署到 Agent37 時要另外複製 `data/`。
 - 本機有 `mir.backup-before-quality.db`（品質檢查前的資料庫備份，`*.db` 不進 Git），確認沒問題後可刪除。
 
-## 已完成的模組（全部 337 個測試通過）
+## 已完成的模組（全部 346 個測試通過）
 
 | 模組 | 做什麼 |
 |---|---|
 | `keywords.py` | 讀關鍵字清單、產品線錨點、排除與消歧、查詢組合規則；只取啟用 = Y |
 | `db.py` | reports、activity_log；`log_activity()`；遮蔽 key；自動補新欄位（含 key_numbers、duplicate_of、content_insufficient） |
 | `llm.py` | `call_haiku()`、`call_sonnet()`；structured outputs、prompt caching；記 tokens、快取、費用 |
-| `prompts/` | filter_v1–v3、summarize_v1–v2；`neutralize_tags()`（prompt injection 防護） |
+| `prompts/` | filter_v1–v4、summarize_v1–v3；`neutralize_tags()`（prompt injection 防護） |
 | `settings.py` | 讀 `config/` 的 search、extract、filter、summarize、quality 五個設定檔並驗證 |
 | `search.py` | Tavily 搜尋、報告詞、重搜、排除社群網域 |
 | `extract.py` | 下載網頁與 PDF；robots.txt、付費網站不連線、SSRF 防護；PDF 子程序解析與上限 |
-| `filter.py` | 日期檢查；Haiku 相關度篩選（filter_v3）；`--refilter` 換 prompt 後重跑且保留摘要；產品頁一律低 |
-| `summarize.py` | Sonnet 摘要（v1 / v2）；數字檢查（英文日期、Markdown）；關鍵數據挑選；競爭者分類；v2 讀者評分與格式檢查 |
+| `filter.py` | 日期檢查；Haiku 相關度篩選（filter_v4）；`--refilter` 換 prompt 後重跑且保留摘要；產品頁一律低 |
+| `summarize.py` | Sonnet 摘要（v1 / v2 / v3，config 用 v3）；主要讀者；禁用句只重寫理由；數字檢查（英文日期、Markdown）；關鍵數據挑選；競爭者分類；v2 讀者評分與格式檢查 |
 | `quality.py` | `python -m mir quality`：數字重查、關鍵數據、競爭者分類、近似重複、內容不足；`newsletter_eligible()` |
 | `pipeline.py` | `python -m mir run`：關鍵字 → 搜尋 → 擷取 → 日期檢查 → 篩選 → 摘要 → 品質檢查 |
-| `review.py` | `python -m mir review`：`output/review_stage1.md`，開頭有各主題篇數，每篇有關鍵數據、電子報可用與否 |
+| `review.py` | `python -m mir review`：`output/review_stage1.md`，開頭有各主題篇數，主要讀者分布、各主題篇數；每篇有關鍵數據、主要讀者、電子報可用與否 |
 
 ## 實測紀錄
 
@@ -60,17 +60,21 @@
   - 無關改低：#38、#42、#100、#129、#139。低改無關：#132。
 - **品質檢查**（不花錢）：電子報可用 45 篇；排除近似重複 2、內容不足 4、相關度低 8（已摘要但被 v3 降低，摘要保留）。
 - **summarize_v2 試跑 5 篇**（#4、#18、#85、#108、#147，US$0.174）：5 篇數字檢查都通過；#108 因引用句不在原文重寫一次。所有讀者都給 2 或 3 分，沒有人給 1 分；3 分都剛好 2 類。
-- 這次 session 的 API 花費 US$0.220（上限 US$1）。
+- 2026-11-13 session 的 API 花費 US$0.220（上限 US$1）。
+- **filter_v4（2026-11-14）**：v3 對 #4、#108 用「付費牆」「與產品關聯間接」降成中，和「高」第 1 條衝突。v4 明訂這些理由不能降級。只重跑 v3 判研究報告但給中或低的 16 篇（US$0.008）：#4、#6、#12、#15、#106、#108 中升高；其餘不變。#86 中升高（v3）是對的。#106 是廠商指南仍判高，依第 2 條，可再確認。
+- **summarize_v3（2026-11-14）**：試跑 5 篇（US$0.180）四項條件全部符合，接著重跑其餘 41 篇（含 #103，US$0.855），46 篇全部數字檢查通過。整份重寫 8 篇（4 篇 2 分以上有 4 類、1 篇主要讀者不是 3 分、3 篇數字不在原文）；命中禁用句只重寫理由 1 篇（#19「可作為」），重寫後通過，仍命中 0 篇。
+- 主要讀者分布（46 篇）：PM 21、主管 19、研發 6、業務 0。各分數：業務 3 分 1／2 分 13／1 分 32；研發 15／20／11；PM 34／12／0；主管 23／14／9。抽查 25 個引用數字全部對回原文。
+- 2026-11-14 session 的 API 花費 US$1.043（上限 US$2.5）。
 
 ## 下一步
 
-1. 使用者確認 summarize_v2 的讀者分數與理由。
-   - 注意：5 篇都沒有 1 分的讀者，四類讀者全部列出，「讀者分不開」只改善一半。可考慮規則改成「至少一類 1 分」或「2 分以上最多 3 類」。
-2. 確認後：config 改 summarize_v2，用 v2 重跑其餘高、中報告（約 45 篇，估 US$1.2–1.8，摘要單次上限 US$2），包含 #103。
+1. 使用者看 `output/review_stage1.md`，確認 v3 讀者分數與主要讀者。
+2. 刪除本機備份 `mir.backup-before-quality.db`（使用者確認後）。
 3. 進階段 2（儀表板、四份電子報、上傳、匯出、登入、PWA、部署、排程）。
 
 ## 可考慮的改進（未做）
 
+- 業務從來不是主要讀者，PM 從來沒有 1 分：目前報告多是市場與法規，缺少客戶專案與標案類來源；階段 2 擴大搜尋主題後再看分布。
 - 關鍵數據的「市場規模」與「金額」靠原句是否有 market、size 等字判斷，#83 的市場數字被標成金額。
 - summarize 的 system prompt 約 2,100 tokens（v2 更長），主要花費在 thinking 與輸出。可試 effort low。
 - 擷取逾時 20 秒有 5 篇失敗，可考慮調高，或在排程中重試。

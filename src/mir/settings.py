@@ -84,6 +84,7 @@ class SummarizeSettings:
     library: str
     subfolder_by_category: dict[str, str]   # workbook topic category -> SharePoint sub folder
     subfolder_notes: dict[str, str]         # workbook topic category -> note (e.g. 待確認 Q3)
+    banned_reason_phrases: tuple[str, ...] = ()   # vague phrases not allowed in reader reasons (v3)
 
 
 @dataclass(frozen=True)
@@ -266,6 +267,7 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
         library=_text(data, "library", path),
         subfolder_by_category=mapping,
         subfolder_notes=_str_table(data, "subfolder_notes", path),
+        banned_reason_phrases=_str_list(data, "banned_reason_phrases", path, allow_empty=False),
     )
 
 

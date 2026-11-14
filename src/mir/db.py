@@ -169,6 +169,8 @@ class Report(Base):
     duplicate_of: Mapped[int | None] = mapped_column(Integer, index=True)  # kept report of a near-duplicate group
     duplicate_reason: Mapped[str | None] = mapped_column(Text)
     content_insufficient: Mapped[bool | None] = mapped_column(Boolean)    # 內容不足: snippet only, no key data, short
+    primary_reader: Mapped[str | None] = mapped_column(Text)        # summarize_v3: the one reader scored 3 to lead with
+    reader_reason_flag: Mapped[str | None] = mapped_column(Text)    # banned phrase left in a reader reason after rewrite
 
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out

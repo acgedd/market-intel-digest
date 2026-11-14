@@ -13,8 +13,13 @@ effort = "medium"
 # The run stops once this much (US$) has been spent in one run.
 max_cost_usd_per_run = 2.0
 
-# Prompt file in src/mir/prompts/ (summarize_v1.md + summarize_v1_input.md).
-prompt_version = "summarize_v1"
+# Prompt file in src/mir/prompts/ (summarize_v3.md + summarize_v3_input.md, plus _retry and _reasons).
+prompt_version = "summarize_v3"
+
+# Vague phrases not allowed in the reasons given for each reader (summarize_v3 and later).
+# A reason containing one is rewritten once; if it still contains one, the report is flagged.
+banned_reason_phrases = ["可作為", "可做為", "有助於", "有助", "供參考", "值得參考", "提供參考",
+                         "參考價值", "值得關注", "可以參考", "具參考性"]
 
 # Only reports with these relevance levels are summarized.
 relevance_levels = ["高", "中"]

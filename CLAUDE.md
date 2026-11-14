@@ -109,7 +109,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir review               # 產生 output/review_stage1.md（不花錢）
 .\.venv\Scripts\python.exe -m mir quality              # 品質檢查（不花錢；換規則後重跑即可更新舊資料）
 .\.venv\Scripts\python.exe -m mir.filter --refilter    # 換篩選 prompt 後重跑所有已篩選報告（保留摘要，會花錢）
-.\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v2  # 用新 prompt 試跑，不改 config
+.\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v3  # 用新 prompt 試跑，不改 config
+.\.venv\Scripts\python.exe -m mir.filter --refilter --ids 4,108  # 只重新篩選這幾篇（保留摘要），列出相關度變化
 ```
 
 ## 程式慣例
@@ -127,7 +128,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 - commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`output/`、`*.db`，也用 grep 掃 `sk-ant-`、`tvly-` 開頭的字串。
 - 數字檢查（`summarize.check_numbers`）只檢查資料型數字：金額、百分比、年份、數量；主題 ID、日期、章節編號、標準名稱不檢查。改規則時同步更新 `tests/test_summarize.py`。
 - 篩選與摘要的單次花費上限放各自的 config（篩選 US$1、摘要 US$2）；超過就停止並記錄，等使用者決定。
-- 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位。
+- 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位，讀者優先用 `primary_reader`，其次是 2 分以上的讀者（`summarize.listed_readers`）。
+- 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 
