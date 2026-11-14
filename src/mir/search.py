@@ -222,6 +222,8 @@ class SearchSummary:
     invalid_url: int = 0
     excluded_domain: int = 0
     fallback_topics: list[str] = field(default_factory=list)
+    stopped_at_query_limit: bool = False   # max_queries reached; later queries were not sent
+    skipped_topics: list[str] = field(default_factory=list)
     saved_report_ids: list[int] = field(default_factory=list)
 
 
@@ -242,7 +244,8 @@ def _is_fatal(exc: Exception) -> bool:
 def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engine=None,
                settings: SearchSettings | None = None, today: date | None = None,
                run_id: str | None = None, max_results: int = DEFAULT_MAX_RESULTS,
-               echo=None) -> SearchSummary:
+               max_queries: int | None = None, echo=None) -> SearchSummary:
+    """max_queries: Tavily searches allowed in this run (None = no limit). Reaching it is logged."""
     today = today or date.today()
     engine = init_db(engine or get_engine())
     summary = SearchSummary(run_id=run_id or new_run_id())
@@ -341,11 +344,22 @@ def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engin
         echo(f"  {topic.id} {label}找到 {len(results):>2}、新增 {saved:>2}（丟掉：{dropped}）  {query}")
         return usable
 
+    def at_limit() -> bool:
+        if max_queries is not None and summary.queries >= max_queries:
+            summary.stopped_at_query_limit = True
+            return True
+        return False
+
     for topic in topics:
+        if at_limit():
+            summary.skipped_topics.append(topic.id)
+            continue
         cutoff = months_ago(today, window_months(topic, config))
         queries = build_queries(topic, config, today, settings)
         topic_urls: set[str] = set()
         for q in queries:
+            if at_limit():
+                break
             topic_urls |= run_query(topic, q.text, cutoff) or set()
 
         # Technology fallback: too few results with report terms -> retry without them.
@@ -361,6 +375,8 @@ def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engin
                          engine=engine)
             echo(f"  {topic.id} 加報告詞只有 {len(topic_urls)} 篇（< {threshold}），改用不加報告詞的查詢重搜")
             for fb in fallbacks:
+                if at_limit():
+                    break
                 topic_urls |= run_query(topic, fb, cutoff, label="[fallback] ") or set()
 
     log_activity(
@@ -370,8 +386,12 @@ def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engin
                 f"failed={summary.failed_queries} excluded_domain={summary.excluded_domain} "
                 f"too_old={summary.too_old} dup_in_run={summary.duplicate_in_run} "
                 f"already_in_db={summary.already_in_db} invalid_url={summary.invalid_url} "
-                f"fallback_topics={','.join(summary.fallback_topics) or 'none'}"),
-        error=f"{summary.failed_queries} queries failed" if summary.failed_queries else None,
+                f"fallback_topics={','.join(summary.fallback_topics) or 'none'}"
+                + (f" | query limit {max_queries} reached; topics not searched: "
+                   f"{','.join(summary.skipped_topics) or 'none'}" if summary.stopped_at_query_limit else "")),
+        error=("; ".join(x for x in (
+            f"{summary.failed_queries} queries failed" if summary.failed_queries else "",
+            f"query limit {max_queries} reached" if summary.stopped_at_query_limit else "") if x) or None),
         engine=engine,
     )
     return summary

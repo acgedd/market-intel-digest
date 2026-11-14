@@ -47,7 +47,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK,
@@ -756,6 +756,54 @@ def select_for_summary(session: Session, levels: tuple[str, ...], ids: list[int]
     return list(session.scalars(stmt))
 
 
+def _sample_key(r: Report) -> tuple:
+    """Full text before snippet only; then newest published first (unknown date last); then id."""
+    full = r.extract_status == EXTRACT_OK and bool(r.extracted_text and r.extracted_text.strip())
+    published = r.published_at.toordinal() if r.published_at else 0
+    return (0 if full else 1, -published, r.id)
+
+
+def pick_summary_sample(session: Session, ids: list[int] | None, levels: tuple[str, ...],
+                        max_per_topic: int) -> list[int]:
+    """Sampled summary run: report ids to summarize, at most max_per_topic per search topic.
+
+    Only reports waiting for a summary with a relevance level in `levels`, not a near
+    duplicate and not 內容不足. Run quality.run_quality first so both are up to date.
+    """
+    stmt = select(Report).where(Report.status == "new", Report.relevance_level.in_(levels),
+                                Report.summary.is_(None), Report.duplicate_of.is_(None),
+                                or_(Report.content_insufficient.is_(None),
+                                    Report.content_insufficient.is_(False)))
+    if ids is not None:
+        stmt = stmt.where(Report.id.in_(ids))
+    by_topic: dict[str, list[Report]] = {}
+    for r in session.scalars(stmt):
+        by_topic.setdefault(r.keyword_id or "-", []).append(r)
+    picked = []
+    for topic in sorted(by_topic):
+        picked += [r.id for r in sorted(by_topic[topic], key=_sample_key)[:max_per_topic]]
+    return sorted(picked)
+
+
+def mark_summary_pending(ids: list[int] | None, levels: tuple[str, ...] = ("高", "中"), *,
+                         engine=None) -> int:
+    """Flag 高/中 reports still without a summary as 待摘要 (summary_pending). Returns how many.
+
+    Near duplicates and 內容不足 reports are not flagged: they never reach the newsletter.
+    """
+    engine = init_db(engine or get_engine())
+    count = 0
+    with Session(engine) as session, session.begin():
+        stmt = select(Report).where(Report.status == "new", Report.relevance_level.in_(levels),
+                                    Report.summary.is_(None))
+        if ids is not None:
+            stmt = stmt.where(Report.id.in_(ids))
+        for r in session.scalars(stmt):
+            r.summary_pending = r.duplicate_of is None and not r.content_insufficient
+            count += bool(r.summary_pending)
+    return count
+
+
 def _call(prompt: str, system: str, settings: SummarizeSettings, r: Report, run_id: str,
           client, engine) -> LLMResult:
     return call_sonnet(prompt, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
@@ -788,6 +836,7 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.summary_prompt_version = version
         r.summarized_at = datetime.now(UTC)
         r.summary_error = None
+        r.summary_pending = False
         r.status = STATUS_SUMMARIZED
 
 

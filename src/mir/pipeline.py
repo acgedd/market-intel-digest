@@ -12,15 +12,28 @@ saved (the date check handles every report not checked yet; it is free). Use
 If a step stops with an error (missing API key, bad config), it is logged and
 the later steps are skipped; the summary shows which step failed.
 
+Sampled summaries (run options only; config defaults are not changed):
+  --summarize-min-relevance 高   summarize only this level and above
+  --summarize-max-per-topic 3    at most N reports per search topic (full text first, newest first);
+                                 quality runs before the summary so near duplicates and 內容不足 are
+                                 skipped; other 高/中 reports are flagged 待摘要 (summary_pending)
+  --summarize-budget 2.5         summary cost limit for this run (instead of config max_cost_usd_per_run)
+  --max-cost 3                   AI cost limit for the whole run (filter + summary)
+  --max-searches 200             Tavily searches allowed in this run
+
 Run: python -m mir run --topics MT-02,CP-01       (uses Tavily credits and costs money)
      python -m mir run --topics MT-02 --all-pending
+     python -m mir run --topics MT-06,MT-07 --summarize-min-relevance 高 --summarize-max-per-topic 3
+         --summarize-budget 2.5 --max-cost 3 --max-searches 200
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from sqlalchemy.orm import Session
 
 from mir.db import (CHECK_NEEDS_REVIEW, CHECK_OK, DATE_OK, DATE_TOO_OLD, DATE_UNKNOWN, EXTRACT_BLOCKED,
                     EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRICTED, get_engine, init_db, log_activity,
@@ -30,11 +43,22 @@ from mir.filter import check_dates, check_relevance
 from mir.keywords import load_keyword_config
 from mir.quality import run_quality
 from mir.search import pick_topics, run_search
-from mir.summarize import summarize_reports
+from mir.settings import load_summarize_settings
+from mir.summarize import mark_summary_pending, pick_summary_sample, summarize_reports
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
 STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查")
+SAMPLED_STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "品質檢查（摘要前）", "摘要（抽樣）",
+                      "品質檢查")
+LEVEL_ORDER = ("高", "中", "低", "無關")
+
+
+def levels_from(min_relevance: str) -> tuple[str, ...]:
+    """'高' -> ('高',); '中' -> ('高', '中')."""
+    if min_relevance not in LEVEL_ORDER[:2]:
+        raise ValueError(f"--summarize-min-relevance 只能是 高 或 中，收到：{min_relevance}")
+    return LEVEL_ORDER[:LEVEL_ORDER.index(min_relevance) + 1]
 
 
 @dataclass
@@ -53,6 +77,9 @@ class PipelineSummary:
     run_id: str
     steps: list[StepResult] = field(default_factory=list)
     new_report_ids: list[int] = field(default_factory=list)
+    searches: int = 0
+    summarized_ids: list[int] = field(default_factory=list)
+    pending: int = 0          # 待摘要 flagged in a sampled run
 
     @property
     def cost_usd(self) -> float:
@@ -72,14 +99,21 @@ def _log_step(step: StepResult, run_id: str, engine) -> None:
 
 def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = False, engine=None,
                  config=None, search_settings=None, search_client=None, llm_client=None,
-                 fetcher=None, today=None,
-                 run_id: str | None = None, echo=None) -> PipelineSummary:
+                 fetcher=None, today=None, run_id: str | None = None, echo=None,
+                 summarize_min_relevance: str | None = None, summarize_max_per_topic: int | None = None,
+                 summarize_budget: float | None = None, max_cost: float | None = None,
+                 max_searches: int | None = None, summarize_settings=None) -> PipelineSummary:
     engine = init_db(engine or get_engine())
     echo = echo or (lambda *_: None)
     s = PipelineSummary(run_id=run_id or new_run_id())
     new_ids = s.new_report_ids
     state: dict = {}
     config_in = config
+    sampled = summarize_max_per_topic is not None
+    levels = levels_from(summarize_min_relevance) if summarize_min_relevance else None
+
+    def spent() -> float:
+        return sum(x.cost_usd for x in s.steps)
 
     def scoped() -> list[int] | None:
         return None if all_pending else new_ids
@@ -99,11 +133,15 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
 
     def search(r: StepResult) -> None:
         res = run_search(state["topics"], state["config"], client=search_client, engine=engine,
-                         settings=search_settings, today=today, run_id=s.run_id, echo=echo)
+                         settings=search_settings, today=today, run_id=s.run_id, echo=echo,
+                         max_queries=max_searches)
         new_ids.extend(res.saved_report_ids)
+        s.searches = res.queries
         r.count, r.failed = res.queries, res.failed_queries
         r.detail = (f"查詢 {res.queries} 次（失敗 {res.failed_queries}），找到 {res.returned} 筆，"
                     f"新增 {res.saved} 筆（排除網域 {res.excluded_domain}、已在資料庫 {res.already_in_db}）")
+        if res.stopped_at_query_limit:
+            r.detail += f"；達到搜尋上限 {max_searches} 次，未搜尋主題：{'、'.join(res.skipped_topics) or '無'}"
 
     def extract(r: StepResult) -> None:
         if nothing_new(r):
@@ -131,17 +169,43 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.detail = f"高 {c['高']}、中 {c['中']}、低 {c['低']}、無關 {c['無關']}、錯誤 {c['error']}"
         if res.stopped_for_budget:
             r.error = "達到篩選單次花費上限，停止"
+        elif max_cost is not None and res.cost_usd >= max_cost:
+            r.error = f"達到總花費上限 US${max_cost:g}，停止"
 
     def summary(r: StepResult) -> None:
         if nothing_new(r):
             return
-        res = summarize_reports(state["config"], ids=scoped(), engine=engine, client=llm_client,
+        settings = summarize_settings or load_summarize_settings()
+        budget = summarize_budget if summarize_budget is not None else settings.max_cost_usd_per_run
+        if max_cost is not None:
+            budget = min(budget, round(max_cost - spent(), 6))
+        if budget <= 0:
+            r.error = f"總花費上限 US${max_cost:g} 已用完，沒有摘要"
+            return
+        settings = replace(settings, max_cost_usd_per_run=budget,
+                           relevance_levels=levels or settings.relevance_levels)
+        ids = scoped()
+        if sampled:
+            with Session(engine) as session:
+                ids = pick_summary_sample(session, ids, settings.relevance_levels, summarize_max_per_topic)
+            echo(f"  抽樣 {len(ids)} 篇（每個主題最多 {summarize_max_per_topic} 篇，"
+                 f"相關度 {'、'.join(settings.relevance_levels)}），本次摘要上限 US${budget:g}")
+            if not ids:
+                s.pending = mark_summary_pending(scoped(), engine=engine)
+                r.detail = f"沒有符合抽樣條件的報告；待摘要 {s.pending} 篇"
+                return
+        res = summarize_reports(state["config"], settings, ids=ids, engine=engine, client=llm_client,
                                 run_id=s.run_id, echo=echo)
+        s.summarized_ids = [x.report_id for x in res.rows if x.check]
+        if sampled:
+            s.pending = mark_summary_pending(scoped(), engine=engine)
         c = res.counts
         r.count, r.failed, r.cost_usd = len(res.rows), c["error"], res.cost_usd
         r.detail = f"通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}"
+        if sampled:
+            r.detail += f"；待摘要 {s.pending} 篇"
         if res.stopped_for_budget:
-            r.error = "達到摘要單次花費上限，停止"
+            r.error = f"達到摘要花費上限 US${budget:g}，停止"
 
     def quality(r: StepResult) -> None:
         res = run_quality(state["config"], engine=engine, run_id=s.run_id, echo=echo)
@@ -149,7 +213,10 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.detail = (f"近似重複 {len(res.duplicates)}、內容不足 {len(res.insufficient)}、"
                     f"分類改變 {len(res.recategorized)}、數字檢查改變 {len(res.rechecked)}")
 
-    for name, fn in zip(STEP_NAMES, (keywords, search, extract, dates, relevance, summary, quality)):
+    names = SAMPLED_STEP_NAMES if sampled else STEP_NAMES
+    fns = ((keywords, search, extract, dates, relevance, quality, summary, quality) if sampled
+           else (keywords, search, extract, dates, relevance, summary, quality))
+    for name, fn in zip(names, fns):
         result = StepResult(name)
         echo(f"\n== {name} ==")
         try:
@@ -160,7 +227,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         s.steps.append(result)
         _log_step(result, s.run_id, engine)
         if result.error:
-            for rest in STEP_NAMES[len(s.steps):]:
+            for rest in names[len(s.steps):]:
                 skipped = StepResult(rest, skipped=True, detail="前一步失敗，未執行")
                 s.steps.append(skipped)
                 _log_step(skipped, s.run_id, engine)
@@ -175,7 +242,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
 
 def print_pipeline(s: PipelineSummary) -> None:
     print(f"\n==== 總結（run_id {s.run_id}）====")
-    print(f"新報告：{len(s.new_report_ids)} 篇")
+    print(f"新報告：{len(s.new_report_ids)} 篇；Tavily 搜尋 {s.searches} 次")
     for x in s.steps:
         status = "（略過）" if x.skipped else ""
         err = f"［錯誤：{x.error}］" if x.error else ""
@@ -191,8 +258,21 @@ def main(argv: list[str] | None = None) -> int:
                                      description="整條流程：關鍵字、搜尋、擷取、日期檢查、篩選、摘要（會花錢）")
     parser.add_argument("--topics", help="主題 ID，用逗號分隔，例如 MT-02,CP-01；不填就用 3 個 P1 主題")
     parser.add_argument("--all-pending", action="store_true", help="也處理之前留下、還沒做完的報告")
+    parser.add_argument("--summarize-min-relevance", choices=["高", "中"],
+                        help="只摘要這個相關度以上的報告（不改 config）")
+    parser.add_argument("--summarize-max-per-topic", type=int,
+                        help="抽樣摘要：每個主題最多幾篇；其餘高、中報告標成待摘要")
+    parser.add_argument("--summarize-budget", type=float, help="這次摘要的花費上限（US$，不改 config）")
+    parser.add_argument("--max-cost", type=float, help="這次篩選加摘要的總花費上限（US$）")
+    parser.add_argument("--max-searches", type=int, help="這次 Tavily 搜尋次數上限")
     args = parser.parse_args(argv)
+    if args.summarize_max_per_topic is not None and args.summarize_max_per_topic < 1:
+        parser.error("--summarize-max-per-topic 至少 1")
     topics = [t.strip() for t in args.topics.split(",") if t.strip()] if args.topics else None
-    s = run_pipeline(topics, all_pending=args.all_pending, echo=print)
+    s = run_pipeline(topics, all_pending=args.all_pending, echo=print,
+                     summarize_min_relevance=args.summarize_min_relevance,
+                     summarize_max_per_topic=args.summarize_max_per_topic,
+                     summarize_budget=args.summarize_budget, max_cost=args.max_cost,
+                     max_searches=args.max_searches)
     print_pipeline(s)
     return 1 if s.failed else 0

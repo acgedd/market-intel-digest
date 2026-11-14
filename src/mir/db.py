@@ -171,6 +171,7 @@ class Report(Base):
     content_insufficient: Mapped[bool | None] = mapped_column(Boolean)    # 內容不足: snippet only, no key data, short
     primary_reader: Mapped[str | None] = mapped_column(Text)        # summarize_v3: the one reader scored 3 to lead with
     reader_reason_flag: Mapped[str | None] = mapped_column(Text)    # banned phrase left in a reader reason after rewrite
+    summary_pending: Mapped[bool | None] = mapped_column(Boolean)   # 待摘要: 高/中 left out of a sampled summary run
 
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out

@@ -250,3 +250,20 @@ def test_duplicate_and_low_relevance_not_eligible(engine):
         r = {x.id: x for x in session.query(db.Report)}
     assert r[119].duplicate_of == 117 and r[117].duplicate_of is None
     assert newsletter_eligible(r[117]) and not newsletter_eligible(r[119]) and not newsletter_eligible(r[63])
+
+
+def test_recheck_keeps_v3_format_problems(engine):
+    """A v3 summary still too long after its rewrite stays 需人工確認; quality must not clear it."""
+    readers = [{"reader": "業務", "score": 1, "reason": "a"}, {"reader": "研發", "score": 2, "reason": "b"},
+               {"reader": "PM", "score": 3, "reason": "c"}, {"reader": "主管", "score": 2, "reason": "d"}]
+    add(engine, id_=50, summary="字" * 260)
+    add(engine, id_=51, summary="字" * 200, check="needs_review")
+    with Session(engine) as session, session.begin():
+        for r in (session.get(db.Report, 50), session.get(db.Report, 51)):
+            r.readers = json.dumps(readers, ensure_ascii=False)
+            r.summary_prompt_version, r.primary_reader = "summarize_v3", "PM"
+    run_quality(CONFIG, QUALITY, SUMMARIZE, engine=engine)
+    with Session(engine) as session:
+        long_, fine = session.get(db.Report, 50), session.get(db.Report, 51)
+        assert long_.summary_check == db.CHECK_NEEDS_REVIEW and "超過 250 字" in long_.summary_check_note
+        assert fine.summary_check == db.CHECK_OK

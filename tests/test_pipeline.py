@@ -241,3 +241,69 @@ def test_review_file_counts_primary_readers(engine, tmp_path):
     assert "## 主要讀者分布" in text
     assert "| 主管 | 1 | 1 | 0 | 0 |" in text and "| 業務 | 0 | 0 | 0 | 1 |" in text
     assert "讀者理由仍有禁用句 1 篇" in text and "- 主要讀者：主管" in text
+
+
+def article(title, published, body):
+    return (f'<html><head><title>{title}</title><meta property="article:published_time" content="{published}">'
+            f"</head><body><article><h1>{title}</h1><p>{body}</p><p>{body}</p></article></body></html>")
+
+
+def test_sampled_summary_picks_newest_full_text_and_flags_rest(engine):
+    from mir.settings import load_summarize_settings
+    body_b = "Private 5G networks are being deployed in mines, ports and chemical plants this year. " * 5
+    tavily = FakeTavily([{"results": [
+        {"url": "https://news.example/a", "title": "TSN Report", "content": "snippet a",
+         "published_date": "2026-03-04"},
+        {"url": "https://news.example/b", "title": "Private 5G", "content": "snippet b",
+         "published_date": "2026-06-01"},
+        {"url": "https://dataintelo.com/c", "title": "Paid", "content": "short",
+         "published_date": "2026-07-01"}]}])
+    fetcher = fake_fetcher({
+        "https://news.example/a": httpx.Response(200, text=ARTICLE, headers={"content-type": "text/html"}),
+        "https://news.example/b": httpx.Response(200, text=article("Private 5G", "2026-06-01", body_b),
+                                                 headers={"content-type": "text/html"})})
+    client = FakeLLM([verdict("高"), verdict("高"), verdict("高")], [SUMMARY])
+
+    s = run_pipeline(["MT-01"], engine=engine, config=CONFIG, search_settings=SEARCH_SETTINGS,
+                     search_client=tavily, llm_client=client, fetcher=fetcher, today=TODAY,
+                     summarize_min_relevance="高", summarize_max_per_topic=1, summarize_budget=0.5,
+                     max_cost=1.0, max_searches=5)
+
+    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "品質檢查（摘要前）",
+                                         "摘要（抽樣）", "品質檢查"]
+    assert all(x.error is None for x in s.steps), [x.error for x in s.steps]
+    assert len(client.beta.messages.calls) == 1 and s.searches == 2
+    with Session(engine) as session:
+        r = {x.url: x for x in session.scalars(select(db.Report))}
+    b, a, c = r["https://news.example/b"], r["https://news.example/a"], r["https://dataintelo.com/c"]
+    assert b.status == db.STATUS_SUMMARIZED and b.summary_pending is False    # newest full text first
+    assert a.status == "new" and a.summary_pending is True                    # 待摘要
+    assert c.content_insufficient and not c.summary_pending                   # snippet only and short
+    assert s.pending == 1
+    assert load_summarize_settings().max_cost_usd_per_run == 2.0              # config untouched
+
+
+def test_sampled_summary_respects_total_cost_limit(engine):
+    tavily = FakeTavily([{"results": [{"url": "https://news.example/a", "title": "TSN Report",
+                                       "content": "snippet a", "published_date": "2026-03-04"}]}])
+    fetcher = fake_fetcher({"https://news.example/a": httpx.Response(
+        200, text=ARTICLE, headers={"content-type": "text/html"})})
+    client = FakeLLM([verdict("高")], [SUMMARY])
+    s = run_pipeline(["MT-01"], engine=engine, config=CONFIG, search_settings=SEARCH_SETTINGS,
+                     search_client=tavily, llm_client=client, fetcher=fetcher, today=TODAY,
+                     summarize_min_relevance="高", summarize_max_per_topic=3, max_cost=0.000001)
+    steps = {x.name: x for x in s.steps}
+    assert steps["篩選"].error and "總花費上限" in steps["篩選"].error
+    assert steps["摘要（抽樣）"].skipped and client.beta.messages.calls == []
+
+
+def test_review_file_lists_p1_topics_with_pending_and_no_high(engine, tmp_path):
+    with Session(engine) as session, session.begin():
+        session.add_all([db.Report(url="https://x/1", keyword_id="MT-01", relevance_level="高", status="new",
+                                   summary_pending=True),
+                         db.Report(url="https://x/2", keyword_id="MT-01", relevance_level="中", status="new",
+                                   summary_pending=True)])
+    path, _, _ = write_review(tmp_path / "r.md", engine=engine, config=CONFIG)
+    text = path.read_text(encoding="utf-8")
+    assert "| MT-01 | MT-01 | 2 | 1 | 1 | 0 | 2 |" in text
+    assert "待摘要：高 1 篇、中 1 篇。" in text and "「高」是 0 篇的 P1 主題：0 個" in text

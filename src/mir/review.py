@@ -75,6 +75,33 @@ def topic_stats(session: Session, reports: list[Report], config: KeywordConfig |
     return lines
 
 
+def search_topic_stats(session: Session, config: KeywordConfig | None) -> list[str]:
+    """Per P1 search topic: reports found, 高, 中, summarized, 待摘要; then P1 topics with no 高."""
+    rows = list(session.scalars(select(Report).where(Report.keyword_id.is_not(None))))
+    p1 = [t for t in config.topics if t.priority == "P1"] if config else []
+    if not p1:
+        return []
+    stats = {t.id: Counter() for t in p1}
+    for r in rows:
+        c = stats.get(r.keyword_id)
+        if c is None:
+            continue
+        c["found"] += 1
+        c[r.relevance_level or "-"] += 1
+        c["summarized"] += r.status == STATUS_SUMMARIZED
+        c["pending"] += bool(r.summary_pending)
+    total_pending = Counter(r.relevance_level for r in rows if r.summary_pending)
+    lines = ["## 各 P1 搜尋主題（依搜尋時的主題）", "",
+             "| 主題 ID | 主題 | 搜尋到 | 高 | 中 | 已摘要 | 待摘要 |", "|---|---|---|---|---|---|---|"]
+    lines += [f"| {t.id} | {_md(t.topic_zh)} | {stats[t.id]['found']} | {stats[t.id]['高']} | {stats[t.id]['中']} | "
+              f"{stats[t.id]['summarized']} | {stats[t.id]['pending']} |" for t in p1]
+    no_high = [t for t in p1 if not stats[t.id]["高"]]
+    lines += ["", f"待摘要：高 {total_pending['高']} 篇、中 {total_pending['中']} 篇。", "",
+              f"**「高」是 0 篇的 P1 主題：{len(no_high)} 個**", "",
+              "、".join(f"{t.id} {t.topic_zh}" for t in no_high) or "（無）", "", "---", ""]
+    return lines
+
+
 def reader_stats(reports: list[Report]) -> list[str]:
     """Primary reader per newsletter-ready report, and how often each reader got 1 / 2 / 3."""
     usable = [r for r in reports if newsletter_eligible(r)]
@@ -234,6 +261,7 @@ def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None 
                  f" {sum(1 for r in reports if r.relevance_level not in ('高', '中'))} 篇）。",
                  "", "依相關度（高、中）再依報告編號排序。", "", "---", ""]
         lines += reader_stats(reports)
+        lines += search_topic_stats(session, config)
         lines += topic_stats(session, reports, config)
         for r in reports:
             lines += report_section(r)

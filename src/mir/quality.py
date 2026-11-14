@@ -40,8 +40,10 @@ from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
-from mir.summarize import (SNIPPET_LABEL, check_numbers, competitor_aliases, competitor_for, main_topic_id,
-                           report_input, select_key_numbers, sharepoint_category, summary_subject_texts)
+from mir.summarize import (OUTPUT_SPECS, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
+                           SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
+                           main_topic_id, report_input, select_key_numbers, sharepoint_category,
+                           summary_subject_texts)
 
 STEP = "quality"
 STEP_RUN = "quality_run"
@@ -164,6 +166,26 @@ def _stored_output(r: Report) -> SimpleNamespace:
     )
 
 
+def _format_problems(r: Report) -> list[str]:
+    """summarize_v2/v3 format rules (length, reader scores, primary reader) on the stored summary.
+
+    Without this, a re-check here would turn a summary that still broke these rules after its
+    rewrite back to "ok" because only numbers were checked.
+    """
+    model = OUTPUT_SPECS.get(r.summary_prompt_version or "", (None,))[0]
+    if model is None or not issubclass(model, SummaryOutputV2):
+        return []
+    readers = [ReaderScore.model_construct(reader=x.get("reader"), score=x.get("score"),
+                                           reason=x.get("reason", ""))
+               for x in json.loads(r.readers or "[]")]
+    fields = {"summary": (r.summary or "").removeprefix(SNIPPET_LABEL), "readers": readers}
+    if issubclass(model, SummaryOutputV3):
+        fields["primary_reader"] = r.primary_reader
+    out = model.model_construct(**fields)
+    vague = () if issubclass(model, SummaryOutputV3) else VAGUE_PHRASES
+    return check_format(out, vague)
+
+
 def run_quality(config: KeywordConfig | None = None, settings: QualitySettings | None = None,
                 summarize_settings: SummarizeSettings | None = None, *, engine=None,
                 run_id: str | None = None, echo=None) -> QualitySummary:
@@ -185,7 +207,7 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
             prepared = report_input(r, summarize_settings.max_input_chars)
             if prepared and r.cited_numbers is not None:
                 source = f"{r.title or ''}\n{prepared[1]}"
-                problems = check_numbers(_stored_output(r), source)
+                problems = check_numbers(_stored_output(r), source) + _format_problems(r)
                 new_check = CHECK_NEEDS_REVIEW if problems else CHECK_OK
                 if new_check != r.summary_check:
                     s.rechecked.append((r.id, r.summary_check or "-", new_check))
@@ -212,6 +234,21 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
                 s.insufficient.append(r.id)
             if notes:
                 logs.append((r, " | ".join(notes)))
+
+        # 4b. 內容不足 before a summary exists (sampled summary runs skip these):
+        # snippet only and a short snippet. Recomputed with key numbers once summarized.
+        waiting = list(session.scalars(select(Report).where(Report.status == "new",
+                                                            Report.relevance_level.in_(NEWSLETTER_LEVELS),
+                                                            Report.summary.is_(None))))
+        for r in waiting:
+            snippet_only = r.filter_basis == BASIS_SNIPPET_ONLY
+            short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars
+            flag = bool(snippet_only and short)
+            if flag != bool(r.content_insufficient):
+                logs.append((r, f"content_insufficient {bool(r.content_insufficient)} -> {flag} (before summary)"))
+            r.content_insufficient = flag
+            if flag:
+                s.insufficient.append(r.id)
 
         # 5. near duplicates among reports still in play
         in_play = list(session.scalars(
