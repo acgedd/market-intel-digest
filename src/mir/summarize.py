@@ -166,11 +166,50 @@ SUMMARY_SCHEMA_V2 = {
     },
 }
 
+# ---------- summarize_v3: v2 plus one primary reader ----------
+
+class SummaryOutputV3(SummaryOutputV2):
+    """summarize_v3: v2 plus the primary reader (must score 3); at most 3 readers score 2 or more."""
+    primary_reader: Literal["業務", "研發", "PM", "主管"]
+
+
+SUMMARY_SCHEMA_V3 = {
+    **SUMMARY_SCHEMA_V2,
+    "properties": {**SUMMARY_SCHEMA_V2["properties"],
+                   "primary_reader": {"type": "string", "enum": list(READERS)}},
+    "required": [*SUMMARY_SCHEMA_V2["required"], "primary_reader"],
+}
+
+
+class ReasonFix(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reader: Literal["業務", "研發", "PM", "主管"]
+    reason: str = Field(min_length=1)
+
+
+class ReasonRewrite(BaseModel):
+    """Answer to the reasons-only rewrite: new reasons for the flagged readers; scores stay."""
+    model_config = ConfigDict(extra="forbid")
+    readers: list[ReasonFix] = Field(min_length=1)
+
+
+REASON_REWRITE_SCHEMA = {
+    "type": "object",
+    "properties": {"readers": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"reader": {"type": "string", "enum": list(READERS)}, "reason": {"type": "string"}},
+        "required": ["reader", "reason"], "additionalProperties": False}}},
+    "required": ["readers"],
+    "additionalProperties": False,
+}
+
 OUTPUT_SPECS = {"summarize_v1": (SummaryOutput, SUMMARY_SCHEMA),
-                "summarize_v2": (SummaryOutputV2, SUMMARY_SCHEMA_V2)}
+                "summarize_v2": (SummaryOutputV2, SUMMARY_SCHEMA_V2),
+                "summarize_v3": (SummaryOutputV3, SUMMARY_SCHEMA_V3)}
 MAX_SUMMARY_CHARS = 250
 MAX_TOP_READERS = 2          # readers with score 3
 LIST_MIN_SCORE = 2           # readers shown / used by the newsletter
+MAX_LISTED_READERS = 3       # v3: readers with score 2 or 3, so at least one reader scores 1
 VAGUE_PHRASES = ("可作為參考", "可做為參考", "值得參考", "提供參考", "參考價值", "值得關注", "有助於了解",
                  "有助了解", "可以參考", "具參考性")
 
@@ -212,8 +251,9 @@ def normalize_v2(out: SummaryOutputV2) -> SummaryOutputV2:
     })
 
 
-def check_format(out: SummaryOutputV2) -> list[str]:
-    """summarize_v2 rules checked by code; any problem sends the answer back for one rewrite."""
+def check_format(out: SummaryOutputV2, vague_phrases: tuple[str, ...] = VAGUE_PHRASES) -> list[str]:
+    """summarize_v2/v3 rules checked by code; any problem sends the answer back for one rewrite.
+    v3 passes vague_phrases=() because banned phrases get a reasons-only rewrite instead."""
     problems = []
     if len(out.summary) > MAX_SUMMARY_CHARS:
         problems.append(f"摘要有 {len(out.summary)} 字，超過 {MAX_SUMMARY_CHARS} 字")
@@ -223,11 +263,40 @@ def check_format(out: SummaryOutputV2) -> list[str]:
     top = [x.reader for x in out.readers if x.score == 3]
     if len(top) > MAX_TOP_READERS:
         problems.append(f"給 3 分的讀者有 {len(top)} 類（{'、'.join(top)}），最多 {MAX_TOP_READERS} 類")
+    if isinstance(out, SummaryOutputV3):
+        listed = [x.reader for x in out.readers if x.score >= LIST_MIN_SCORE]
+        if len(listed) > MAX_LISTED_READERS:
+            problems.append(f"2 分以上的讀者有 {len(listed)} 類（{'、'.join(listed)}），最多 "
+                            f"{MAX_LISTED_READERS} 類；至少要有一類讀者是 1 分")
+        primary = next((x for x in out.readers if x.reader == out.primary_reader), None)
+        if primary is None or primary.score != 3:
+            problems.append(f"主要讀者 {out.primary_reader} 必須是 3 分")
     for x in out.readers:
-        vague = [p for p in VAGUE_PHRASES if p in x.reason]
+        vague = [p for p in vague_phrases if p in x.reason]
         if vague:
             problems.append(f"{x.reader} 的理由太空泛（{'、'.join(vague)}），要引用這篇的具體內容")
     return problems
+
+
+def banned_hits(out: SummaryOutputV2, phrases: tuple[str, ...]) -> dict[str, list[str]]:
+    """reader -> banned phrases found in that reader's reason."""
+    hits = {}
+    for x in out.readers:
+        found = [p for p in phrases if p in x.reason]
+        if found:
+            hits[x.reader] = found
+    return hits
+
+
+def format_hits(hits: dict[str, list[str]]) -> str:
+    return "；".join(f"{reader}：{'、'.join(found)}" for reader, found in hits.items())
+
+
+def apply_reason_fixes(out: SummaryOutputV2, fixes: ReasonRewrite, readers: set[str]) -> SummaryOutputV2:
+    """Swap in new reasons for the flagged readers only; scores and other readers stay."""
+    new = {f.reader: to_fullwidth_punct(f.reason) for f in fixes.readers if f.reader in readers}
+    return out.model_copy(update={"readers": [
+        x.model_copy(update={"reason": new[x.reader]}) if x.reader in new else x for x in out.readers]})
 
 
 def listed_readers(readers: list) -> list:
@@ -642,6 +711,8 @@ class SummaryRow:
     cost_usd: float = 0.0
     error: str | None = None
     final_summary: str | None = None
+    reasons_rewritten: bool = False     # v3: a reasons-only rewrite was asked for
+    reason_flag: str | None = None      # v3: banned phrase still there after the rewrite
 
     def add(self, result: LLMResult) -> None:
         self.attempts += 1
@@ -707,6 +778,8 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.cited_numbers = json.dumps([c.model_dump() for c in out.cited_numbers], ensure_ascii=False)
         r.key_numbers = json.dumps(select_key_numbers(out.cited_numbers), ensure_ascii=False)
         r.readers = json.dumps([x.model_dump() for x in out.readers], ensure_ascii=False)
+        r.primary_reader = getattr(out, "primary_reader", None)
+        r.reader_reason_flag = row.reason_flag
         r.library, r.category, r.subcategory, r.category_note = (cat.library, cat.subfolder,
                                                                   cat.subcategory, cat.note)
         r.summary_basis = row.basis
@@ -728,14 +801,45 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
     summary = SummarizeSummary(run_id=run_id or new_run_id())
     version = settings.prompt_version
     model = output_spec(version)[0]
-    system = load_prompt(version)
+    is_v3 = issubclass(model, SummaryOutputV3)
+    banned = settings.banned_reason_phrases if is_v3 else ()
+    system = (load_prompt(version, banned="、".join(f"「{p}」" for p in banned) or "（無）")
+              if is_v3 else load_prompt(version))
 
     def review(out, source: str):
         """(possibly normalized output, problems) for one answer."""
-        if model is SummaryOutputV2:
+        if issubclass(model, SummaryOutputV2):
             out = normalize_v2(out)
-            return out, check_numbers(out, source) + check_format(out)
+            vague = () if is_v3 else VAGUE_PHRASES   # v3: banned phrases get a reasons-only rewrite
+            return out, check_numbers(out, source) + check_format(out, vague)
         return out, check_numbers(out, source)
+
+    def fix_reasons(row: SummaryRow, prompt: str, r: Report) -> None:
+        """v3: banned phrase in a reader reason -> rewrite only those reasons once; still there -> flag."""
+        hits = banned_hits(row.output, banned)
+        if not hits:
+            return
+        row.reasons_rewritten = True
+        echo(f"  [重寫理由] #{r.id} 命中禁用句：{format_hits(hits)}")
+        current = "\n".join(f"- {x.reader}（{x.score} 分）：{x.reason}" for x in row.output.readers
+                            if x.reader in hits)
+        ask = prompt + "\n\n" + load_prompt(f"{version}_reasons", readers=current,
+                                            hits=format_hits(hits), banned="、".join(banned))
+        try:
+            result = call_sonnet(ask, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
+                                 effort=settings.effort, json_schema=REASON_REWRITE_SCHEMA, cache_system=True,
+                                 run_id=summary.run_id, keyword_id=r.keyword_id, client=client, engine=engine)
+            row.add(result)
+            if result.truncated:
+                raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
+            fixes = parse_output(result.text, ReasonRewrite)
+            row.output = apply_reason_fixes(row.output, fixes, set(hits))
+        except (LLMError, OutputError) as exc:
+            row.reason_flag = f"理由重寫失敗：{exc}；{format_hits(hits)}"
+            return
+        left = banned_hits(row.output, banned)
+        if left:
+            row.reason_flag = f"重寫後仍有禁用句：{format_hits(left)}"
 
     with Session(engine, expire_on_commit=False) as session:
         reports = select_for_summary(session, settings.relevance_levels, ids, limit)
@@ -779,6 +883,8 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                     row.output, row.problems = review(parse_output(result.text, model), source)
                 except OutputError as exc:   # keep the first answer, flag it for a person
                     row.problems = row.problems + [f"重寫失敗：{exc}"]
+            if is_v3:
+                fix_reasons(row, prompt, r)
         except (LLMError, OutputError) as exc:
             row.error = str(exc)
             _save_error(engine, r.id, row.error)
@@ -800,7 +906,10 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                      reason=(f"{CHECK_LABEL[row.check]} | basis={row.basis} | attempts={row.attempts} | "
                              f"{cat.library} / {cat.subfolder or '-'}{' (' + cat.note + ')' if cat.note else ''} | "
                              f"readers={','.join(x.reader + (f':{x.score}' if hasattr(x, 'score') else '') for x in row.output.readers)} | "
-                             f"{len(row.output.summary)} chars | report_id={r.id}"
+                             + (f"primary={row.output.primary_reader} | " if is_v3 else "")
+                             + f"{len(row.output.summary)} chars | report_id={r.id}"
+                             + (" | reasons_rewritten" if row.reasons_rewritten else "")
+                             + (f" | reason_flag: {row.reason_flag}" if row.reason_flag else "")
                              + (f" | problems: {'；'.join(row.problems)}" if row.problems else "")),
                      engine=engine)
         echo(f"  [{CHECK_LABEL[row.check]}] #{r.id} {cat.subfolder or '-'} {row.final_summary[:40]}…")
@@ -829,6 +938,7 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
                 continue
             r.status = "new"
             r.summary = r.key_points = r.cited_numbers = r.readers = None
+            r.primary_reader = r.reader_reason_flag = None
             r.category = r.subcategory = r.library = r.category_note = None
             r.summary_basis = r.summary_check = r.summary_check_note = None
             r.summary_prompt_version = r.summarized_at = r.summary_error = None
@@ -866,6 +976,10 @@ def print_summaries(s: SummarizeSummary) -> None:
             score = getattr(x, "score", None)
             shown = "" if score is None else f"（{score} 分{'' if score >= LIST_MIN_SCORE else '，不列出'}）"
             print(f"    - {x.reader}{shown}：{x.reason}")
+        if getattr(out, "primary_reader", None):
+            print(f"  主要讀者：{out.primary_reader}")
+        if row.reasons_rewritten:
+            print(f"  讀者理由命中禁用句，已重寫一次" + (f"；{row.reason_flag}" if row.reason_flag else "，重寫後通過"))
     c = s.counts
     print(f"\nrun_id：{s.run_id}")
     print(f"本次：{len(s.rows)} 篇｜通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}")

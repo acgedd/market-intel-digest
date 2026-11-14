@@ -96,7 +96,12 @@ SUMMARY = json.dumps({
     "summary": "報告指出工業乙太網路在工廠與公用事業的採用持續成長，對交換器需求有幫助。",
     "key_points": ["工業乙太網路採用成長", "工廠是主要場域", "公用事業也在採用"],
     "cited_numbers": [],
-    "readers": [{"reader": "研發", "reason": "技術趨勢"}]}, ensure_ascii=False)
+    # summarize_v3 format (the pipeline reads the real config/summarize.toml)
+    "readers": [{"reader": "業務", "score": 2, "reason": "工廠與公用事業在採用"},
+                {"reader": "研發", "score": 3, "reason": "工業乙太網路技術趨勢"},
+                {"reader": "PM", "score": 1, "reason": "沒有競品資訊"},
+                {"reader": "主管", "score": 1, "reason": "沒有市場規模"}],
+    "primary_reader": "研發"}, ensure_ascii=False)
 
 
 @pytest.fixture
@@ -218,3 +223,21 @@ def test_locate_number_after_full_width_comma():
     loc = locate("2027", "2026 年起通報，2027 年起全面合規。", text, 30000)
     assert loc.number_at == text.index("2027")
     assert locate("250", "passed 1,250 units", "passed 1,250 units", 30000).number_at is None
+
+
+def test_review_file_counts_primary_readers(engine, tmp_path):
+    add_summarized(engine, text="The market reached USD 5.8 billion in 2025.")
+    with Session(engine) as session, session.begin():
+        r = session.scalars(select(db.Report)).one()
+        r.primary_reader = "主管"
+        r.readers = json.dumps([{"reader": "業務", "score": 1, "reason": "a"},
+                                {"reader": "研發", "score": 1, "reason": "b"},
+                                {"reader": "PM", "score": 2, "reason": "c"},
+                                {"reader": "主管", "score": 3, "reason": "d"}], ensure_ascii=False)
+        r.reader_reason_flag = "重寫後仍有禁用句：PM：值得關注"
+    out = tmp_path / "review.md"
+    write_review(out, sample=1, seed=1, engine=engine, config=CONFIG)
+    text = out.read_text(encoding="utf-8")
+    assert "## 主要讀者分布" in text
+    assert "| 主管 | 1 | 1 | 0 | 0 |" in text and "| 業務 | 0 | 0 | 0 | 1 |" in text
+    assert "讀者理由仍有禁用句 1 篇" in text and "- 主要讀者：主管" in text

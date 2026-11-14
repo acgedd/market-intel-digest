@@ -373,3 +373,94 @@ def test_v2_run_rewrites_format_problems_and_stores_scores(engine):
     stored = json.loads(r.readers)
     assert [(x["reader"], x["score"]) for x in stored] == [("業務", 1), ("研發", 2), ("PM", 3), ("主管", 3)]
     assert json.loads(r.key_numbers)[0]["type"] == "市場規模"
+
+
+# ---------- summarize_v3 ----------
+
+from sqlalchemy import select  # noqa: E402
+
+from mir.summarize import SummaryOutputV3, banned_hits  # noqa: E402
+
+BANNED = ("可作為", "有助於", "供參考", "值得關注")
+SETTINGS_V3 = dataclasses.replace(SETTINGS, prompt_version="summarize_v3", banned_reason_phrases=BANNED)
+V3_READERS = (("業務", 1, "內容是市場規模預測，沒有提到具體客戶或標案。"),
+              ("研發", 1, "只有市場數字，沒有協定或規格內容。"),
+              ("PM", 3, "市場到 2030 年達 5.8 billion 美元，可對照交換器產品組合。"),
+              ("主管", 3, "年複合成長率 7.2%，影響交換器投資決策。"))
+
+
+def output_v3(primary="PM", readers=V3_READERS, **kw):
+    data = json.loads(output_v2(readers=readers, **kw))
+    data["primary_reader"] = primary
+    return json.dumps(data, ensure_ascii=False)
+
+
+def v3(**kw):
+    return SummaryOutputV3.model_validate_json(output_v3(**kw))
+
+
+def test_v3_format_ok():
+    assert check_format(v3(), ()) == []
+
+
+@pytest.mark.parametrize("kw, problem", [
+    ({"primary": "研發"}, "主要讀者 研發 必須是 3 分"),
+    ({"readers": (("業務", 2, "客戶"), ("研發", 2, "技術"), ("PM", 3, "競品"), ("主管", 2, "市場"))},
+     "2 分以上的讀者有 4 類"),
+])
+def test_v3_format_problems(kw, problem):
+    assert any(problem in p for p in check_format(v3(**kw), ()))
+
+
+def test_v3_three_listed_readers_allowed():
+    readers = (("業務", 1, "沒有客戶"), ("研發", 2, "技術"), ("PM", 3, "競品"), ("主管", 3, "市場"))
+    assert check_format(v3(readers=readers), ()) == []
+
+
+def test_banned_hits():
+    readers = V3_READERS[:3] + (("主管", 3, "可作為投資決策依據，值得關注。"),)
+    assert banned_hits(v3(readers=readers), BANNED) == {"主管": ["可作為", "值得關注"]}
+
+
+def reasons_json(*pairs):
+    return json.dumps({"readers": [{"reader": r, "reason": why} for r, why in pairs]}, ensure_ascii=False)
+
+
+def test_v3_banned_phrase_rewrites_reasons_only(engine):
+    rid = add(engine)
+    vague = V3_READERS[:3] + (("主管", 3, "有助於投資決策。"),)
+    client = FakeClient(output_v3(readers=vague), reasons_json(("主管", "CAGR 7.2%，需決定交換器投資優先順序。")))
+    summarize_reports(CONFIG, SETTINGS_V3, engine=engine, client=client, run_id="v3")
+    assert len(client.calls) == 2
+    second = client.calls[1]
+    assert "有助於" in second["messages"][0]["content"]
+    assert set(second["output_config"]["format"]["schema"]["properties"]) == {"readers"}
+    assert "「可作為」" in client.calls[0]["system"][0]["text"]       # banned list filled into the prompt
+    r = get(engine, rid)
+    stored = {x["reader"]: x for x in json.loads(r.readers)}
+    assert stored["主管"]["reason"] == "CAGR 7.2%，需決定交換器投資優先順序。" and stored["主管"]["score"] == 3
+    assert stored["PM"]["reason"] == V3_READERS[2][2]                 # other readers untouched
+    assert r.primary_reader == "PM" and r.reader_reason_flag is None and r.summary_check == "ok"
+
+
+def test_v3_banned_phrase_left_after_rewrite_is_flagged(engine):
+    rid = add(engine)
+    vague = V3_READERS[:3] + (("主管", 3, "有助於投資決策。"),)
+    client = FakeClient(output_v3(readers=vague), reasons_json(("主管", "仍然值得關注。")))
+    summarize_reports(CONFIG, SETTINGS_V3, engine=engine, client=client, run_id="v3")
+    assert len(client.calls) == 2                                     # only one reasons rewrite
+    r = get(engine, rid)
+    assert r.reader_reason_flag == "重寫後仍有禁用句：主管：值得關注"
+    with Session(engine) as session:
+        logged = session.scalars(select(db.ActivityLog.reason).where(
+            db.ActivityLog.step == "summarize_result")).one()
+    assert "reason_flag" in logged and "primary=PM" in logged
+
+
+def test_v3_structure_problem_gets_full_rewrite(engine):
+    rid = add(engine)
+    client = FakeClient(output_v3(primary="研發"), output_v3())
+    summarize_reports(CONFIG, SETTINGS_V3, engine=engine, client=client, run_id="v3")
+    assert len(client.calls) == 2
+    assert "主要讀者 研發 必須是 3 分" in client.calls[1]["messages"][0]["content"]
+    assert get(engine, rid).primary_reader == "PM"

@@ -33,7 +33,7 @@ from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHE
                     STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
-from mir.summarize import listed_readers, main_topic_id
+from mir.summarize import READERS, listed_readers, main_topic_id
 
 OUTPUT_PATH = PROJECT_ROOT / "output" / "review_stage1.md"
 RELEVANCE_ORDER = {"高": 0, "中": 1, "低": 2, "無關": 3}
@@ -75,6 +75,25 @@ def topic_stats(session: Session, reports: list[Report], config: KeywordConfig |
     return lines
 
 
+def reader_stats(reports: list[Report]) -> list[str]:
+    """Primary reader per newsletter-ready report, and how often each reader got 1 / 2 / 3."""
+    usable = [r for r in reports if newsletter_eligible(r)]
+    primary = Counter(r.primary_reader for r in usable if r.primary_reader)
+    no_primary = sum(1 for r in usable if not r.primary_reader)
+    scores = {name: Counter() for name in READERS}
+    for r in usable:
+        for x in _json(r.readers):
+            if "score" in x and x.get("reader") in scores:
+                scores[x["reader"]][x["score"]] += 1
+    lines = ["## 主要讀者分布（電子報可用的報告）", "", "| 讀者 | 主要讀者 | 3 分 | 2 分 | 1 分 |",
+             "|---|---|---|---|---|"]
+    lines += [f"| {name} | {primary[name]} | {scores[name][3]} | {scores[name][2]} | {scores[name][1]} |"
+              for name in READERS]
+    lines += ["", f"共 {len(usable)} 篇；沒有主要讀者（舊版摘要）{no_primary} 篇；"
+              f"讀者理由仍有禁用句 {sum(1 for r in usable if r.reader_reason_flag)} 篇。", "", "---", ""]
+    return lines
+
+
 def report_section(r: Report) -> list[str]:
     lines = [f"## #{r.id} {_md(r.title) or '（無標題）'}", ""]
     lines.append(f"- 來源連結：{r.url}")
@@ -98,6 +117,10 @@ def report_section(r: Report) -> list[str]:
     lines.append(f"- 電子報可用：{'是' if newsletter_eligible(r) else '否'}"
                  + (f"；{'；'.join(flags)}" if flags else ""))
     lines.append(f"- 摘要 prompt：{r.summary_prompt_version or '-'}")
+    if r.primary_reader:
+        lines.append(f"- 主要讀者：{r.primary_reader}")
+    if r.reader_reason_flag:
+        lines.append(f"- 讀者理由：{_md(r.reader_reason_flag)}")
     lines += ["", f"**摘要**（{len(r.summary or '')} 字）", "", _md(r.summary), "", "**重點**", ""]
     lines += [f"- {_md(p)}" for p in _json(r.key_points)]
     lines += ["", "**關鍵數據**（電子報只用這一欄）", ""]
@@ -210,6 +233,7 @@ def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None 
                  f"內容不足 {sum(1 for r in reports if r.content_insufficient)} 篇、相關度低或無關"
                  f" {sum(1 for r in reports if r.relevance_level not in ('高', '中'))} 篇）。",
                  "", "依相關度（高、中）再依報告編號排序。", "", "---", ""]
+        lines += reader_stats(reports)
         lines += topic_stats(session, reports, config)
         for r in reports:
             lines += report_section(r)

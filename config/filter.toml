@@ -13,6 +13,6 @@ max_output_tokens = 1500
 # so a person can check before spending more.
 max_cost_usd_per_run = 1.0
 
-# Prompt file in src/mir/prompts/ (filter_v2.md + filter_v2_input.md).
+# Prompt file in src/mir/prompts/ (filter_v4.md + filter_v4_input.md).
 # Change this to switch to a new prompt version.
-prompt_version = "filter_v3"
+prompt_version = "filter_v4"
