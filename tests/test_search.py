@@ -389,3 +389,16 @@ def test_exclude_existing_marks_but_keeps_rows(engine):
 
     # running again changes nothing
     assert search.exclude_existing_reports(settings, engine=engine) == []
+
+
+def test_query_limit_stops_search_and_is_logged(engine):
+    topics = [topic("MT-01", "Market Trend", en=("a", "b"), zh=("甲",)),
+              topic("MT-02", "Market Trend", en=("c",), zh=())]
+    tavily = FakeTavily()
+    s = run_search(topics, make_config(topics), client=tavily, engine=engine, settings=SETTINGS,
+                   today=TODAY, max_queries=2)
+    assert s.queries == 2 and len(tavily.calls) == 2
+    assert s.stopped_at_query_limit and s.skipped_topics == ["MT-02"]
+    run_row = [r for r in db.recent_activity(run_id=s.run_id, engine=engine) if r.step == "search_run"][0]
+    assert run_row.status == "error" and "query limit 2 reached" in run_row.error
+    assert "MT-02" in run_row.reason
