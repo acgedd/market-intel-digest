@@ -33,7 +33,8 @@ from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHE
                     STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
-from mir.summarize import READERS, listed_readers, main_topic_id
+from mir.summarize import (READERS, SNIPPET_LABEL, _normalize, listed_readers, main_topic_id,
+                           months_to_numbers, numbers_in)
 
 OUTPUT_PATH = PROJECT_ROOT / "output" / "review_stage1.md"
 RELEVANCE_ORDER = {"高": 0, "中": 1, "低": 2, "無關": 3}
@@ -287,38 +288,121 @@ def source_sentence(quote: str, full_text: str) -> str | None:
     return full_text[pos[at]:pos[at + len(norm_quote) - 1] + 1]
 
 
+MANUAL_GUIDE = ["## 怎麼檢查", "",
+                 "每篇先列出程式檢查數字的所有欄位全文（摘要、重點、各讀者理由）。",
+                 "接著是「數字對照」：同一句原文只貼一次，上方列出用到這句的數字；"
+                 "每個數字下面是它出現在哪個欄位，以及那個欄位裡含有這個數字的句子（「摘要怎麼說」）。",
+                 "原文從資料庫存的全文照貼，沒有翻譯。", "",
+                 "每個數字看四件事：", "",
+                 "1. 數值一樣嗎",
+                 "2. 年份或期間對嗎",
+                 "3. 指的東西對嗎（市場規模／CAGR／市占／哪個地區或產品）",
+                 "4. 單位對嗎（billion／million、美元／歐元、%）", "",
+                 "每句原文下面有勾選欄，看完請勾選；有問題請寫在備註。", ""]
+
+
+def field_texts(r: Report) -> list[tuple[str, str]]:
+    """(field label, text) for every field the number check reads: summary, key points, reader reasons."""
+    fields = [("摘要", (r.summary or "").removeprefix(SNIPPET_LABEL))]
+    fields += [(f"重點 {i}", p) for i, p in enumerate(_json(r.key_points), 1)]
+    fields += [(f"{x.get('reader')}理由", x.get("reason", "")) for x in _json(r.readers)]
+    return fields
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[。！？；])|\n", text) if s and s.strip()]
+
+
+def _wanted(number: str) -> set[str]:
+    return set(numbers_in(months_to_numbers(_normalize(number))))
+
+
+def _has(text: str, wanted: set[str]) -> bool:
+    return bool(wanted) and wanted <= set(numbers_in(months_to_numbers(_normalize(text))))
+
+
+def number_places(number: str, fields: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(field label, the sentence of that field holding the number) for each field that has it."""
+    wanted = _wanted(number)
+    places = []
+    for label, text in fields:
+        if _has(text, wanted):
+            sentence = next((s for s in _sentences(text) if _has(s, wanted)), text)
+            places.append((label, sentence))
+    return places
+
+
+@dataclass
+class ManualSpotcheck:
+    path: Path
+    ids: list[int]
+    field_counts: Counter        # field kind (摘要 / 重點 / 讀者理由) -> numbers found there
+    missing: list[tuple[int, str]]   # (report id, number) found in no field
+
+
+def _field_kind(label: str) -> str:
+    return "重點" if label.startswith("重點") else ("讀者理由" if label.endswith("理由") else label)
+
+
 def write_manual_spotcheck(path: Path = MANUAL_PATH, *, sample: int = 10, seed: int = MANUAL_SEED,
-                           engine=None) -> tuple[Path, list[int]]:
-    """Checklist for a person: random summarized full-text reports, every cited number with its source
-    sentence pasted from the stored full text, and empty tick boxes. Nothing is ticked by the code."""
+                           engine=None) -> ManualSpotcheck:
+    """Checklist for a person: random summarized full-text reports with every checked field, each cited
+    number with the field sentence that uses it, and each source sentence pasted once from the stored
+    full text. Tick boxes are left empty; nothing is ticked by the code."""
     engine = init_db(engine or get_engine())
+    counts, missing = Counter(), []
     with Session(engine) as session:
         pool = sorted((r for r in summarized_reports(session)
                        if r.summary_basis == BASIS_FULL_TEXT and r.extracted_text), key=lambda r: r.id)
         picked = sorted(random.Random(seed).sample(pool, min(sample, len(pool))), key=lambda r: r.id)
         lines = ["# 人工抽查清單", "",
                  f"隨機種子（seed）：{seed}。從 {len(pool)} 篇「已摘要且有全文」的報告中抽 {len(picked)} 篇；"
-                 "同一個 seed 會抽到同樣的報告。", "",
-                 "每個數字下面是原文中對應的句子，從資料庫存的全文照貼，沒有翻譯。看完每篇後請勾選。",
-                 "", "---", ""]
+                 "同一個 seed 會抽到同樣的報告。", ""] + MANUAL_GUIDE + ["---", ""]
         for r in picked:
+            fields = field_texts(r)
             lines += [f"## #{r.id} {_md(r.title) or '（無標題）'}", "", f"- 原文連結：{r.url}", "",
-                      "**摘要全文**", "", r.summary or "", "", "**摘要裡的數字與原文對應句**", ""]
-            cited = _json(r.cited_numbers)
-            if not cited:
-                lines += ["（這篇摘要沒有引用數字）"]
-            for c in cited:
-                sentence = source_sentence(c["quote"], r.extracted_text)
-                lines.append(f"- 數字：{c['number']}")
-                lines.append(f"  - 原文：{' '.join(sentence.split())}" if sentence is not None
-                             else f"  - 原文：（在全文中找不到這句。AI 給的引用句：{' '.join(c['quote'].split())}）")
-            lines += ["", "[ ] 正確  [ ] 有問題", "", "備註：", "", "---", ""]
+                      "### 被檢查的欄位", "", "**摘要**", "", fields[0][1], ""]
+            points = [(label, text) for label, text in fields if label.startswith("重點")]
+            if points:
+                lines += ["**重點**", ""] + [f"{label[3:]}. {text}" for label, text in points] + [""]
+            scores = {x.get("reader"): x.get("score") for x in _json(r.readers)}
+            reasons = [(label, text) for label, text in fields if label.endswith("理由")]
+            if reasons:
+                lines += ["**讀者理由**", ""]
+                lines += [f"- {label[:-2]}（{scores.get(label[:-2], '-')} 分）：{text}" for label, text in reasons]
+                lines += [""]
+            lines += ["### 數字對照", ""]
+            # group numbers by the source sentence they cite, so each sentence is pasted once
+            groups: dict[str, list[dict]] = {}
+            for c in _json(r.cited_numbers):
+                found = source_sentence(c["quote"], r.extracted_text)
+                key = (" ".join(found.split()) if found is not None
+                       else f"（在全文中找不到這句。AI 給的引用句：{' '.join(c['quote'].split())}）")
+                groups.setdefault(key, []).append(c)
+            if not groups:
+                lines += ["（這篇沒有引用數字）", ""]
+            for sentence, cited in groups.items():
+                lines += [f"{'、'.join(c['number'] for c in cited)} → 原文：{sentence}", ""]
+                for c in cited:
+                    places = number_places(c["number"], fields)
+                    if not places:
+                        missing.append((r.id, c["number"]))
+                        lines.append(f"- {c['number']}：在任何被檢查的欄位都找不到")
+                        continue
+                    lines.append(f"- {c['number']}：出現在 {'、'.join(label for label, _ in places)}")
+                    for label, said in places:
+                        counts[_field_kind(label)] += 1
+                        lines.append(f"  - 摘要怎麼說（{label}）：{said}")
+                lines += ["", "[ ] 正確  [ ] 有問題", ""]
+            lines += ["備註：", "", "---", ""]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     log_activity("manual_spotcheck_file", result_count=len(picked),
-                 reason=f"wrote {path.name} | seed={seed} | ids={','.join(str(r.id) for r in picked)}",
+                 reason=(f"wrote {path.name} | seed={seed} | ids={','.join(str(r.id) for r in picked)}"
+                         f" | numbers in no field: {len(missing)}"),
+                 error=f"{len(missing)} cited numbers in no checked field" if missing else None,
                  engine=engine)
-    return path, [r.id for r in picked]
+    return ManualSpotcheck(path, [r.id for r in picked], counts, missing)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -331,9 +415,14 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"改產生 output/manual_spotcheck.md（人工抽查清單，預設 seed {MANUAL_SEED}）")
     args = parser.parse_args(argv)
     if args.manual:
-        mpath, ids = write_manual_spotcheck(sample=args.sample or 10,
-                                            seed=args.seed if args.seed is not None else MANUAL_SEED)
-        print(f"已寫入 {mpath}（{len(ids)} 篇：{', '.join(f'#{i}' for i in ids)}）")
+        m = write_manual_spotcheck(sample=args.sample or 10,
+                                   seed=args.seed if args.seed is not None else MANUAL_SEED)
+        print(f"已寫入 {m.path}（{len(m.ids)} 篇：{', '.join(f'#{i}' for i in m.ids)}）")
+        print("數字出現的欄位：" + "、".join(f"{k} {v}" for k, v in m.field_counts.items()))
+        if m.missing:
+            print("[錯誤] 這些引用數字在任何被檢查的欄位都找不到：" +
+                  "、".join(f"#{i} {n}" for i, n in m.missing))
+            return 1
         return 0
     path, n, seed = write_review(sample=args.sample or 3, seed=args.seed, config=load_keyword_config())
     print(f"已寫入 {path}（{n} 篇，抽查 seed={seed}）")

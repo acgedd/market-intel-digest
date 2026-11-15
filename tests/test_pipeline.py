@@ -309,15 +309,41 @@ def test_review_file_lists_p1_topics_with_pending_and_no_high(engine, tmp_path):
     assert "待摘要：高 1 篇、中 1 篇。" in text and "「高」是 0 篇的 P1 主題：0 個" in text
 
 
-def test_manual_spotcheck_pastes_source_sentence_and_leaves_boxes_empty(engine, tmp_path):
+def test_manual_spotcheck_numbers_found_in_named_field_and_sentence_pasted_once(engine, tmp_path):
+    import re
     from mir.review import write_manual_spotcheck
-    text = "Intro.  The market   will reach USD 5.8 billion by 2030.  Other text."
-    add_summarized(engine, text=text, numbers=[("5.8", "The market will reach USD 5.8 billion by 2030."),
+    text = "Intro.  The market   will reach USD 5.8 billion by 2030.  Asia had 41.5% share. Other text."
+    quote = "The market will reach USD 5.8 billion by 2030."
+    add_summarized(engine, text=text, numbers=[("5.8", quote), ("2030", quote),
+                                               ("41.5", "Asia had 41.5% share."),
                                                ("99", "This sentence is not in the source.")])
     add_summarized(engine, text="snippet only", basis="snippet_only")          # never picked: no full text
-    path, ids = write_manual_spotcheck(tmp_path / "m.md", sample=10, seed=7, engine=engine)
-    out = path.read_text(encoding="utf-8")
-    assert len(ids) == 1 and "隨機種子（seed）：7" in out
-    assert "  - 原文：The market will reach USD 5.8 billion by 2030." in out     # pasted from the source
-    assert "在全文中找不到這句" in out
+    with Session(engine) as session, session.begin():
+        r = session.scalars(select(db.Report).where(db.Report.summary_basis == "full_text")).one()
+        r.summary = "報告預估市場到 2030 年達 5.8 billion 美元。其他內容。"
+        r.key_points = json.dumps(["亞洲占 41.5%", "沒有數字"], ensure_ascii=False)
+        r.readers = json.dumps([{"reader": "主管", "score": 3, "reason": "亞洲市占 41.5%，可設定區域優先順序。"},
+                                {"reader": "業務", "score": 1, "reason": "沒有客戶資訊。"}], ensure_ascii=False)
+    m = write_manual_spotcheck(tmp_path / "m.md", sample=10, seed=7, engine=engine)
+    out = m.path.read_text(encoding="utf-8")
+    assert len(m.ids) == 1 and "隨機種子（seed）：7" in out and "單位對嗎" in out
+    # every checked field shown in full
+    assert "報告預估市場到 2030 年達 5.8 billion 美元。其他內容。" in out and "2. 沒有數字" in out
+    assert "- 主管（3 分）：亞洲市占 41.5%，可設定區域優先順序。" in out
+    # each source sentence pasted once, numbers listed above it
+    assert out.count("原文：The market will reach USD 5.8 billion by 2030.") == 1
+    assert "5.8、2030 → 原文：The market will reach USD 5.8 billion by 2030." in out
+    # every listed number is in the text of the field it names
+    fields = {"摘要": "報告預估市場到 2030 年達 5.8 billion 美元。", "重點 1": "亞洲占 41.5%",
+              "主管理由": "亞洲市占 41.5%，可設定區域優先順序。"}
+    number = None
+    for line in out.splitlines():
+        if m_num := re.match(r"- (\S+)：出現在 ", line):
+            number = m_num.group(1)
+        elif m_said := re.match(r"  - 摘要怎麼說（(\S+)）：(.+)", line):
+            label, said = m_said.groups()
+            assert said in fields[label] and number in said
+    assert out.count("摘要怎麼說（") == 4            # 5.8 and 2030 in 摘要; 41.5 in 重點 1 and 主管理由
+    assert m.missing == [(m.ids[0], "99")] and "99：在任何被檢查的欄位都找不到" in out
+    assert m.field_counts == {"摘要": 2, "重點": 1, "讀者理由": 1}
     assert "[ ] 正確  [ ] 有問題" in out and "[x]" not in out.lower()
