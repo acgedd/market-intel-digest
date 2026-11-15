@@ -464,3 +464,32 @@ def test_v3_structure_problem_gets_full_rewrite(engine):
     assert len(client.calls) == 2
     assert "主要讀者 研發 必須是 3 分" in client.calls[1]["messages"][0]["content"]
     assert get(engine, rid).primary_reader == "PM"
+
+
+# ---------- summarize_v4: v3 with a 230-character target ----------
+
+def test_v4_loads_and_uses_v3_output_spec():
+    from mir.prompts import load_prompt
+    from mir.summarize import MAX_SUMMARY_CHARS, OUTPUT_SPECS
+    system = load_prompt("summarize_v4", banned="「可作為」")
+    assert "絕對不可以超過 230 字" in system and "250" not in system.replace("1,250", "")
+    assert OUTPUT_SPECS["summarize_v4"] == OUTPUT_SPECS["summarize_v3"]
+    assert MAX_SUMMARY_CHARS == 250          # the code check stays at 250
+
+
+def test_v4_differs_from_v3_only_in_character_limit():
+    import difflib
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[1] / "src" / "mir" / "prompts"
+    changed = {}
+    for part in ("", "_input", "_retry", "_reasons"):
+        old = (folder / f"summarize_v3{part}.md").read_text(encoding="utf-8").splitlines()
+        new = (folder / f"summarize_v4{part}.md").read_text(encoding="utf-8").splitlines()
+        diff = [line for line in difflib.ndiff(old, new) if line[:2] in ("- ", "+ ")]
+        if diff:
+            changed[part] = diff
+    assert set(changed) == {"", "_retry"}
+    for diff in changed.values():
+        assert len(diff) == 2                                         # one line out, one line in
+        removed, added = diff[0][2:], diff[1][2:]
+        assert removed.replace("250", "230") == added and "250" in removed

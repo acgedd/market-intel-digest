@@ -307,3 +307,17 @@ def test_review_file_lists_p1_topics_with_pending_and_no_high(engine, tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "| MT-01 | MT-01 | 2 | 1 | 1 | 0 | 2 |" in text
     assert "待摘要：高 1 篇、中 1 篇。" in text and "「高」是 0 篇的 P1 主題：0 個" in text
+
+
+def test_manual_spotcheck_pastes_source_sentence_and_leaves_boxes_empty(engine, tmp_path):
+    from mir.review import write_manual_spotcheck
+    text = "Intro.  The market   will reach USD 5.8 billion by 2030.  Other text."
+    add_summarized(engine, text=text, numbers=[("5.8", "The market will reach USD 5.8 billion by 2030."),
+                                               ("99", "This sentence is not in the source.")])
+    add_summarized(engine, text="snippet only", basis="snippet_only")          # never picked: no full text
+    path, ids = write_manual_spotcheck(tmp_path / "m.md", sample=10, seed=7, engine=engine)
+    out = path.read_text(encoding="utf-8")
+    assert len(ids) == 1 and "隨機種子（seed）：7" in out
+    assert "  - 原文：The market will reach USD 5.8 billion by 2030." in out     # pasted from the source
+    assert "在全文中找不到這句" in out
+    assert "[ ] 正確  [ ] 有問題" in out and "[x]" not in out.lower()

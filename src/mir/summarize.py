@@ -205,7 +205,9 @@ REASON_REWRITE_SCHEMA = {
 
 OUTPUT_SPECS = {"summarize_v1": (SummaryOutput, SUMMARY_SCHEMA),
                 "summarize_v2": (SummaryOutputV2, SUMMARY_SCHEMA_V2),
-                "summarize_v3": (SummaryOutputV3, SUMMARY_SCHEMA_V3)}
+                "summarize_v3": (SummaryOutputV3, SUMMARY_SCHEMA_V3),
+                # v4 = v3 prompt asking for 230 chars (code still checks 250, the gap is a buffer)
+                "summarize_v4": (SummaryOutputV3, SUMMARY_SCHEMA_V3)}
 MAX_SUMMARY_CHARS = 250
 MAX_TOP_READERS = 2          # readers with score 3
 LIST_MIN_SCORE = 2           # readers shown / used by the newsletter
