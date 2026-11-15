@@ -107,6 +107,7 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo  # 重新摘要
 .\.venv\Scripts\python.exe -m mir run --topics MT-08,CP-02  # 整條流程（會花錢，用 Tavily 額度）
 .\.venv\Scripts\python.exe -m mir review               # 產生 output/review_stage1.md（不花錢）
+.\.venv\Scripts\python.exe -m mir review --manual      # 產生 output/manual_spotcheck.md（人工抽查 10 篇，固定 seed）
 .\.venv\Scripts\python.exe -m mir quality              # 品質檢查（不花錢；換規則後重跑即可更新舊資料）
 .\.venv\Scripts\python.exe -m mir.filter --refilter    # 換篩選 prompt 後重跑所有已篩選報告（保留摘要，會花錢）
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v3  # 用新 prompt 試跑，不改 config

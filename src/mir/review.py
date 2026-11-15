@@ -273,13 +273,68 @@ def write_review(path: Path = OUTPUT_PATH, *, sample: int = 3, seed: int | None 
     return path, len(reports), seed
 
 
+MANUAL_PATH = PROJECT_ROOT / "output" / "manual_spotcheck.md"
+MANUAL_SEED = 20261115
+
+
+def source_sentence(quote: str, full_text: str) -> str | None:
+    """The stored full-text span the quote matches, pasted as it is in the source (None if not found)."""
+    norm_text, pos = _norm_with_map(full_text)
+    norm_quote = " ".join(unicodedata.normalize("NFKC", quote).translate(_QUOTES).split())
+    at = norm_text.find(norm_quote) if norm_quote else -1
+    if at < 0:
+        return None
+    return full_text[pos[at]:pos[at + len(norm_quote) - 1] + 1]
+
+
+def write_manual_spotcheck(path: Path = MANUAL_PATH, *, sample: int = 10, seed: int = MANUAL_SEED,
+                           engine=None) -> tuple[Path, list[int]]:
+    """Checklist for a person: random summarized full-text reports, every cited number with its source
+    sentence pasted from the stored full text, and empty tick boxes. Nothing is ticked by the code."""
+    engine = init_db(engine or get_engine())
+    with Session(engine) as session:
+        pool = sorted((r for r in summarized_reports(session)
+                       if r.summary_basis == BASIS_FULL_TEXT and r.extracted_text), key=lambda r: r.id)
+        picked = sorted(random.Random(seed).sample(pool, min(sample, len(pool))), key=lambda r: r.id)
+        lines = ["# 人工抽查清單", "",
+                 f"隨機種子（seed）：{seed}。從 {len(pool)} 篇「已摘要且有全文」的報告中抽 {len(picked)} 篇；"
+                 "同一個 seed 會抽到同樣的報告。", "",
+                 "每個數字下面是原文中對應的句子，從資料庫存的全文照貼，沒有翻譯。看完每篇後請勾選。",
+                 "", "---", ""]
+        for r in picked:
+            lines += [f"## #{r.id} {_md(r.title) or '（無標題）'}", "", f"- 原文連結：{r.url}", "",
+                      "**摘要全文**", "", r.summary or "", "", "**摘要裡的數字與原文對應句**", ""]
+            cited = _json(r.cited_numbers)
+            if not cited:
+                lines += ["（這篇摘要沒有引用數字）"]
+            for c in cited:
+                sentence = source_sentence(c["quote"], r.extracted_text)
+                lines.append(f"- 數字：{c['number']}")
+                lines.append(f"  - 原文：{' '.join(sentence.split())}" if sentence is not None
+                             else f"  - 原文：（在全文中找不到這句。AI 給的引用句：{' '.join(c['quote'].split())}）")
+            lines += ["", "[ ] 正確  [ ] 有問題", "", "備註：", "", "---", ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    log_activity("manual_spotcheck_file", result_count=len(picked),
+                 reason=f"wrote {path.name} | seed={seed} | ids={','.join(str(r.id) for r in picked)}",
+                 engine=engine)
+    return path, [r.id for r in picked]
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python -m mir review", description="產生 output/review_stage1.md")
-    parser.add_argument("--sample", type=int, default=3, help="抽查幾篇（預設 3）")
+    parser.add_argument("--sample", type=int, help="抽查幾篇（預設 review 3 篇、--manual 10 篇）")
     parser.add_argument("--seed", type=int, help="隨機種子；同一個數字會抽到同樣的報告")
+    parser.add_argument("--manual", action="store_true",
+                        help=f"改產生 output/manual_spotcheck.md（人工抽查清單，預設 seed {MANUAL_SEED}）")
     args = parser.parse_args(argv)
-    path, n, seed = write_review(sample=args.sample, seed=args.seed, config=load_keyword_config())
+    if args.manual:
+        mpath, ids = write_manual_spotcheck(sample=args.sample or 10,
+                                            seed=args.seed if args.seed is not None else MANUAL_SEED)
+        print(f"已寫入 {mpath}（{len(ids)} 篇：{', '.join(f'#{i}' for i in ids)}）")
+        return 0
+    path, n, seed = write_review(sample=args.sample or 3, seed=args.seed, config=load_keyword_config())
     print(f"已寫入 {path}（{n} 篇，抽查 seed={seed}）")
     return 0
