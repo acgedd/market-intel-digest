@@ -30,8 +30,41 @@ AI automation workflow project/
 2. `docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`：系統的詳細需求。
 3. `data/MIR_報告關鍵字清單_v1.xlsx`：AI 搜尋與判斷相關度的依據。
 
+## 安裝
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # 所有套件都鎖定版本
+.\.venv\Scripts\python.exe -m pytest -q                          # 全部測試
+```
+
+## 後端 API（階段 2，s16）
+
+只讀取；除了登入、登出，沒有會改資料的 API。計畫與決定：`docs/planning/stage2_backend_plan.md`。
+
+1. 產生帳號密碼（密碼不會顯示在畫面上），把印出的三行貼進 `.env`：
+
+   ```powershell
+   $env:PYTHONPATH="src"
+   .\.venv\Scripts\python.exe -m mir.api hash-password
+   ```
+
+2. `.env` 再加上 `COOKIE_SECURE=false`（本機 http 開發用；部署到 Agent37 一定要改成 `true`）。其他欄位見 `.env.example`。
+3. 開發時用資料庫複本，不要直接讀寫正式 `mir.db`：
+
+   ```powershell
+   Copy-Item data\backups\mir-stage1-accepted-20261125.db $env:TEMP\mir-dev.db
+   $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"
+   .\.venv\Scripts\python.exe -m mir api          # http://127.0.0.1:8000
+   ```
+
+4. 瀏覽器開 `http://127.0.0.1:8000/api/health` 看到 `{"ok":true}`。`/docs`（API 說明頁）要先登入。
+5. 測試即時動態：另一個視窗設好同樣的 `MIR_DB_PATH` 後執行 `python -m mir.api fake-activity`，每秒寫一筆假紀錄到複本（指向正式 `mir.db` 會拒絕）。
+
+登入資料存在 `data/auth.db`（不進 Git）。API 不提供任何檔案下載，也不回傳報告全文。
+
 ## 約定
 
 - 文件用繁體中文，程式碼、套件名、資料夾名用英文。
-- 之後的程式碼放在 `src/`（開始寫程式時再建立）。
+- 程式碼在 `src/mir/`，測試在 `tests/`。
 - API key 與密碼只放在 `.env`，不放進 Git。

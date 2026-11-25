@@ -4,9 +4,22 @@
 
 ## 現在在哪個階段
 
-**階段 1 驗收完成（2026-11-25）。** 人工抽查 10 篇、35 組數字全部正確，證據在 `docs/evidence/stage1_spotcheck_20261125.md`。client 已回覆 Q1–Q4（2026-11-22），Q3 展會類別與 Q4 14 家競爭者已套用（只改類別，沒有重新摘要）。下一步：進階段 2。
+**階段 2：s16 後端 API 完成（2026-11-25，A1–A5）。** 下一步 s17 前端。階段 1 驗收完成（2026-11-25），人工抽查 10 篇、35 組數字全部正確，證據在 `docs/evidence/stage1_spotcheck_20261125.md`。
 
-## 2026-11-25 這次做的事（不呼叫 API、不搜尋）
+## 2026-11-25 s16 後端 API（不呼叫 Claude、Tavily）
+
+- 計畫：`docs/planning/stage2_backend_plan.md`（第 9 節使用者的 9 個決定、第 10 節 4 項補充）。程式在 `src/mir/api/`，測試在 `tests/test_api.py`。
+- A1 骨架：FastAPI 0.165.0、uvicorn 0.54.0；`requirements.txt` 全部套件（含間接依賴）鎖版本；`python -m mir api` 在 127.0.0.1:8000；`/api/health`。
+- A2 登入：scrypt 密碼雜湊、`python -m mir.api hash-password`；登入狀態在 `data/auth.db`（token 只存 HMAC 雜湊）；cookie HttpOnly、SameSite=Strict、Secure 由 `COOKIE_SECURE` 決定；閒置 12 小時、最長 7 天；同一 IP 15 分鐘 5 次鎖 15 分鐘、全部 IP 一小時 50 次後每次延遲 2 秒；`TRUSTED_PROXIES` 才信任 X-Forwarded-For；`/docs` 要登入，`DOCS_ENABLED=false` 完全關閉；沒設帳號 API 不啟動。
+- 資安檢查後加強：同一 IP 的登入一次處理一個（避免同時送出繞過上限）；IPv6 以 /64 計。
+- A3 報告：清單（主題、來源、相關度、主要讀者、類別、日期、已摘要、`include_hidden`、分頁）、篩選選項、詳細。詳細不回傳全文，但 `number_evidence` 列出摘要、重點、讀者理由裡每個資料型數字和原文句子（和人工抽查清單同一套規則）。
+- A4 動態紀錄：清單、最近 20 次執行、SSE 即時推送（每秒輪詢、Last-Event-ID 續傳、15 秒 keepalive、最多 5 條連線、登出後送 logout 事件）。開發用 `python -m mir.api fake-activity`（只寫 `MIR_DB_PATH` 複本，拒絕正式 mir.db 與快照）。
+- A5 資安收尾：各種路徑嘗試（.env、*.db、output/、uploads/、../ 編碼）都 404/422 且內容不含秘密；500 錯誤不含 SQL、路徑、堆疊並寫進動態紀錄；README、CLAUDE.md 加啟動方式。
+- 實測（用資料庫複本，不寫正式 mir.db）：`/api/reports?relevance=高` 回 103 篇；報告 #16 詳細有 14 個數字對照、沒有全文；`fake-activity` 10 筆每秒一筆從 SSE 收到。
+- 測試：新增 125 個（`tests/test_api.py`），全部 515 個通過；全新虛擬環境照 requirements.txt 安裝後全部通過。
+- mir.db 結構沒改；全程沒有呼叫 Claude、Tavily。
+
+## 2026-11-25 階段 1 收尾（不呼叫 API、不搜尋）
 
 - 數字整段比對：4-1、62443-4-1 這類編號是一個整體，「1」「4」不會配進去；數字之間的長破折號視為「-」；編號可配尾段（4-1）、3 位數以上標準號（62443）、尾端年份。品質檢查重跑：和改版前比沒有報告狀態改變（第一版曾讓 #190、#197、#530 變需人工確認，調整後恢復，見 DECISIONS）。
 - 人工清單（`python -m mir review --manual`）列出所有欄位的資料型數字，AI 沒列出引用的標註並由程式找原句。
@@ -44,7 +57,7 @@
 - 內部文件（`docs/requirements/`、`docs/competition/`、`data/*.xlsx`）與 `output/` 不進 Git。部署到 Agent37 時要另外複製 `data/`。
 - 品質檢查前的資料庫備份 `mir.backup-before-quality.db` 已在 2026-11-15 全部 P1 主題跑完後刪除。
 
-## 已完成的模組（全部 390 個測試通過）
+## 已完成的模組（全部 515 個測試通過；後端 API 見上方 s16）
 
 | 模組 | 做什麼 |
 |---|---|
@@ -82,7 +95,9 @@
 
 ## 下一步
 
-1. **s16 後端 API（目前卡在這裡）**：計畫已寫好 `docs/planning/stage2_backend_plan.md`（2026-11-25，尚未 commit）。等使用者回覆計畫第 9 節的 9 個決定（登入期限、失敗限制、/docs 要不要登入、auth.db 分檔、清單預設隱藏、不給全文、scrypt 或 argon2、舊套件鎖版本、帳密由誰產生），確認後才從 A1 開始寫程式。每一步（A1–A5）做完都要等使用者確認。
+1. **s17 前端**（React、TypeScript、Vite、Tailwind、PWA）：Vite 用 `server.proxy` 把 `/api` 轉到 127.0.0.1:8000（不開 CORS）；即時動態頁用 EventSource 接 `/api/activity/stream`。開始前先寫計畫給使用者確認。
+   - 使用者要先用 `hash-password` 產生帳密貼進 `.env`，並設 `COOKIE_SECURE=false`（本機）。
+   - 部署到 Agent37 時：`COOKIE_SECURE=true`、視需要設 `TRUSTED_PROXIES`、SSRF 的 DNS rebinding 一起處理。
 2. **n2 全部主題實跑**（之後做）：全部主題再跑一次，待摘要的「中」112 篇一起補摘要（估 US$3.6）；#106、#109、#529 一起重新摘要（見已知問題）；#795 仍需人工確認。
    - n2 待辦：全部主題實跑時，一起新增 14 家的搜尋主題；跑前先估 Tavily 次數和花費給使用者確認。
    - n2 待辦：展會搜尋詞與篩選規則等 client 回答「想看哪種展會內容」再改。依據是 EV 盤點（2026-11-25，`output/ev_inventory.md`）：EV 共 205 篇，高只有 1 篇（#878，主要主題是 TE-25）、中 20、低 135、無關 34、未篩選 15。「低」主要原因：展會官網或活動頁只有日期、議程、報名、導覽，沒有分析或會後重點；廠商參展宣傳或贊助稿；和工業網路／工業電腦關聯弱的展後回顧（PLM、雲端、AI 軟體或同名但無關的論壇）。
