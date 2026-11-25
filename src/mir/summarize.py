@@ -19,8 +19,10 @@ relevance_levels (高 / 中) and that has no summary yet:
 4. Snippet-only summaries start with 【僅依搜尋摘要】 (added by code).
 5. SharePoint category by code (sharepoint_category): library from config
    ("Public source" for search results); sub folder from the topic category
-   (Market Trend / Competitors / Technology). Industry Event topics go to
-   Market Trend with the note "待確認 Q3" (both set in config/summarize.toml).
+   (Market Trend / Competitors / Technology / Exhibition; Industry Event topics go
+   to Exhibition, client Q3 2026-11-22). A report about a competitor (workbook
+   Key Competitor topics plus extra_competitors) goes to Competitors. All of it is
+   set in config/summarize.toml.
 6. status becomes "summarized". Failures are logged and stored in
    summary_error; the report stays "new" and is retried next run.
 
@@ -314,12 +316,14 @@ _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', " ": "
 
 
 _MARKDOWN_RE = re.compile(r"\*\*|__|`")
+_DASH_BETWEEN_DIGITS = re.compile(r"(?<=\d)[‐‑‒–—−](?=\d)")
 
 
 def _normalize(text: str) -> str:
     """Full-width to half-width, curly to straight quotes, Markdown bold / code marks removed,
     whitespace collapsed."""
     text = _MARKDOWN_RE.sub("", unicodedata.normalize("NFKC", text).translate(_QUOTES))
+    text = _DASH_BETWEEN_DIGITS.sub("-", text)          # 62443–4–1 (en dash) reads as 62443-4-1
     return " ".join(text.split())
 
 
@@ -344,13 +348,64 @@ def months_to_numbers(text: str) -> str:
     return text
 
 
+# Numbers joined by "-" such as 4-1, 62443-4-1, 2026-2034, 2025-11-15.
+_COMPOUND_RE = re.compile(r"\d+(?:[.,]\d+)*(?:-\d+(?:[.,]\d+)*)+")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+
+
+def is_identifier(compound: str) -> bool:
+    """True for a part / clause ID read as one piece (4-1, 4-2, 3-3, 62443-4-1).
+    A range goes up (2026-2034, 3-5) and a date starts with a year (2025-11-15): their
+    numbers are read one by one."""
+    parts = compound.replace(",", "").split("-")
+    if _YEAR_RE.fullmatch(parts[0]):
+        return False
+    if len(parts) >= 3:
+        return True
+    try:
+        return float(parts[1]) <= float(parts[0])
+    except ValueError:
+        return True
+
+
+def _identifier_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in _COMPOUND_RE.finditer(text) if is_identifier(m.group())]
+
+
+def identifier_pieces(compound: str) -> list[str]:
+    """What an ID vouches for: the whole ID, its tail parts ('4-1' of 62443-4-1), the standard
+    number when it has 3+ digits (62443, 60802) and a trailing year (60802-2026 -> 2026).
+    Never a lone small part: the 1 in 4-1 is not a number of its own."""
+    parts = compound.replace(",", "").split("-")
+    pieces = ["-".join(parts)] + ["-".join(parts[i:]) for i in range(1, len(parts) - 1)]
+    if len(parts[0]) >= 3:
+        pieces.append(parts[0])
+    if _YEAR_RE.fullmatch(parts[-1]):
+        pieces.append(parts[-1])
+    return pieces
+
+
 def numbers_in(text: str) -> list[str]:
-    """Numbers in the text, normalized: '1,234' -> '1234'; order kept, no duplicates."""
+    """Numbers in the text, normalized: '1,234' -> '1234'; order kept, no duplicates.
+    A part / clause ID is read as a piece (identifier_pieces): '62443-4-1' gives 62443-4-1,
+    4-1 and 62443, never '4' or '1'. So a lone 1 does not match 4-1, and 4-1 matches only
+    text that says 4-1 (also as the tail of 62443-4-1). Decimals stay whole: '3.1' is not '1'."""
+    text = _normalize(text)
+    ids = _identifier_spans(text)
     found = []
-    for token in _NUMBER_RE.findall(_normalize(text)):
+
+    def add(token: str) -> None:
         token = token.replace(",", "")
         if token not in found:
             found.append(token)
+
+    for m in _NUMBER_RE.finditer(text):
+        span = next(((s, e) for s, e in ids if s <= m.start() < e), None)
+        if span is None:
+            add(m.group())
+        elif m.start() == span[0]:
+            for piece in identifier_pieces(text[span[0]:span[1]]):
+                add(piece)
     return found
 
 
@@ -385,11 +440,12 @@ def data_numbers_in(text: str) -> list[str]:
     """Numbers that are data (money, %, CAGR, forecast years, quantities), normalized like numbers_in."""
     text = _normalize(text)
     date_spans = [m.span() for rx in _DATE_RES for m in rx.finditer(text)]
+    skip_spans = date_spans + _identifier_spans(text)     # part / clause IDs (4-1, 62443-4-1) are not data
     found = []
     for m in _NUMBER_RE.finditer(text):
         start, end = m.span()
         token = m.group().replace(",", "")
-        if any(s <= start and end <= e for s, e in date_spans):
+        if any(s <= start and end <= e for s, e in skip_spans):
             continue
         before, after = text[max(0, start - 12):start], text[end:end + 16]
         money = _CURRENCY_BEFORE.search(before) is not None
@@ -571,9 +627,11 @@ def select_key_numbers(cited: list) -> list[dict]:
 
 # ---------- competitor subject (plain code) ----------
 
-def competitor_aliases(config: KeywordConfig) -> dict[str, list[str]]:
+def competitor_aliases(config: KeywordConfig, extra: tuple = ()) -> dict[str, list[str]]:
     """Competitor names and aliases from the workbook's Key Competitor topics:
-    'Belden (Hirschmann)' -> Belden, Hirschmann; '思科 Cisco' -> 思科, Cisco."""
+    'Belden (Hirschmann)' -> Belden, Hirschmann; '思科 Cisco' -> 思科, Cisco.
+    Then the competitors added in config (SummarizeSettings.extra_competitors), after the
+    workbook ones so a workbook competitor wins when both are named."""
     out: dict[str, list[str]] = {}
     for t in config.topics:
         if t.category != "Key Competitor":
@@ -589,6 +647,8 @@ def competitor_aliases(config: KeywordConfig) -> dict[str, list[str]]:
                 else:
                     names.append(part)
         out[t.id] = list(dict.fromkeys(n for n in names if len(n) >= 2))
+    for c in extra:
+        out.setdefault(c.id, list(dict.fromkeys(c.aliases)))
     return out
 
 
@@ -642,9 +702,11 @@ def sharepoint_category(topic_id: str | None, config: KeywordConfig,
     (competitor_id, see competitor_for), it goes to Competitors whatever the search topic was."""
     if competitor_id:
         comp = next((t for t in config.topics if t.id == competitor_id), None)
+        extra = next((c for c in settings.extra_competitors if c.id == competitor_id), None)
+        label = comp.topic_zh if comp else (extra.label if extra else competitor_id)
         subfolder = settings.subfolder_by_category.get(COMPETITOR_CATEGORY)
         if subfolder:
-            return Category(settings.library, subfolder, comp.topic_zh if comp else competitor_id,
+            return Category(settings.library, subfolder, label,
                             settings.subfolder_notes.get(COMPETITOR_CATEGORY))
     topic = next((t for t in config.topics if t.id == topic_id), None)
     if topic:
@@ -947,7 +1009,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
 
         row.check = CHECK_NEEDS_REVIEW if row.problems else CHECK_OK
         competitor = competitor_for(summary_subject_texts(r.title, row.output.summary),
-                                    competitor_aliases(config))
+                                    competitor_aliases(config, settings.extra_competitors))
         row.category = sharepoint_category(main_topic_id(r), config, settings, competitor)
         row.final_summary = with_snippet_label(row.output.summary, row.basis)
         _save(engine, row, version)

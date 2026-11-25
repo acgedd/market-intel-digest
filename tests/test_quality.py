@@ -1,6 +1,7 @@
 """Tests for the plain-code quality rules: English dates in the number check, key numbers,
 competitor category, near duplicates, 內容不足, newsletter eligibility."""
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from mir import db
 from mir.keywords import KeywordConfig, Topic
 from mir.quality import find_duplicates, newsletter_eligible, run_quality
-from mir.settings import QualitySettings, SummarizeSettings
+from mir.settings import ExtraCompetitor, QualitySettings, SummarizeSettings
 from mir.summarize import (SummaryOutput, check_numbers, competitor_aliases, competitor_for, months_to_numbers,
                            select_key_numbers, sharepoint_category, summary_subject_texts)
 
@@ -153,6 +154,32 @@ def test_competitor_goes_to_competitors_whatever_the_topic():
     cat = sharepoint_category("MT-08", CONFIG, SUMMARIZE, competitor_id="CP-06")
     assert cat.subfolder == "Competitors" and cat.subcategory == "研華 Advantech"
     assert sharepoint_category("MT-08", CONFIG, SUMMARIZE).subfolder == "Market Trend"
+
+
+EXTRA = (ExtraCompetitor("CX-01", "鳳凰通訊 Phoenix Contact", ("Phoenix Contact", "鳳凰通訊")),
+         ExtraCompetitor("CX-14", "華為 / 新華三 Huawei / H3C", ("Huawei", "華為", "H3C", "新華三")),
+         ExtraCompetitor("CX-99", "Cisco dup", ("Cisco",)))
+WITH_EXTRA = dataclasses.replace(SUMMARIZE, extra_competitors=EXTRA,
+                                 subfolder_by_category={**SUMMARIZE.subfolder_by_category,
+                                                        "Industry Event": "Exhibition"})
+
+
+@pytest.mark.parametrize("title, summary, expected", [
+    ("Phoenix Contact launches new managed switches", "內容。", "CX-01"),
+    ("5G 專網報告", "華為發布工業 5G 方案。其他。", "CX-14"),
+    ("Cisco and Huawei compete", "內容。", "CP-01"),               # workbook competitor wins
+    ("Phoenix, Arizona plant opens", "內容。", None),               # "Phoenix" alone is not an alias
+])
+def test_extra_competitors_from_config(title, summary, expected):
+    aliases = competitor_aliases(CONFIG, EXTRA)
+    assert competitor_for(summary_subject_texts(title, summary), aliases) == expected
+
+
+def test_extra_competitor_category_label_and_exhibition_folder():
+    cat = sharepoint_category("MT-08", CONFIG, WITH_EXTRA, competitor_id="CX-01")
+    assert (cat.subfolder, cat.subcategory) == ("Competitors", "鳳凰通訊 Phoenix Contact")
+    ev = sharepoint_category("EV-03", CONFIG, WITH_EXTRA)            # event topic, by ID prefix
+    assert ev.subfolder == "Exhibition" and ev.note is None
 
 
 # ---------- 3. near duplicates ----------

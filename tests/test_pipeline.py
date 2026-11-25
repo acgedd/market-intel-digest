@@ -309,6 +309,56 @@ def test_review_file_lists_p1_topics_with_pending_and_no_high(engine, tmp_path):
     assert "待摘要：高 1 篇、中 1 篇。" in text and "「高」是 0 篇的 P1 主題：0 個" in text
 
 
+def test_ev_inventory_lists_event_reports_with_level_and_reason(engine, tmp_path):
+    from mir.review import write_ev_inventory
+    with Session(engine) as session, session.begin():
+        session.add_all([
+            db.Report(url="https://ev/1", title="Hannover Messe 2026 report", keyword_id="EV-02",
+                      relevance_level="低", relevance_reason="展會活動頁，不是研究報告", status="new"),
+            db.Report(url="https://ev/2", title="SPS trends", keyword_id="MT-01", topic_ids="EV-05,MT-01",
+                      relevance_level="中", relevance_reason="展會趨勢整理", status="summarized",
+                      category="Exhibition"),
+            db.Report(url="https://ev/3", title="Old fair", keyword_id="EV-01", status="excluded",
+                      status_reason="發布日期太舊"),
+            db.Report(url="https://mt/1", title="Market", keyword_id="MT-01", relevance_level="高")])
+    path, levels = write_ev_inventory(tmp_path / "ev.md", engine=engine)
+    out = path.read_text(encoding="utf-8")
+    assert levels == {"低": 1, "中": 1, None: 1}
+    assert "共 3 篇：中 1、低 1、未篩選 1。" in out and "https://mt/1" not in out
+    assert "- 判成這個等級的理由：展會活動頁，不是研究報告" in out
+    assert "- 判成這個等級的理由：發布日期太舊" in out and "- 子資料夾：Exhibition" in out
+    assert "| EV-02 | 0 | 0 | 1 | 0 | 0 |" in out
+
+
+def test_manual_spotcheck_lists_uncited_data_numbers_and_whole_piece_ids(engine, tmp_path):
+    from mir.review import write_manual_spotcheck
+    text = ("It rates protection in security levels SL 1 to SL 4. "
+            "The product parts (4-1, 4-2) are the ones the CRA standards build on. "
+            "China has a target of 50,000 industrial 5G private networks by 2030.")
+    add_summarized(engine, text=text, numbers=[("1", "It rates protection in security levels SL 1 to SL 4."),
+                                               ("4-1", "The product parts (4-1, 4-2) are the ones the CRA "
+                                                       "standards build on.")])
+    with Session(engine) as session, session.begin():
+        r = session.scalars(select(db.Report)).one()
+        r.summary = "標準以 SL 1 至 SL 4 分級。產品對應 4-1 與 4-2。"
+        r.key_points = json.dumps(["供應商符合 4-1", "符合 SR 3.1"], ensure_ascii=False)
+        r.readers = json.dumps([{"reader": "業務", "score": 2, "reason": "中國目標 50,000 個工業 5G 專網。"},
+                                {"reader": "主管", "score": 3, "reason": "有 77 家廠商。"}], ensure_ascii=False)
+    m = write_manual_spotcheck(tmp_path / "m.md", sample=10, seed=7, engine=engine)
+    out = m.path.read_text(encoding="utf-8")
+    # "1" is only in the 摘要 sentence with SL 1, not in 4-1 / SR 3.1 fields
+    assert "- 1：出現在 摘要\n  - 摘要怎麼說（摘要）：標準以 SL 1 至 SL 4 分級。" in out
+    # "4-1" points at the sentence that says 4-1
+    assert "- 4-1：出現在 摘要、重點 1\n  - 摘要怎麼說（摘要）：產品對應 4-1 與 4-2。" in out
+    # uncited data numbers: listed, tagged, source sentence found by code (or flagged when absent)
+    assert m.uncited == [(m.ids[0], "50,000"), (m.ids[0], "77")]
+    assert ("50,000 → 原文（AI 沒列出引用，程式從全文找到的句子）：China has a target of 50,000 "
+            "industrial 5G private networks by 2030.") in out
+    assert "- 50,000：出現在 業務理由（AI 沒列出引用）" in out
+    assert m.uncited_not_found == [(m.ids[0], "77")]
+    assert "77 → 原文（AI 沒列出引用，程式從全文找到的句子）：（全文找不到含這個數字的句子，需人工確認）" in out
+
+
 def test_manual_spotcheck_numbers_found_in_named_field_and_sentence_pasted_once(engine, tmp_path):
     import re
     from mir.review import write_manual_spotcheck

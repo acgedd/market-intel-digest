@@ -27,14 +27,95 @@ relevance_levels = ["高", "中"]
 # SharePoint library for reports found by search (uploads will be "Internal Insight").
 library = "Public source"
 
+# Source of the extra competitors listed at the end of this file.
+extra_competitors_source = "client 2026-11-22 同意（Q4），來源：關鍵字清單「建議補充競爭者」"
+
 # SharePoint sub folder for each topic category in the keyword workbook.
-# Allowed sub folders: Market Trend, Competitors, Technology.
+# Allowed sub folders: Market Trend, Competitors, Technology, Exhibition.
+# Industry Event (EV topics) has its own sub folder: client 2026-11-22 (Q3).
 [subfolder_by_category]
 "Market Trend" = "Market Trend"
 "Key Competitor" = "Competitors"
 "Technology" = "Technology"
-"Industry Event" = "Market Trend"
+"Industry Event" = "Exhibition"
 
-# Note shown with the category (e.g. not yet confirmed by the client).
+# Note shown with the category (e.g. not yet confirmed by the client). Empty = no notes.
 [subfolder_notes]
-"Industry Event" = "待確認 Q3"
+
+# ---------- extra competitors (Q4) ----------
+# The 14 suggested competitors from the keyword workbook sheet 建議補充競爭者, approved by the
+# client on 2026-11-22. They are used only to file reports under Competitors (a report whose title
+# or first summary sentence names one); they are not search topics yet.
+# Workbook competitors (CP-01 to CP-06) are checked first. Aliases need at least 2 characters;
+# avoid short or common words (for example "Phoenix" alone, "Digi", "Red").
+# Who approved them: extra_competitors_source near the top of this file.
+
+[[extra_competitors]]
+id = "CX-01"
+label = "鳳凰通訊 Phoenix Contact"
+aliases = ["Phoenix Contact", "鳳凰通訊"]
+
+[[extra_competitors]]
+id = "CX-02"
+label = "Westermo"
+aliases = ["Westermo"]
+
+[[extra_competitors]]
+id = "CX-03"
+label = "Lantronix"
+aliases = ["Lantronix"]
+
+[[extra_competitors]]
+id = "CX-04"
+label = "Digi International"
+aliases = ["Digi International"]
+
+[[extra_competitors]]
+id = "CX-05"
+label = "Teltonika Networks"
+aliases = ["Teltonika"]
+
+[[extra_competitors]]
+id = "CX-06"
+label = "Red Lion (Novanta)"
+aliases = ["Red Lion Controls", "Red Lion"]
+
+[[extra_competitors]]
+id = "CX-07"
+label = "Palo Alto Networks (OT)"
+aliases = ["Palo Alto Networks"]
+
+[[extra_competitors]]
+id = "CX-08"
+label = "Claroty / Nozomi Networks / Dragos"
+aliases = ["Claroty", "Nozomi Networks", "Dragos"]
+
+[[extra_competitors]]
+id = "CX-09"
+label = "Kontron"
+aliases = ["Kontron"]
+
+[[extra_competitors]]
+id = "CX-10"
+label = "施耐德電機 Schneider Electric"
+aliases = ["Schneider Electric", "施耐德"]
+
+[[extra_competitors]]
+id = "CX-11"
+label = "東土科技 Kyland"
+aliases = ["Kyland", "東土科技"]
+
+[[extra_competitors]]
+id = "CX-12"
+label = "映翰通 InHand Networks"
+aliases = ["InHand Networks", "InHand", "映翰通"]
+
+[[extra_competitors]]
+id = "CX-13"
+label = "有人物聯網 USR IOT"
+aliases = ["USR IOT", "USR IoT", "有人物聯網"]
+
+[[extra_competitors]]
+id = "CX-14"
+label = "華為 / 新華三 Huawei / H3C"
+aliases = ["Huawei", "華為", "H3C", "新華三"]

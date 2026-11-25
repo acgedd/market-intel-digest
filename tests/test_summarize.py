@@ -51,6 +51,61 @@ def test_numbers_in_normalizes_commas_and_full_width():
     assert numbers_in("出貨 1,250,000 台，成長 7.2%，２０３０ 年") == ["1250000", "7.2", "2030"]
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("目標 50,000 個工業 5G 專網", ["50000", "5"]),                 # thousands separator kept whole
+    # part IDs read as pieces: whole, tail parts, standard number; never a lone small part
+    ("產品對應 IEC 62443-4-1 與 4-2，系統 3-3", ["62443-4-1", "4-1", "62443", "4-2", "3-3"]),
+    ("Parts IEC 62443–4–1 and IEC 62443–4–2", ["62443-4-1", "4-1", "62443", "62443-4-2", "4-2"]),  # en dash
+    ("IEEE/IEC 60802-2026 與 ISA-TR62443-2-2-2025", ["60802-2026", "60802", "2026",
+                                                    "62443-2-2-2025", "2-2-2025", "2-2025", "62443", "2025"]),
+    ("FR 3 條款（SR 3.1、3.4）", ["3", "3.1", "3.4"]),              # decimals / clause numbers stay whole
+    ("SL 1 至 SL 4", ["1", "4"]),
+    ("預測期 2026-2034，成長 8-10%", ["2026", "2034", "8", "10"]),  # ranges: each end on its own
+    ("發布於 2025-11-15", ["2025", "11", "15"]),                    # dates: not an ID
+])
+def test_numbers_in_matches_whole_pieces(text, expected):
+    assert numbers_in(text) == expected
+
+
+@pytest.mark.parametrize("number, text, matches", [
+    ("1", "產品供應商主要對應 4-1 與 4-2。", False),
+    ("1", "符合 IEC 62443-4-1。", False),
+    ("1", "條款 SR 3.1。", False),
+    ("4", "產品供應商主要對應 4-1 與 4-2。", False),
+    ("1", "以 SL 1 至 SL 4 分級。", True),
+    ("4-1", "產品供應商主要對應 4-1 與 4-2。", True),
+    ("4-1", "以 SL 1 至 SL 4 分級。", False),
+    ("4-1", "符合 IEC 62443-4-1。", True),           # 4-1 is the tail of 62443-4-1
+    ("4-1", "Parts IEC 62443–4–1 and 62443–4–2.", True),   # en dash in the source
+    ("4-1", "符合 IEC 62443-3-3 與 2-4-1-5。", False),
+    ("62443", "符合 IEC 62443-4-1。", True),         # standard number (3+ digits)
+    ("2025", "ISA-TR62443-2-2-2025 已發布。", True),  # trailing year of a standard name
+    ("2", "ISA-TR62443-2-2-2025 已發布。", False),
+    ("50,000", "a target of 50,000 industrial 5G private networks", True),
+    ("50000", "目標 50,000 個專網", True),
+])
+def test_whole_piece_matching(number, text, matches):
+    assert (set(numbers_in(number)) <= set(numbers_in(text))) is matches
+
+
+def test_part_ids_are_not_data_and_do_not_vouch_for_numbers():
+    assert data_numbers_in("對應 4-1、4-2 與 62443-4-1 的 3 項要求") == ["3"]
+    # "1 家" is data; the source only has the 1 inside 62443-4-1, so it is not in the source
+    out = output(points=("A", "B", "有 1 家廠商通過"))
+    problems = check_numbers(SummaryOutput.model_validate_json(out), SOURCE + " See IEC 62443-4-1.")
+    assert any("「1」" in p for p in problems)
+
+
+def test_cited_part_id_must_be_in_its_quote():
+    quote = "The product parts (4-1, 4-2) are the ones the CRA standards build on."
+    ok = output(numbers=(("4-1", quote),))
+    assert check_numbers(SummaryOutput.model_validate_json(ok), SOURCE + " " + quote) == []
+    wrong_quote = "It rates protection in security levels SL 1 to SL 4."
+    bad = output(numbers=(("4-1", wrong_quote),))
+    problems = check_numbers(SummaryOutput.model_validate_json(bad), SOURCE + " " + wrong_quote)
+    assert any("不在它的引用句裡" in p for p in problems)
+
+
 def test_number_check_passes_when_all_numbers_in_source():
     assert check_numbers(SummaryOutput.model_validate_json(output()), SOURCE) == []
 
