@@ -165,11 +165,35 @@ def test_project_summarize_config_is_valid():
     assert s.max_input_chars == 30000 and s.relevance_levels == ("高", "中")
     assert s.library == "Public source"
     assert s.subfolder_by_category["Key Competitor"] == "Competitors"
-    assert s.subfolder_by_category["Industry Event"] == "Market Trend"
-    assert s.subfolder_notes["Industry Event"] == "待確認 Q3"
+    assert s.subfolder_by_category["Industry Event"] == "Exhibition"       # client Q3, 2026-11-22
+    assert "Industry Event" not in s.subfolder_notes
     assert (PROMPT_DIR / f"{s.prompt_version}.md").exists()
     assert (PROMPT_DIR / f"{s.prompt_version}_input.md").exists()
     assert (PROMPT_DIR / f"{s.prompt_version}_retry.md").exists()
+
+
+def test_project_extra_competitors_are_the_14_approved():
+    s = load_summarize_settings(SUMMARIZE_SETTINGS_PATH)
+    assert len(s.extra_competitors) == 14
+    assert "2026-11-22" in s.extra_competitors_source
+    ids = [c.id for c in s.extra_competitors]
+    assert len(set(ids)) == 14 and not any(i.startswith("CP-") for i in ids)   # no clash with workbook IDs
+    assert all(c.label and c.aliases for c in s.extra_competitors)
+
+
+@pytest.mark.parametrize("extra, message", [
+    ('[[extra_competitors]]\nid = "CX-01"\nlabel = "A"\naliases = ["Alpha"]\n'
+     '[[extra_competitors]]\nid = "CX-01"\nlabel = "B"\naliases = ["Beta"]\n', "重複"),
+    ('[[extra_competitors]]\nid = "CX-01"\nlabel = "A"\naliases = []\n', "不能是空的"),
+    ('[[extra_competitors]]\nid = "CX-01"\nlabel = "A"\naliases = ["X"]\n', "太短"),
+])
+def test_extra_competitors_invalid(tmp_path, extra, message):
+    text = SUMMARIZE_SETTINGS_PATH.read_text(encoding="utf-8")
+    text = text.split("[[extra_competitors]]")[0] + "\n" + extra
+    p = tmp_path / "summarize.toml"
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(SettingsError, match=message):
+        load_summarize_settings(p)
 
 
 @pytest.mark.parametrize("old, new, message", [

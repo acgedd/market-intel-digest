@@ -58,12 +58,13 @@ docs/
   competition/            比賽規則、評分尺規、投稿範本（唯讀，不進 Git）
   planning/               路線圖、提示詞
   memory/                 決策紀錄、目前進度（Claude 要維護）
+  evidence/               驗收證據（例如填好的人工抽查清單），進 Git
 data/                     關鍵字清單、收件人名單（系統讀取；*.xlsx 不進 Git）
 config/
   search.toml             可調整的搜尋設定（排除網域、技術類修飾詞、重搜門檻；報告詞在 Excel）
   extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
   filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
-  summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照）
+  summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照、加入的 14 家競爭者）
   quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
@@ -107,7 +108,8 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo  # 重新摘要
 .\.venv\Scripts\python.exe -m mir run --topics MT-08,CP-02  # 整條流程（會花錢，用 Tavily 額度）
 .\.venv\Scripts\python.exe -m mir review               # 產生 output/review_stage1.md（不花錢）
-.\.venv\Scripts\python.exe -m mir review --manual      # 產生 output/manual_spotcheck.md（人工抽查 10 篇，固定 seed）
+.\.venv\Scripts\python.exe -m mir review --manual      # 產生 output/manual_spotcheck.md（人工抽查 10 篇，固定 seed；列出所有資料型數字）
+.\.venv\Scripts\python.exe -m mir review --ev          # 產生 output/ev_inventory.md（展會主題報告盤點，不花錢）
 .\.venv\Scripts\python.exe -m mir quality              # 品質檢查（不花錢；換規則後重跑即可更新舊資料）
 .\.venv\Scripts\python.exe -m mir.filter --refilter    # 換篩選 prompt 後重跑所有已篩選報告（保留摘要，會花錢）
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v3  # 用新 prompt 試跑，不改 config
@@ -128,7 +130,7 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 - 命令列程式開頭要 `sys.stdout.reconfigure(encoding="utf-8")`，Windows 主控台預設 cp950 會印不出中文。
 - 資料庫新增欄位：在 `db.py` 的 model 加上可為空的欄位即可，`init_db()` 會自動補到舊的資料表。
 - commit 前檢查暫存區沒有 `.env`、`data/`、`docs/requirements/`、`docs/competition/`、`output/`、`*.db`，也用 grep 掃 `sk-ant-`、`tvly-` 開頭的字串。
-- 數字檢查（`summarize.check_numbers`）只檢查資料型數字：金額、百分比、年份、數量；主題 ID、日期、章節編號、標準名稱不檢查。改規則時同步更新 `tests/test_summarize.py`。
+- 數字檢查（`summarize.check_numbers`）只檢查資料型數字：金額、百分比、年份、數量；主題 ID、日期、章節編號、標準名稱不檢查。數字整段比對：4-1、62443-4-1 這類編號是一個整體，「1」不會配到裡面（`summarize.numbers_in`、`identifier_pieces`）。改規則時同步更新 `tests/test_summarize.py`。
 - 篩選與摘要的單次花費上限放各自的 config（篩選 US$1、摘要 US$2）；超過就停止並記錄，等使用者決定。
 - 抽樣執行後還沒摘要的高、中報告 `summary_pending` 為真（待摘要）；之後補摘要用 `python -m mir.summarize`。
 - 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位，讀者優先用 `primary_reader`，其次是 2 分以上的讀者（`summarize.listed_readers`）。

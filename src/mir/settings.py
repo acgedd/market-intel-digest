@@ -22,7 +22,7 @@ EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
 QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
-SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology")
+SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
 EFFORT_LEVELS = ("low", "medium", "high")
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
 
@@ -74,6 +74,14 @@ class FilterSettings:
 
 
 @dataclass(frozen=True)
+class ExtraCompetitor:
+    """A competitor added in config (not a search topic in the keyword workbook)."""
+    id: str                      # e.g. CX-01; must not clash with workbook topic IDs
+    label: str                   # shown as the sub category, e.g. 鳳凰通訊 Phoenix Contact
+    aliases: tuple[str, ...]     # names matched in the title / first summary sentence
+
+
+@dataclass(frozen=True)
 class SummarizeSettings:
     max_input_chars: int
     max_output_tokens: int
@@ -85,6 +93,8 @@ class SummarizeSettings:
     subfolder_by_category: dict[str, str]   # workbook topic category -> SharePoint sub folder
     subfolder_notes: dict[str, str]         # workbook topic category -> note (e.g. 待確認 Q3)
     banned_reason_phrases: tuple[str, ...] = ()   # vague phrases not allowed in reader reasons (v3)
+    extra_competitors: tuple[ExtraCompetitor, ...] = ()   # competitors added in config (Q4)
+    extra_competitors_source: str = ""                    # who approved them and when
 
 
 @dataclass(frozen=True)
@@ -234,6 +244,24 @@ def _str_table(data: dict, key: str, path: Path) -> dict[str, str]:
     return {k.strip(): v.strip() for k, v in table.items()}
 
 
+def _extra_competitors(data: dict, path: Path) -> tuple[ExtraCompetitor, ...]:
+    items = data.get("extra_competitors", [])
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise SettingsError(f"{path.name}：[[extra_competitors]] 每一筆都要有 id、label、aliases")
+    out, seen = [], set()
+    for x in items:
+        cid, label = _text(x, "id", path), _text(x, "label", path)
+        if cid in seen:
+            raise SettingsError(f"{path.name}：extra_competitors 的 id「{cid}」重複")
+        seen.add(cid)
+        aliases = _str_list(x, "aliases", path, allow_empty=False)
+        short = [a for a in aliases if len(a) < 2]
+        if short:
+            raise SettingsError(f"{path.name}：{cid} 的別名太短（至少 2 個字）：{', '.join(short)}")
+        out.append(ExtraCompetitor(cid, label, aliases))
+    return tuple(out)
+
+
 def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> SummarizeSettings:
     path = Path(path)
     data = _read_toml(path)
@@ -268,6 +296,8 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
         subfolder_by_category=mapping,
         subfolder_notes=_str_table(data, "subfolder_notes", path),
         banned_reason_phrases=_str_list(data, "banned_reason_phrases", path, allow_empty=False),
+        extra_competitors=_extra_competitors(data, path),
+        extra_competitors_source=str(data.get("extra_competitors_source", "")).strip(),
     )
 
 

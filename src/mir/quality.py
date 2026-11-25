@@ -195,7 +195,7 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
     summarize_settings = summarize_settings or load_summarize_settings()
     echo = echo or (lambda *_: None)
     s = QualitySummary(run_id=run_id or new_run_id())
-    aliases = competitor_aliases(config)
+    aliases = competitor_aliases(config, summarize_settings.extra_competitors)
     logs: list[tuple[Report, str]] = []
 
     with Session(engine) as session, session.begin():
