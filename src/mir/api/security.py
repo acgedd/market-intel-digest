@@ -43,6 +43,19 @@ def client_ip(request: Request) -> str:
     return hops[0] if hops else peer
 
 
+def rate_limit_key(ip: str) -> str:
+    """Key for the per-IP failure limit. IPv6 clients usually own a whole /64, so the limit
+    counts the /64, not single addresses (otherwise rotating addresses bypasses it)."""
+    addr = _ip(ip)
+    if addr is None:
+        return ip
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
+
 async def require_session(request: Request) -> SessionInfo:
     """Dependency for every protected route: 401 unless the cookie is a live session."""
     token = request.cookies.get(COOKIE_NAME)

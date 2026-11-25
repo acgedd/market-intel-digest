@@ -23,7 +23,7 @@ from mir.api.cli import hash_password_command
 from mir.api.config import BACKUPS_DIR, ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password, verify_password
-from mir.api.security import COOKIE_NAME
+from mir.api.security import COOKIE_NAME, rate_limit_key
 
 ALLOWED_NON_API = {"/docs", "/openapi.json"}
 PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")}
@@ -255,6 +255,34 @@ def test_forwarded_for_used_only_from_trusted_proxy(mir_db, tmp_path, clock, sle
         for i in range(5):
             login(direct, password="wrong-password-123", headers={"X-Forwarded-For": f"203.0.113.{100 + i}"})
         assert login(direct, headers={"X-Forwarded-For": "203.0.113.200"}).status_code == 429
+
+
+def test_parallel_wrong_logins_cannot_pass_the_limit(client):
+    """Security review: 12 wrong logins at the same moment from one IP; at most 5 are checked."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        codes = list(pool.map(lambda _i: login(client, password="wrong-password-123").status_code, range(12)))
+    assert codes.count(401) == 5
+    assert codes.count(429) == 7
+
+
+def test_rate_limit_key_groups_ipv6_by_64():
+    assert rate_limit_key("203.0.113.5") == "203.0.113.5"
+    assert rate_limit_key("2001:db8:0:0:aaaa::1") == "2001:db8::/64"
+    assert rate_limit_key("2001:db8::ffff:1") == "2001:db8::/64"
+    assert rate_limit_key("::ffff:203.0.113.5") == "203.0.113.5"
+    assert rate_limit_key("testclient") == "testclient"
+
+
+def test_ipv6_address_rotation_still_locked(mir_db, tmp_path, clock, sleeps):
+    """Security review: new IPv6 addresses inside one /64 do not reset the count."""
+    settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
+    app = build_app(settings, clock, sleeps)
+    with TestClient(app, client=("10.0.0.5", 5000)) as c:
+        for i in range(5):
+            login(c, password="wrong-password-123", headers={"X-Forwarded-For": f"2001:db8::{i + 1:x}"})
+        assert login(c, headers={"X-Forwarded-For": "2001:db8::abcd"}).status_code == 429
+        assert login(c, headers={"X-Forwarded-For": "2001:db8:1::1"}).status_code == 204   # another /64
 
 
 def test_global_failures_only_slow_down(mir_db, tmp_path, clock, sleeps):
