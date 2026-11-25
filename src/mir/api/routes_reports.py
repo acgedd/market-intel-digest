@@ -1,0 +1,303 @@
+"""Reports: list with filters, filter options, detail. Read only.
+
+The full text (extracted_text) never leaves the API. The detail does return,
+for every data number in the summary, key points and reader reasons, the one
+source sentence that holds it (decision 6, for the s28 evidence view), using the
+same functions as the stage 1 manual spot-check list (review.py).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import date, datetime, time, timedelta
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from sqlalchemy import and_, func, literal, or_, select, true
+from sqlalchemy.orm import Session, defer
+
+from mir.api.security import require_session
+from mir.api.timefmt import iso_date, iso_utc
+from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
+from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
+from mir.keywords import KeywordConfig, load_keyword_config
+from mir.quality import newsletter_eligible
+from mir.review import find_source_sentence, number_places, source_sentence, uncited_numbers
+from mir.settings import SHAREPOINT_SUBFOLDERS
+from mir.summarize import READERS, SNIPPET_LABEL
+
+PREVIEW_CHARS = 120
+MAX_SENTENCE_CHARS = 600          # a "sentence" without punctuation can be a whole table; cut around the number
+DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+TOPIC_PATTERN = r"^[A-Za-z]{1,4}-\d{1,3}$"
+DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
+
+RelevanceLevel = Literal["高", "中", "低", "無關"]
+ReaderName = Literal["業務", "研發", "PM", "主管"]
+CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"]
+
+
+# ---------- helpers ----------
+
+def _json_list(value: str | None, field: str, warnings: list[str]) -> list:
+    if not value:
+        return []
+    try:
+        data = json.loads(value)
+    except ValueError:
+        warnings.append(f"{field} 格式錯誤，無法讀取")
+        return []
+    if not isinstance(data, list):
+        warnings.append(f"{field} 不是清單，無法讀取")
+        return []
+    return data
+
+
+def _topics(r: Report) -> list[str]:
+    return [t.strip() for t in (r.topic_ids or "").split(",") if t.strip()]
+
+
+def _preview(text: str | None) -> str | None:
+    if not text:
+        return None
+    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "…"
+
+
+def _parse_date(value: str | None, name: str) -> date | None:
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
+
+
+def _clip(sentence: str | None, number: str) -> str | None:
+    if sentence is None or len(sentence) <= MAX_SENTENCE_CHARS:
+        return sentence
+    at = max(sentence.find(number), 0)
+    start = max(0, at - MAX_SENTENCE_CHARS // 2)
+    return ("…" if start else "") + sentence[start:start + MAX_SENTENCE_CHARS] + "…"
+
+
+def list_item(r: Report) -> dict:
+    return {
+        "id": r.id,
+        "title": r.title,
+        "url": r.url,
+        "source_domain": r.source_domain,
+        "published_at": iso_date(r.published_at),
+        "found_at": iso_utc(r.created_at),
+        "keyword_id": r.keyword_id,
+        "topic_ids": _topics(r),
+        "relevance_level": r.relevance_level,
+        "report_type": r.report_type,
+        "primary_reader": r.primary_reader,
+        "library": r.library,
+        "category": r.category,
+        "subcategory": r.subcategory,
+        "summary_preview": _preview(r.summary),
+        "snippet_only": (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY,
+        "needs_review": r.summary_check == CHECK_NEEDS_REVIEW,
+        "summary_pending": bool(r.summary_pending),
+        "duplicate_of": r.duplicate_of,
+        "content_insufficient": bool(r.content_insufficient),
+        "status": r.status,
+        "newsletter_eligible": newsletter_eligible(r),
+    }
+
+
+def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: str | None, fields) -> dict:
+    return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": ai_quote,
+            "source_sentence": _clip(sentence, number), "found": sentence is not None,
+            "places": [{"field": f, "text": t} for f, t in number_places(number, fields)]}
+
+
+def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str, str]]:
+    """Same (label, text) list as review.field_texts, built from lists already parsed safely."""
+    fields = [("摘要", (r.summary or "").removeprefix(SNIPPET_LABEL))]
+    fields += [(f"重點 {i}", str(p)) for i, p in enumerate(key_points, 1)]
+    fields += [(f"{x.get('reader')}理由", str(x.get("reason", ""))) for x in readers if isinstance(x, dict)]
+    return fields
+
+
+def number_evidence(r: Report, cited: list, fields: list[tuple[str, str]]) -> list[dict]:
+    """Every data number in the checked fields with its source sentence. Never the full text."""
+    source = r.extracted_text or r.snippet or ""
+    valid = [c for c in cited if isinstance(c, dict) and "number" in c]
+    out = []
+    for c in valid:
+        number, quote = str(c["number"]), str(c.get("quote") or "")
+        sentence = source_sentence(quote, source) if source and quote else None
+        out.append(_evidence(number, True, quote or None, sentence, fields))
+    for number in uncited_numbers(fields, valid):
+        sentence = find_source_sentence(number, source, r.title) if source else None
+        out.append(_evidence(number, False, None, sentence, fields))
+    return out
+
+
+def detail_item(r: Report) -> dict:
+    warnings: list[str] = []
+    cited = _json_list(r.cited_numbers, "cited_numbers", warnings)
+    key_points = _json_list(r.key_points, "key_points", warnings)
+    readers = _json_list(r.readers, "readers", warnings)
+    item = list_item(r)
+    item.update({
+        "publisher": r.publisher,
+        "summary": r.summary,
+        "key_points": key_points,
+        "key_numbers": _json_list(r.key_numbers, "key_numbers", warnings),
+        "cited_numbers": cited,
+        "readers": readers,
+        "reader_reason_flag": r.reader_reason_flag,
+        "relevance_reason": r.relevance_reason,
+        "filter_basis": r.filter_basis,
+        "summary_basis": r.summary_basis,
+        "summary_check": r.summary_check,
+        "summary_check_note": r.summary_check_note,
+        "category_note": r.category_note,
+        "duplicate_reason": r.duplicate_reason,
+        "date_status": r.date_status,
+        "extract_status": r.extract_status,
+        "extract_error": r.extract_error,
+        "final_url": r.final_url,
+        "status_reason": r.status_reason,
+        "summarized_at": iso_utc(r.summarized_at),
+        "summary_prompt_version": r.summary_prompt_version,
+        "filter_prompt_version": r.filter_prompt_version,
+    })
+    item["number_evidence"] = number_evidence(r, cited, checked_fields(r, key_points, readers))
+    item["warnings"] = warnings
+    return item
+
+
+def visible_condition():
+    """Hidden by default (decision 5): excluded, near duplicates, 內容不足."""
+    return and_(Report.status != STATUS_EXCLUDED, Report.duplicate_of.is_(None),
+                or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
+
+
+# ---------- routes ----------
+
+def list_reports(
+    request: Request,
+    topic: Annotated[str | None, Query(pattern=TOPIC_PATTERN, description="主題 ID，例如 MT-08")] = None,
+    source: Annotated[str | None, Query(pattern=DOMAIN_PATTERN, description="來源網域（含子網域）")] = None,
+    relevance: Annotated[list[RelevanceLevel] | None, Query(description="可重複")] = None,
+    primary_reader: ReaderName | None = None,
+    category: CategoryName | None = None,
+    date_from: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+    date_to: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
+    date_field: Literal["published", "found"] = "published",
+    summarized: bool | None = None,
+    include_hidden: Annotated[bool, Query(description="true：也顯示排除、近似重複、內容不足")] = False,
+    page: Annotated[int, Query(ge=1, le=100000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> dict:
+    """Newest found first. Hidden by default: excluded, near duplicates, 內容不足 (include_hidden=true shows them)."""
+    d_from, d_to = _parse_date(date_from, "date_from"), _parse_date(date_to, "date_to")
+    if d_from and d_to and d_from > d_to:
+        raise HTTPException(status_code=422, detail="參數錯誤：date_from 不能晚於 date_to")
+
+    conds = []
+    if not include_hidden:
+        conds.append(visible_condition())
+    if topic:
+        padded = literal(",") + func.replace(func.coalesce(Report.topic_ids, ""), " ", "") + literal(",")
+        conds.append(or_(Report.keyword_id == topic, padded.like(f"%,{topic},%")))
+    if source:
+        domain = source.lower().removeprefix("www.")
+        col = func.lower(Report.source_domain)
+        conds.append(or_(col == domain, col == "www." + domain, col.like("%." + domain)))
+    if relevance:
+        conds.append(Report.relevance_level.in_(relevance))
+    if primary_reader:
+        conds.append(Report.primary_reader == primary_reader)
+    if category:
+        conds.append(Report.category == category)
+    if date_field == "published":
+        if d_from:
+            conds.append(Report.published_at >= d_from)
+        if d_to:
+            conds.append(Report.published_at <= d_to)
+    else:                                          # found: UTC days, both ends included
+        if d_from:
+            conds.append(Report.created_at >= datetime.combine(d_from, time.min))
+        if d_to:
+            conds.append(Report.created_at < datetime.combine(d_to + timedelta(days=1), time.min))
+    if summarized is True:
+        conds.append(Report.summary.is_not(None))
+    elif summarized is False:
+        conds.append(Report.summary.is_(None))
+
+    where = and_(*conds) if conds else true()
+    with Session(request.app.state.engine) as session:
+        total = session.scalar(select(func.count(Report.id)).where(where))
+        rows = session.scalars(
+            select(Report).options(defer(Report.extracted_text)).where(where)
+            .order_by(Report.created_at.desc(), Report.id.desc())
+            .offset((page - 1) * page_size).limit(page_size)).all()
+        items = [list_item(r) for r in rows]
+    return {"items": items, "page": page, "page_size": page_size, "total": total}
+
+
+def report_filters(request: Request) -> dict:
+    """Options for the dashboard drop-downs."""
+    warning = None
+    names: dict[str, str | None] = {}
+    try:
+        config: KeywordConfig = request.app.state.keyword_loader()
+        names = {t.id: t.topic_zh for t in config.topics}
+    except Exception as exc:
+        print(f"[api] 讀不到關鍵字清單：{type(exc).__name__}: {exc}", file=sys.stderr)
+        warning = "讀不到關鍵字清單（data/ 的 Excel），主題只列出 ID、沒有中文名稱"
+    with Session(request.app.state.engine) as session:
+        ids = set()
+        for kw, topic_ids in session.execute(select(Report.keyword_id, Report.topic_ids).distinct()):
+            if kw:
+                ids.add(kw)
+            ids.update(t.strip() for t in (topic_ids or "").split(",") if t.strip())
+        sources = session.execute(
+            select(Report.source_domain, func.count(Report.id)).where(Report.source_domain.is_not(None))
+            .group_by(Report.source_domain).order_by(func.count(Report.id).desc(), Report.source_domain)).all()
+    topics = [{"id": t, "name_zh": names.get(t)} for t in sorted(set(names) | ids)]
+    return {"topics": topics,
+            "sources": [{"domain": d, "count": n} for d, n in sources],
+            "categories": list(SHAREPOINT_SUBFOLDERS),
+            "readers": list(READERS),
+            "relevance_levels": list(RELEVANCE_LEVELS),
+            "warning": warning}
+
+
+def report_detail(report_id: int, request: Request) -> dict:
+    """Everything about one report except its full text; number_evidence pairs each number with its source sentence."""
+    with Session(request.app.state.engine) as session:
+        r = session.get(Report, report_id)
+        if r is None:
+            raise HTTPException(status_code=404, detail="找不到這篇報告")
+        return detail_item(r)
+
+
+def default_keyword_loader(path=None):
+    """Read the keyword workbook, re-reading only when the file changes."""
+    path = path or KEYWORDS_PATH
+    cache: dict = {}
+
+    def load() -> KeywordConfig:
+        mtime = os.stat(path).st_mtime
+        if cache.get("mtime") != mtime:
+            cache["config"], cache["mtime"] = load_keyword_config(path), mtime
+        return cache["config"]
+    return load
+
+
+def register(app: FastAPI) -> None:
+    app.state.keyword_loader = default_keyword_loader(app.state.settings.keywords_path)
+    login = [Depends(require_session)]
+    app.add_api_route("/api/reports", list_reports, methods=["GET"], tags=["reports"], dependencies=login)
+    app.add_api_route("/api/reports/filters", report_filters, methods=["GET"], tags=["reports"],
+                      dependencies=login)
+    app.add_api_route("/api/reports/{report_id}", report_detail, methods=["GET"], tags=["reports"],
+                      dependencies=login)

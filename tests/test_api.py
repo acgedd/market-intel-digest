@@ -476,3 +476,218 @@ def test_auth_db_busy_gives_503(app, client, monkeypatch):
     assert r.status_code == 503
     assert r.json() == {"detail": "系統忙碌，請稍後再試"}
     assert any(row.step == "api_error" for row in db.recent_activity(20, engine=app.state.engine))
+
+
+# ---------- A3: reports ----------
+
+FULLTEXT_MARKER = "ZZ-FULLTEXT-ONLY-MARKER"
+SNIPPET_LABEL = "【僅依搜尋摘要】"
+
+
+def _json(value) -> str:
+    import json
+    return json.dumps(value, ensure_ascii=False)
+
+
+def add_report(engine, rid: int, **fields) -> None:
+    from datetime import datetime as dt
+    from sqlalchemy.orm import Session
+    base = dict(id=rid, url=f"https://example.com/r{rid}", title=f"Report {rid}", status="new",
+                created_at=dt(2026, 11, rid, 10, 0))
+    base.update(fields)
+    with Session(engine) as s, s.begin():
+        s.add(db.Report(**base))
+
+
+def summarized(**fields) -> dict:
+    return dict(status="summarized", summary=f"摘要 {fields.pop('n', '')}", summary_basis="full_text", **fields)
+
+
+@pytest.fixture
+def reports(app):
+    """Ten reports. Hidden by default: 4 (near duplicate), 5 (excluded), 6 (內容不足)."""
+    from datetime import date as d, datetime as dt
+    e = app.state.engine
+    full_text = ("The industrial Ethernet market reached USD 12.5 billion in 2025. "
+                 f"{FULLTEXT_MARKER} this sentence has no data at all. "
+                 "Shipments grew 8% year over year, driven by 3 regions.")
+    add_report(e, 1, keyword_id="MT-08", topic_ids="MT-08", source_domain="marketsandmarkets.com",
+               relevance_level="高", primary_reader="主管", category="Market Trend",
+               published_at=d(2026, 3, 1), extracted_text=full_text,
+               **summarized(n=1, key_points=_json(["市場 2025 年 USD 12.5 billion", "出貨成長 8%"]),
+                            cited_numbers=_json([{"number": "12.5", "quote": "The industrial Ethernet market "
+                                                  "reached USD 12.5 billion in 2025."}]),
+                            key_numbers=_json([{"type": "市場規模", "value": "USD 12.5 billion",
+                                                "quote": "The industrial Ethernet market reached USD 12.5 "
+                                                         "billion in 2025."}]),
+                            readers=_json([{"reader": r, "score": sc, "reason": f"{r} 理由"} for r, sc in
+                                           [("業務", 1), ("研發", 2), ("PM", 2), ("主管", 3)]]),
+                            summary_check="ok"))
+    add_report(e, 2, keyword_id="CP-02", topic_ids="CP-02, MT-08", source_domain="news.belden.com",
+               relevance_level="中", primary_reader="PM", category="Competitors",
+               published_at=d(2026, 3, 15), **summarized(n=2))
+    add_report(e, 3, keyword_id="TE-01", topic_ids="TE-01", source_domain="ieee.org", relevance_level="低",
+               category="Technology", published_at=d(2025, 12, 31), status="filtered_out")
+    add_report(e, 4, keyword_id="MT-08", topic_ids="MT-08", source_domain="giiresearch.com",
+               relevance_level="高", duplicate_of=1, published_at=d(2026, 3, 2), **summarized(n=4))
+    add_report(e, 5, keyword_id="MT-01", topic_ids="MT-01", source_domain="reddit.com", status="excluded")
+    add_report(e, 6, keyword_id="MT-01", topic_ids="MT-01", source_domain="dataintelo.com",
+               relevance_level="中", content_insufficient=True, snippet="Market grows 9% by 2030.",
+               **{**summarized(n=6), "summary": SNIPPET_LABEL + "市場到 2030 年成長 9%。",
+                  "summary_basis": "snippet_only", "filter_basis": "snippet_only"})
+    add_report(e, 7, keyword_id="EV-01", topic_ids="EV-01", source_domain="hannovermesse.de",
+               relevance_level="中", primary_reader="研發", category="Exhibition",
+               **summarized(n=7, summary_check="needs_review"))
+    add_report(e, 8, keyword_id="TE-02", topic_ids="TE-02,TE-01", source_domain="sub.ieee.org",
+               relevance_level="無關", published_at=d(2026, 1, 10), status="filtered_out")
+    add_report(e, 9, keyword_id="CP-01", topic_ids="CP-01", source_domain="cisco.com", relevance_level="高",
+               primary_reader="主管", category="Competitors", published_at=d(2026, 2, 28), summary_pending=True)
+    add_report(e, 10, keyword_id="MT-06", topic_ids="MT-06", source_domain="www.marketsandmarkets.com",
+               relevance_level="中", primary_reader="PM", category="Market Trend",
+               published_at=d(2026, 3, 31), created_at=dt(2026, 11, 10, 23, 30), **summarized(n=10))
+
+
+def ids(client, query: str = "") -> list[int]:
+    r = client.get("/api/reports" + query)
+    assert r.status_code == 200, r.text
+    return [x["id"] for x in r.json()["items"]]
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("", [10, 9, 8, 7, 3, 2, 1]),
+    ("?include_hidden=true", [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
+    ("?topic=MT-08", [2, 1]),
+    ("?topic=MT-08&include_hidden=true", [4, 2, 1]),
+    ("?topic=TE-01", [8, 3]),
+    ("?source=ieee.org", [8, 3]),
+    ("?source=www.ieee.org", [8, 3]),
+    ("?source=eee.org", []),
+    ("?source=marketsandmarkets.com", [10, 1]),
+    ("?relevance=高&relevance=中", [10, 9, 7, 2, 1]),
+    ("?relevance=高&relevance=中&category=Competitors", [9, 2]),
+    ("?primary_reader=PM", [10, 2]),
+    ("?category=Exhibition", [7]),
+    ("?date_from=2026-03-01&date_to=2026-03-31", [10, 2, 1]),
+    ("?date_field=found&date_from=2026-11-10&date_to=2026-11-10", [10]),
+    ("?date_field=found&date_to=2026-11-02", [2, 1]),
+    ("?summarized=true", [10, 7, 2, 1]),
+    ("?summarized=false", [9, 8, 3]),
+    ("?summarized=true&relevance=中&primary_reader=PM", [10, 2]),
+])
+def test_report_filters(authed, reports, query, expected):
+    """11-14. Each filter and combinations return exactly the expected ids, newest found first."""
+    assert ids(authed, query) == expected
+
+
+def test_report_paging(authed, reports):
+    """15."""
+    pages = [authed.get(f"/api/reports?page_size=3&page={p}").json() for p in (1, 2, 3)]
+    assert [x["id"] for p in pages for x in p["items"]] == [10, 9, 8, 7, 3, 2, 1]
+    assert all(p["total"] == 7 and p["page_size"] == 3 for p in pages)
+    assert authed.get("/api/reports?page_size=101").status_code == 422
+    assert authed.get("/api/reports?page=0").status_code == 422
+
+
+@pytest.mark.parametrize("query, word", [
+    ("?relevance=很高", "relevance"), ("?date_from=2026/01/01", "date_from"),
+    ("?date_from=2026-02-30", "date_from"), ("?date_from=2026-03-02&date_to=2026-03-01", "date_from"),
+    ("?category=Other", "category"), ("?date_field=updated", "date_field"),
+    ("?primary_reader=老闆", "primary_reader"), ("?topic=MT_08%25", "topic"), ("?source=a%25b.com", "source")])
+def test_report_bad_params(authed, reports, query, word):
+    """16. 422 with a plain message naming the parameter."""
+    r = authed.get("/api/reports" + query)
+    assert r.status_code == 422
+    assert isinstance(r.json()["detail"], str) and word in r.json()["detail"]
+
+
+def test_report_list_item_fields(authed, reports):
+    items = {x["id"]: x for x in authed.get("/api/reports?include_hidden=true").json()["items"]}
+    one = items[1]
+    assert one["found_at"] == "2026-11-01T10:00:00Z" and one["published_at"] == "2026-03-01"
+    assert one["topic_ids"] == ["MT-08"] and one["newsletter_eligible"] is True
+    assert items[2]["topic_ids"] == ["CP-02", "MT-08"]
+    assert items[6]["snippet_only"] is True and items[6]["content_insufficient"] is True
+    assert items[6]["newsletter_eligible"] is False and items[4]["duplicate_of"] == 1
+    assert items[7]["needs_review"] is True and items[9]["summary_pending"] is True
+    assert "extracted_text" not in one and "summary" not in one
+
+
+def test_report_detail(authed, reports):
+    """17, 29. All fields, number evidence, never the full text."""
+    r = authed.get("/api/reports/1")
+    assert r.status_code == 200
+    body = r.json()
+    for key in ("summary", "key_points", "key_numbers", "cited_numbers", "readers", "relevance_reason",
+                "filter_basis", "report_type", "primary_reader", "reader_reason_flag", "summary_check",
+                "summary_check_note", "category_note", "duplicate_of", "duplicate_reason", "extract_status",
+                "extract_error", "final_url", "summarized_at", "summary_prompt_version",
+                "filter_prompt_version", "number_evidence", "warnings"):
+        assert key in body, key
+    assert "extracted_text" not in body and FULLTEXT_MARKER not in r.text
+    assert body["key_numbers"][0]["quote"].startswith("The industrial Ethernet market")
+    assert {x["reader"]: x["score"] for x in body["readers"]} == {"業務": 1, "研發": 2, "PM": 2, "主管": 3}
+    evidence = {e["number"]: e for e in body["number_evidence"]}
+    assert evidence["12.5"]["cited_by_ai"] is True and evidence["12.5"]["found"] is True
+    assert evidence["12.5"]["source_sentence"] == ("The industrial Ethernet market reached USD 12.5 billion "
+                                                   "in 2025.")
+    # 8% is in a key point but the AI did not cite it: the code finds the source sentence itself
+    uncited = [e for e in body["number_evidence"] if not e["cited_by_ai"]]
+    eight = next(e for e in uncited if "8" in e["number"])
+    assert eight["found"] is True and eight["source_sentence"].startswith("Shipments grew 8%")
+    assert any(p["field"].startswith("重點") for p in eight["places"])
+
+
+def test_report_detail_snippet_only_and_404(authed, reports):
+    body = authed.get("/api/reports/6").json()
+    assert body["snippet_only"] is True and body["summary"].startswith(SNIPPET_LABEL)
+    nine = next(e for e in body["number_evidence"] if "9" in e["number"])
+    assert nine["source_sentence"] == "Market grows 9% by 2030."
+    assert authed.get("/api/reports/999").status_code == 404
+    assert authed.get("/api/reports/abc").status_code == 422
+
+
+def test_checked_fields_match_stage1_review(app, reports):
+    """The API evidence reads the same fields as the stage 1 manual spot-check list."""
+    import json
+    from sqlalchemy.orm import Session
+    from mir.api.routes_reports import checked_fields
+    from mir.review import field_texts
+    with Session(app.state.engine) as s:
+        for r in s.query(db.Report).all():
+            kp = json.loads(r.key_points) if r.key_points else []
+            rd = json.loads(r.readers) if r.readers else []
+            assert checked_fields(r, kp, rd) == field_texts(r)
+
+
+def test_report_detail_bad_json_is_reported(authed, app, reports):
+    from sqlalchemy import update
+    with app.state.engine.begin() as con:
+        con.execute(update(db.Report).where(db.Report.id == 2).values(key_points="not json"))
+    body = authed.get("/api/reports/2").json()
+    assert body["key_points"] == [] and any("key_points" in w for w in body["warnings"])
+
+
+def test_report_filter_options(authed, app, reports):
+    """18."""
+    from mir.keywords import KeywordConfig, Topic
+    topic = Topic(id="MT-08", category="Market Trend", subcategory="", topic_en="CRA", topic_zh="歐盟網路韌性法案",
+                  keywords_en=(), keywords_zh=(), priority="P1", product_lines=(), readers=(), note="")
+    app.state.keyword_loader = lambda: KeywordConfig(topics=[topic], product_lines=[], exclusions=[])
+    body = authed.get("/api/reports/filters").json()
+    assert body["warning"] is None
+    names = {t["id"]: t["name_zh"] for t in body["topics"]}
+    assert names["MT-08"] == "歐盟網路韌性法案" and names["TE-02"] is None and "CP-02" in names
+    assert {"domain": "cisco.com", "count": 1} in body["sources"]
+    assert body["categories"] == ["Market Trend", "Competitors", "Technology", "Exhibition"]
+    assert body["readers"] == ["業務", "研發", "PM", "主管"]
+    assert body["relevance_levels"] == ["高", "中", "低", "無關"]
+
+
+def test_report_filter_options_without_workbook(authed, app, reports):
+    """18. Workbook missing: IDs only, with a warning (not silent)."""
+    def broken():
+        raise FileNotFoundError("no workbook")
+    app.state.keyword_loader = broken
+    body = authed.get("/api/reports/filters").json()
+    assert body["warning"] and "關鍵字清單" in body["warning"]
+    assert {"id": "MT-08", "name_zh": None} in body["topics"]
