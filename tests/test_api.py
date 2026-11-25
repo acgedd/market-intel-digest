@@ -19,7 +19,7 @@ from starlette.routing import Mount
 from mir import db
 from mir.api.app import create_app
 from mir.api.auth_store import AuthStoreBusy
-from mir.api.cli import hash_password_command
+from mir.api.cli import fake_activity_command, hash_password_command
 from mir.api.config import BACKUPS_DIR, ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password, verify_password
@@ -691,3 +691,277 @@ def test_report_filter_options_without_workbook(authed, app, reports):
     body = authed.get("/api/reports/filters").json()
     assert body["warning"] and "關鍵字清單" in body["warning"]
     assert {"id": "MT-08", "name_zh": None} in body["topics"]
+
+
+# ---------- A4: activity log and live stream ----------
+
+def log(app, step: str = "filter", **kw) -> int:
+    return db.log_activity(step, engine=app.state.engine, **kw)
+
+
+def test_activity_list_filters_and_paging(authed, app):
+    """19."""
+    a = [log(app, "search", run_id="aa11", keyword_id="MT-01", result_count=3) for _ in range(3)]
+    b = [log(app, "filter", run_id="bb22", error="boom") for _ in range(2)]
+    body = authed.get("/api/activity?run_id=aa11").json()
+    assert [x["id"] for x in body["items"]] == a[::-1] and body["total"] == 3
+    assert [x["id"] for x in authed.get("/api/activity?status=error").json()["items"]] == b[::-1]
+    assert [x["id"] for x in authed.get("/api/activity?step=search&keyword_id=MT-01").json()["items"]] == a[::-1]
+    older = authed.get(f"/api/activity?run_id=aa11&before_id={a[2]}").json()
+    assert [x["id"] for x in older["items"]] == [a[1], a[0]]
+    item = authed.get("/api/activity?run_id=bb22").json()["items"][0]
+    assert item["created_at"].endswith("Z") and item["status"] == "error" and item["error"] == "boom"
+    assert set(item) >= {"id", "created_at", "run_id", "step", "keyword_id", "source", "result_count",
+                         "kept_count", "reason", "input_tokens", "output_tokens", "cache_read_tokens",
+                         "cache_write_tokens", "cost_usd", "status", "error"}
+    assert authed.get("/api/activity?page_size=101").status_code == 422
+    assert authed.get("/api/activity?status=bad").status_code == 422
+
+
+def test_activity_masks_keys_again(authed, app):
+    """20. A key-like string stored by an old version is masked on the way out."""
+    from sqlalchemy.orm import Session
+    with Session(app.state.engine) as s, s.begin():
+        s.add(db.ActivityLog(step="old", reason="key sk-ant-api03-ABCDEFGHIJKLMNOP leaked",
+                             error="tvly-SECRETSECRET123 failed", status="error"))
+    r = authed.get("/api/activity?step=old")
+    assert "sk-ant-api03" not in r.text and "tvly-SECRET" not in r.text
+    item = r.json()["items"][0]
+    assert "***" in item["reason"] and "***" in item["error"]
+
+
+def test_activity_runs(authed, app):
+    log(app, run_id="aa11", cost_usd=0.5)
+    log(app, run_id="aa11", error="x", cost_usd=0.25)
+    log(app, run_id="bb22")
+    runs = authed.get("/api/activity/runs").json()
+    assert [r["run_id"] for r in runs] == ["bb22", "aa11"]
+    aa = runs[1]
+    assert aa["rows"] == 2 and aa["errors"] == 1 and aa["cost_usd"] == 0.75 and aa["started_at"].endswith("Z")
+
+
+# --- live stream: a real server on 127.0.0.1 (TestClient waits for the whole response) ---
+
+@pytest.fixture
+def live(mir_db, tmp_path, clock, sleeps):
+    """Factory: start the API on a free local port; returns (base_url, app)."""
+    import socket
+    import threading
+    import time as _time
+    import uvicorn
+    servers = []
+
+    def start(**changes):
+        defaults = dict(stream_poll_seconds=0.05, stream_keepalive_seconds=5.0, stream_max_seconds=4.0)
+        app = build_app(make_settings(mir_db, tmp_path, **{**defaults, **changes}), clock, sleeps)
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", proxy_headers=False,
+                                               timeout_graceful_shutdown=1))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        deadline = _time.monotonic() + 10
+        while not server.started and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        servers.append((server, thread))
+        return f"http://127.0.0.1:{port}", app
+
+    yield start
+    for server, thread in servers:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def http_login(base: str):
+    import httpx
+    c = httpx.Client(base_url=base, timeout=10)
+    assert c.post("/api/auth/login", json={"username": TEST_USER, "password": TEST_PASSWORD}).status_code == 204
+    return c
+
+
+def read_events(response, *, until=None, on_connected=None, limit_seconds: float = 8.0):
+    """Parse SSE lines into (kind, payload) tuples: ("comment", text) or (event, data dict, id)."""
+    import json
+    import time as _time
+    events, current = [], {}
+    start = _time.monotonic()
+    for line in response.iter_lines():
+        if line.startswith(":"):
+            events.append(("comment", line[1:].strip(), None))
+            if line.strip() == ": connected" and on_connected:
+                on_connected()
+        elif line.startswith("id: "):
+            current["id"] = int(line[4:])
+        elif line.startswith("event: "):
+            current["event"] = line[7:]
+        elif line.startswith("data: "):
+            current["data"] = json.loads(line[6:])
+        elif line == "" and current:
+            events.append((current.get("event"), current.get("data"), current.get("id")))
+            current = {}
+        if until and until(events):
+            break
+        if _time.monotonic() - start > limit_seconds:
+            break
+    return events
+
+
+def activity_events(events):
+    return [(data, eid) for kind, data, eid in events if kind == "activity"]
+
+
+def test_stream_pushes_new_rows_quickly(live):
+    """21. A row written after the stream opens arrives within 2 seconds, with the right fields."""
+    import time as _time
+    base, app = live()
+    c = http_login(base)
+    written = {}
+
+    def write():
+        written["t"] = _time.monotonic()
+        written["id"] = log(app, "summarize", run_id="cc33", keyword_id="MT-08", result_count=7, reason="ok")
+
+    with c.stream("GET", "/api/activity/stream") as r:
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        events = read_events(r, on_connected=write, until=lambda ev: activity_events(ev))
+    arrived = _time.monotonic()
+    got = activity_events(events)
+    assert len(got) == 1
+    data, eid = got[0]
+    assert eid == written["id"] == data["id"]
+    assert data["step"] == "summarize" and data["keyword_id"] == "MT-08" and data["result_count"] == 7
+    assert data["created_at"].endswith("Z")
+    assert arrived - written["t"] < 2.0
+
+
+def test_stream_one_by_one(live):
+    """Done criterion 5: rows written one at a time arrive one at a time, in order."""
+    import threading
+    import time as _time
+    base, app = live()
+    c = http_login(base)
+    ids_written, arrivals = [], []
+
+    def writer():
+        for i in range(3):
+            ids_written.append(log(app, "dev_fake", reason=f"{i}"))
+            _time.sleep(0.4)
+
+    with c.stream("GET", "/api/activity/stream") as r:
+        def on_connected():
+            threading.Thread(target=writer, daemon=True).start()
+
+        def until(ev):
+            n = len(activity_events(ev))
+            if n > len(arrivals):
+                arrivals.append(_time.monotonic())
+            return n >= 3
+        events = read_events(r, on_connected=on_connected, until=until)
+    assert [eid for _d, eid in activity_events(events)] == ids_written
+    assert arrivals[2] - arrivals[0] > 0.5            # spread out, not one burst at the end
+
+
+def test_stream_resumes_after_last_event_id(live):
+    """22."""
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    first, second, third = (log(app, "dev_fake") for _ in range(3))
+    with c.stream("GET", "/api/activity/stream", headers={"Last-Event-ID": str(second)},
+                  params={"after_id": 0}) as r:
+        events = read_events(r)
+    assert [eid for _d, eid in activity_events(events)] == [third]
+
+
+def test_stream_sends_250_rows_in_order(live):
+    """23. More than one batch (200) arrives complete and in order."""
+    from sqlalchemy.orm import Session
+    base, app = live(stream_max_seconds=2.0)
+    c = http_login(base)
+    before = log(app, "marker")
+    with Session(app.state.engine) as s, s.begin():
+        s.add_all([db.ActivityLog(step="bulk", result_count=i) for i in range(250)])
+    with c.stream("GET", "/api/activity/stream", params={"after_id": before}) as r:
+        events = read_events(r, until=lambda ev: len(activity_events(ev)) >= 250)
+    got = [d["result_count"] for d, _ in activity_events(events)]
+    assert got == list(range(250))
+
+
+def test_stream_run_filter(live):
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    start = log(app, "marker")
+    log(app, run_id="aa11")
+    keep = log(app, run_id="bb22")
+    with c.stream("GET", "/api/activity/stream", params={"after_id": start, "run_id": "bb22"}) as r:
+        events = read_events(r)
+    assert [eid for _d, eid in activity_events(events)] == [keep]
+
+
+def test_stream_needs_login_and_limits_connections(live, client):
+    """24."""
+    import contextlib
+    assert client.get("/api/activity/stream").status_code == 401
+    base, app = live(stream_max_seconds=10.0)
+    c = http_login(base)
+    with contextlib.ExitStack() as stack:
+        readers = []                                  # keep the iterators: a dropped one closes its connection
+        for _ in range(5):
+            r = stack.enter_context(c.stream("GET", "/api/activity/stream"))
+            assert r.status_code == 200
+            readers.append(r.iter_lines())
+            next(readers[-1])                         # wait until the stream is open
+        assert app.state.open_streams == 5
+        sixth = c.get("/api/activity/stream")
+        assert sixth.status_code == 429
+    import time as _time
+    deadline = _time.monotonic() + 5
+    while app.state.open_streams and _time.monotonic() < deadline:
+        _time.sleep(0.05)
+    assert app.state.open_streams == 0                # closed tabs free their slot
+
+
+def test_stream_keepalive(live):
+    """25."""
+    base, _app = live(stream_keepalive_seconds=0.2, stream_max_seconds=1.0)
+    c = http_login(base)
+    with c.stream("GET", "/api/activity/stream") as r:
+        events = read_events(r, until=lambda ev: ("comment", "keepalive", None) in ev)
+    assert ("comment", "keepalive", None) in events
+
+
+def test_stream_ends_with_logout_event(live):
+    import httpx
+    base, _app = live(stream_max_seconds=5.0)
+    c = http_login(base)
+    other = httpx.Client(base_url=base, timeout=10, cookies=c.cookies)
+
+    def logout_elsewhere():
+        assert other.post("/api/auth/logout", json={}).status_code == 204
+
+    with c.stream("GET", "/api/activity/stream") as r:
+        events = read_events(r, on_connected=logout_elsewhere, until=lambda ev: any(k == "logout" for k, *_ in ev))
+    assert any(k == "logout" for k, *_ in events)
+
+
+def test_fake_activity_command(mir_db):
+    """Dev command writes N rows into the test copy, with no real waiting in the test."""
+    lines, waits = [], []
+    code = fake_activity_command({"MIR_DB_PATH": str(mir_db)}, count=3, interval=1.0, sleep=waits.append,
+                                 out=lines.append)
+    assert code == 0 and waits == [1.0, 1.0]
+    rows = [r for r in db.recent_activity(10, engine=db.get_engine(f"sqlite:///{mir_db.as_posix()}"))
+            if r.step == "dev_fake"]
+    assert len(rows) == 3 and len({r.run_id for r in rows}) == 1
+
+
+@pytest.mark.parametrize("target", ["production", "backup", "missing"])
+def test_fake_activity_refuses(target, tmp_path):
+    from mir.api.config import BACKUPS_DIR
+    path = {"production": db.PROJECT_ROOT / "mir.db", "backup": BACKUPS_DIR / "x.db",
+            "missing": None}[target]
+    env = {"MIR_DB_PATH": str(path)} if path else {}
+    lines: list[str] = []
+    calls: list[float] = []
+    assert fake_activity_command(env, count=2, sleep=calls.append, out=lines.append) == 2
+    assert calls == [] and any("拒絕" in x or "沒有設定" in x for x in lines)

@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine
 
-from mir.api import routes_auth, routes_reports
+from mir.api import routes_activity, routes_auth, routes_reports
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import open_report_db
@@ -107,4 +107,5 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
 
     routes_auth.register(app)
     routes_reports.register(app)
+    routes_activity.register(app)
     return app

@@ -3,19 +3,79 @@
   python -m mir api                       serve on http://127.0.0.1:8000 (same as: python -m mir.api serve)
   python -m mir.api serve --port 8001
   python -m mir.api hash-password         ask for a login name and password, print the .env lines
+  python -m mir.api fake-activity         development only: 10 fake activity rows, one per second,
+                                          into the MIR_DB_PATH test copy (to watch the live stream)
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
-from mir.api.config import ApiConfigError, load_api_settings
+from dotenv import load_dotenv
+
+from mir.api.config import ENV_PATH, ApiConfigError, load_api_settings
 from mir.api.passwords import MIN_PASSWORD_CHARS, hash_password, new_pepper
 
 LOCAL_HOST = "127.0.0.1"
+FAKE_STEP = "dev_fake"
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    if os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve())):
+        return True
+    try:
+        return a.exists() and b.exists() and a.samefile(b)
+    except OSError:
+        return False
+
+
+def fake_activity_command(env: Mapping[str, str] | None = None, *, count: int = 10, interval: float = 1.0,
+                          sleep: Callable[[float], None] = time.sleep,
+                          out: Callable[[str], None] = print) -> int:
+    """Write fake activity rows into the TEST database for checking the live stream by hand.
+    No AI call. Refuses the real mir.db, DATABASE_URL's database, and data/backups/."""
+    from mir.api.database import check_schema, is_backup, production_db_paths
+    from mir.db import get_engine, log_activity, new_run_id
+
+    if env is None:
+        load_dotenv(ENV_PATH)
+        env = os.environ
+    raw = (env.get("MIR_DB_PATH") or "").strip()
+    if not raw:
+        out("沒有設定 MIR_DB_PATH。這個指令只寫入測試用的資料庫複本，請先設定 MIR_DB_PATH。")
+        return 2
+    path = Path(raw).expanduser().resolve()
+    if any(_same_file(path, prod) for prod in production_db_paths()):
+        out(f"拒絕執行：MIR_DB_PATH 指向正式資料庫（{path.name}）。請改指向複製到暫存位置的資料庫。")
+        return 2
+    if is_backup(path):
+        out("拒絕執行：MIR_DB_PATH 指向 data/backups/ 的快照。請先複製到暫存位置。")
+        return 2
+    if not path.is_file():
+        out(f"找不到資料庫檔案：{path}")
+        return 2
+    engine = get_engine(f"sqlite:///{path.as_posix()}")
+    try:
+        check_schema(engine)
+    except ApiConfigError as exc:
+        out(f"拒絕執行：{exc}")
+        return 2
+    run_id = new_run_id()
+    out(f"寫入 {count} 筆假動態紀錄到 {path}（run_id {run_id}，步驟 {FAKE_STEP}）")
+    for i in range(1, count + 1):
+        row_id = log_activity(FAKE_STEP, run_id=run_id, source="fake-activity", result_count=i,
+                              reason=f"假紀錄 {i}/{count}（測試即時動態用，不是真的執行）", engine=engine)
+        out(f"  第 {i} 筆，id {row_id}")
+        if i < count:
+            sleep(interval)
+    out("完成。")
+    return 0
 
 
 def hash_password_command(ask: Callable[[str], str] = input,
@@ -81,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default=LOCAL_HOST)
     serve.add_argument("--port", type=int, default=8000)
     sub.add_parser("hash-password", help="產生 .env 的帳號、密碼雜湊、pepper")
+    fake = sub.add_parser("fake-activity", help="開發用：往 MIR_DB_PATH 的測試資料庫寫假動態紀錄")
+    fake.add_argument("--count", type=int, default=10)
+    fake.add_argument("--interval", type=float, default=1.0)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
         argv.insert(0, "serve")           # python -m mir api --port 8001
@@ -89,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.command == "hash-password":
         return hash_password_command()
+    if args.command == "fake-activity":
+        return fake_activity_command(count=args.count, interval=args.interval)
     parser.print_help()
     return 2
 
