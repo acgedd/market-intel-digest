@@ -19,7 +19,7 @@
 ## 必讀文件
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
-- 階段 2 後端 API 計畫（s16，等使用者確認第 9 節）：`docs/planning/stage2_backend_plan.md`
+- 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
 - 詳細需求：`docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`
@@ -62,6 +62,7 @@ docs/
   evidence/               驗收證據（例如填好的人工抽查清單），進 Git
 data/                     關鍵字清單、收件人名單（系統讀取；*.xlsx 不進 Git）
   backups/                資料庫快照（不進 Git、不要刪），例如 mir-stage1-accepted-20261125.db（階段 1 驗收版）
+  auth.db                 API 登入資料（不進 Git）
 config/
   search.toml             可調整的搜尋設定（排除網域、技術類修飾詞、重搜門檻；報告詞在 Excel）
   extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
@@ -81,6 +82,17 @@ src/mir/
   quality.py              程式品質檢查（python -m mir quality）：數字重查、關鍵數據、競爭者分類、近似重複、內容不足；newsletter_eligible()
   pipeline.py             整條流程（python -m mir run）：關鍵字到摘要再到品質檢查，共用 run_id，印出總結
   review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
+  api/                    階段 2 後端 API（FastAPI，只讀；除登入登出外沒有寫入 API）
+    config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
+    database.py           開報告資料庫（MIR_DB_PATH），檢查結構、拒絕 data/backups/
+    passwords.py          內建 scrypt 密碼雜湊
+    auth_store.py         data/auth.db：登入狀態、失敗次數、鎖定、登入事件
+    security.py           真實 IP（只信任 TRUSTED_PROXIES）、require_session、只收 JSON
+    routes_auth.py        登入、登出、me、要登入的 /docs
+    routes_reports.py     報告清單、篩選選項、詳細（每個數字附原文句子，不回傳全文）
+    routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送
+    app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
+    cli.py                python -m mir api／hash-password／fake-activity
 tests/                    自動測試（用假資料與假 client）
 output/                   產生的檢查檔（含報告內容，不進 Git）
 mir.db                    SQLite 資料庫（不進 Git）
@@ -117,6 +129,10 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 .\.venv\Scripts\python.exe -m mir.summarize --ids 4 --redo --prompt-version summarize_v3  # 用新 prompt 試跑，不改 config
 .\.venv\Scripts\python.exe -m mir run --topics MT-06,MT-07 --summarize-min-relevance 高 --summarize-max-per-topic 3 --summarize-budget 2.5 --max-cost 3 --max-searches 200  # 抽樣摘要，其餘高、中標待摘要
 .\.venv\Scripts\python.exe -m mir.filter --refilter --ids 4,108  # 只重新篩選這幾篇（保留摘要），列出相關度變化
+.\.venv\Scripts\python.exe -m mir.api hash-password    # 產生 .env 的帳號、密碼雜湊、pepper（密碼不顯示）
+$env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫複本（從 data/backups/ 複製）
+.\.venv\Scripts\python.exe -m mir api                  # 後端 API：http://127.0.0.1:8000（/docs 要登入）
+.\.venv\Scripts\python.exe -m mir.api fake-activity    # 開發用：每秒寫一筆假動態紀錄到 MIR_DB_PATH（拒絕正式 mir.db）
 ```
 
 ## 程式慣例
@@ -139,6 +155,11 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 - 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
+- API：新路由用 `app.add_api_route` 直接掛在 app 上（新版 FastAPI 的 include_router 會把路由藏起來，路由清單測試看不到）；資料路由一律加 `Depends(require_session)`。不加 StaticFiles、不開 CORS、不回傳 `extracted_text`。
+- API 回傳時間一律 ISO 8601 帶時區（`mir.api.timefmt.iso_utc`，結尾 `Z`）；只有日期的欄位回 `YYYY-MM-DD`。
+- API 測試的 SSE 用真的 uvicorn（127.0.0.1 隨機埠），因為 TestClient 會等整個回應結束；串流間隔用設定改短。
+- 測試裡不要寫像 key 的字串（`sk-ant-...`、`tvly-...`），要用時在執行時組出來，避免 commit 前檢查與 GitHub 掃描誤判。
+- `requirements.txt` 所有套件鎖版本；升級時改版本號、用全新虛擬環境安裝並跑全部測試。
 
 ## 每次工作結束前
 

@@ -967,3 +967,86 @@ def test_fake_activity_refuses(target, tmp_path):
     calls: list[float] = []
     assert fake_activity_command(env, count=2, sleep=calls.append, out=lines.append) == 2
     assert calls == [] and any("拒絕" in x or "沒有設定" in x for x in lines)
+
+
+# ---------- A5: security wrap-up (plan section 4) ----------
+
+SECRET_MARKER = "ZZ-MUST-NEVER-BE-SERVED-7731"
+
+PATH_ATTEMPTS = [
+    "/.env", "/mir.db", "/data/auth.db", "/data/backups/x.db", "/output/x.md", "/uploads/x.pdf",
+    "/api/../.env", "/%2e%2e/.env", "/api/%2e%2e/.env", "/api/reports/..%2f..%2f.env",
+    "/api/reports/%2e%2e%2f%2e%2e%2fmir.db", "/static/../.env", "/docs/../.env", "/api/health/../../.env",
+    "/api/.env", "/api/mir.db", "/api/output/x.md", "/api/uploads/x.pdf", "/..%5c..%5c.env",
+    "/api/reports/1/../../../.env", "/requirements.txt", "/src/mir/api/config.py",
+]
+
+
+@pytest.fixture
+def planted(tmp_path, app):
+    """Fake secret files with a marker next to the test database, and a report whose full text has it."""
+    (tmp_path / ".env").write_text(f"ANTHROPIC_API_KEY={SECRET_MARKER}\n", encoding="utf-8")
+    for rel in ("output/x.md", "uploads/x.pdf", "data/backups/x.db"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(SECRET_MARKER, encoding="utf-8")
+    add_report(app.state.engine, 1, extracted_text=f"Full text. {SECRET_MARKER} more full text.",
+               **summarized(n=1))
+    return tmp_path
+
+
+@pytest.mark.parametrize("path", PATH_ATTEMPTS)
+def test_files_are_never_served(authed, planted, path):
+    """28. Logged in or not, no path reaches a file on disk."""
+    r = authed.get(path)
+    assert r.status_code in (404, 422), f"{path} -> {r.status_code}"
+    assert SECRET_MARKER not in r.text
+    assert "ANTHROPIC_API_KEY" not in r.text and "TAVILY_API_KEY" not in r.text   # the real .env either
+
+
+def test_full_text_never_in_any_report_response(authed, planted):
+    """29. Neither the list nor the detail nor the filters carry the full text."""
+    for path in ("/api/reports?include_hidden=true", "/api/reports/1", "/api/reports/filters"):
+        r = authed.get(path)
+        assert r.status_code == 200
+        assert SECRET_MARKER not in r.text and "extracted_text" not in r.text
+
+
+def test_internal_error_hides_details(app, monkeypatch):
+    """30. A failing query gives 500 with a fixed message: no SQL, no path, no stack; the error is logged."""
+    from sqlalchemy.exc import OperationalError
+    from mir.api import routes_reports
+
+    def broken(_r):
+        raise OperationalError("SELECT reports.extracted_text FROM reports", {},
+                               Exception(r"unable to open C:\secret\place\mir.db"))
+    monkeypatch.setattr(routes_reports, "list_item", broken)
+    add_report(app.state.engine, 1, **summarized(n=1))
+    with TestClient(app, raise_server_exceptions=False) as c:
+        assert login(c).status_code == 204
+        r = c.get("/api/reports")
+    assert r.status_code == 500
+    assert r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試"}
+    for leak in ("SELECT", "extracted_text", "secret", "mir.db", "Traceback", "OperationalError"):
+        assert leak not in r.text
+    logged = [x for x in db.recent_activity(20, engine=app.state.engine) if x.step == "api_error"]
+    assert logged and "OperationalError" in logged[0].error and logged[0].source == "GET /api/reports"
+
+
+def test_security_headers_on_api_responses(authed):
+    r = authed.get("/api/auth/me")
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "server" not in {k.lower() for k in r.headers} or "uvicorn" not in r.headers.get("server", "")
+
+
+def test_unprotected_routes_are_exactly_known(app, client):
+    """Done criterion 4: health, login and logout are the only routes that answer without login."""
+    open_routes = set()
+    for method, path in get_routes(app):
+        r = client.request(method, concrete(path), json={} if method == "POST" else None)
+        if r.status_code != 401:
+            open_routes.add((method, path))
+    assert open_routes == PUBLIC_ROUTES
+    expected_protected = {"/api/reports", "/api/reports/filters", "/api/reports/{report_id}", "/api/activity",
+                          "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json"}
+    assert expected_protected <= {p for _m, p in get_routes(app)}

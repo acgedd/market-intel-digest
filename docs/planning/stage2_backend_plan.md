@@ -371,3 +371,39 @@ D. **時間格式**：API 回傳的時間一律 ISO 8601 並帶時區（UTC，�
 ### 測試數量
 
 第 7 節 30 項，加上 C 的偽造標頭測試，共 31 項（實際 pytest 函式數可能較多，因為有些項目拆成多個參數化案例）。
+
+## 11. 完成紀錄（2026-11-25）
+
+A1–A5 完成。第 7 節 30 項與補充 C 對應的測試（都在 `tests/test_api.py`）：
+
+| 項目 | 測試函式 |
+|---|---|
+| 1 | `test_every_protected_route_needs_login`、`test_unprotected_routes_are_exactly_known` |
+| 2 | `test_login_sets_safe_cookie_and_me`、`test_cookie_secure_flag_from_settings`（補充 B） |
+| 3 | `test_wrong_login_same_message` |
+| 4 | `test_lockout_after_five_failures`、`test_success_resets_failure_count`、`test_global_failures_only_slow_down`、`test_parallel_wrong_logins_cannot_pass_the_limit`、`test_ipv6_address_rotation_still_locked` |
+| 5 | `test_logout_kills_old_cookie` |
+| 6 | `test_session_idle_timeout`、`test_session_max_age_even_when_active` |
+| 7 | `test_forged_or_empty_cookie` |
+| 8 | `test_refuses_to_start_without_login_settings`、`test_refuses_bad_settings`、`test_create_app_refuses_without_account` |
+| 9 | `test_hash_password_command`、`test_hash_password_lines_read_by_dotenv`、`test_hash_password_command_rejects` |
+| 10 | `test_auth_events_recorded_without_password` |
+| 11–14 | `test_report_filters`（19 組參數） |
+| 15 | `test_report_paging` |
+| 16 | `test_report_bad_params` |
+| 17 | `test_report_detail`、`test_report_detail_snippet_only_and_404` |
+| 18 | `test_report_filter_options`、`test_report_filter_options_without_workbook` |
+| 19 | `test_activity_list_filters_and_paging` |
+| 20 | `test_activity_masks_keys_again` |
+| 21 | `test_stream_pushes_new_rows_quickly`、`test_stream_one_by_one` |
+| 22 | `test_stream_resumes_after_last_event_id` |
+| 23 | `test_stream_sends_250_rows_in_order` |
+| 24 | `test_stream_needs_login_and_limits_connections` |
+| 25 | `test_stream_keepalive` |
+| 26 | `test_routes_only_api_and_docs`、`test_no_cors_headers`（補充 A） |
+| 27 | `test_only_login_and_logout_write` |
+| 28 | `test_files_are_never_served`（22 個路徑） |
+| 29 | `test_report_detail`、`test_full_text_never_in_any_report_response` |
+| 30 | `test_internal_error_hides_details` |
+| C | `test_forged_forwarded_for_ignored_without_trusted_proxy`、`test_forwarded_for_used_only_from_trusted_proxy` |
+| 第 4 節第 5 點 | `test_docs_need_login`、`test_docs_can_be_switched_off` |
