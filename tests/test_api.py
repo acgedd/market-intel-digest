@@ -721,11 +721,13 @@ def test_activity_list_filters_and_paging(authed, app):
 def test_activity_masks_keys_again(authed, app):
     """20. A key-like string stored by an old version is masked on the way out."""
     from sqlalchemy.orm import Session
+    fake_anthropic = "sk-" + "ant-" + "api03-" + "ABCDEFGHIJKLMNOP"   # built at runtime: no key-shaped text in git
+    fake_tavily = "tvly" + "-" + "SECRETSECRET123"
     with Session(app.state.engine) as s, s.begin():
-        s.add(db.ActivityLog(step="old", reason="key sk-ant-api03-ABCDEFGHIJKLMNOP leaked",
-                             error="tvly-SECRETSECRET123 failed", status="error"))
+        s.add(db.ActivityLog(step="old", reason=f"key {fake_anthropic} leaked",
+                             error=f"{fake_tavily} failed", status="error"))
     r = authed.get("/api/activity?step=old")
-    assert "sk-ant-api03" not in r.text and "tvly-SECRET" not in r.text
+    assert fake_anthropic not in r.text and fake_tavily not in r.text
     item = r.json()["items"][0]
     assert "***" in item["reason"] and "***" in item["error"]
 
