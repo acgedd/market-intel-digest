@@ -40,3 +40,6 @@ Thumbs.db
 
 # Generated review files (contain report content)
 output/
+
+# Database snapshots (stage acceptance backups)
+data/backups/

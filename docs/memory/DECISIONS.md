@@ -99,3 +99,5 @@
 | 2026-11-25 | 展會類（Industry Event，EV 主題）新增 SharePoint 子資料夾「Exhibition」（沿用英文名詞風格，客戶文件沒有現成名稱），不再歸 Market Trend，移除「待確認 Q3」註記；只改類別，不重新摘要。新增 `python -m mir review --ev` 產生 `output/ev_inventory.md` 盤點 EV 報告（只盤點，不改篩選規則） | client Q3 |
 | 2026-11-25 | 14 家建議競爭者放 `config/summarize.toml` 的 `[[extra_competitors]]`（id CX-01 到 CX-14、顯示名稱、別名），註明來源「client 2026-11-22 同意」；不改 data/ 的 Excel，也先不新增搜尋主題。比對順序是 Excel 的 6 家優先，再比 14 家。避免太短或太常見的別名（Phoenix、Digi、Nozomi 單獨不用） | client Q4；Excel 是客戶原始檔不改；搜尋主題會用 Tavily 額度，之後再決定 |
 | 2026-11-25 | #106（32% 是同一份調查的製造商、罰款少了「取較高者」）、#109（24 小時是「提出預警」不是「判斷是否受影響」）、#529（802.1AS/Qbv「主要採用」語氣太強）記為已知問題，階段 2 補摘要時一起重新摘要 | 使用者決定；數字本身正確，現在不花錢重摘 |
+| 2026-11-25 | 這次品質檢查前的資料庫備份改名為 `data/backups/mir-stage1-accepted-20261125.db`，當階段 1 驗收版快照保存，不刪；`data/backups/` 加進 .gitignore | 使用者決定；保留驗收當時的資料可追溯 |
+| 2026-11-25 | 14 家競爭者的搜尋主題、展會搜尋詞與篩選規則都延到 n2 全部主題實跑時處理；14 家跑前先估 Tavily 次數與花費給使用者確認，展會等 client 回答想看哪種展會內容 | 使用者決定 |
