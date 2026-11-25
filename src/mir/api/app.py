@@ -8,18 +8,24 @@ dev server forwards /api to this server, so the browser sees one origin.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import time
+from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import Engine
+from sqlalchemy import Engine, create_engine
 
-from mir.api.config import ApiSettings
+from mir.api import routes_auth
+from mir.api.auth_store import AuthStore, AuthStoreBusy
+from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import open_report_db
 from mir.db import log_activity, redact
 
 INTERNAL_ERROR = "伺服器內部錯誤，已記錄。請稍後再試"
+BUSY = "系統忙碌，請稍後再試"
 SECURITY_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer")]
 
@@ -62,18 +68,32 @@ def log_api_error(app: FastAPI, where: str, exc: BaseException) -> None:
         pass
 
 
-def create_app(settings: ApiSettings, *, engine: Engine | None = None) -> FastAPI:
+def create_app(settings: ApiSettings, *, engine: Engine | None = None,
+               clock: Callable[[], float] = time.time,
+               sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> FastAPI:
+    """`clock` and `sleep` are swapped in tests (fake time, no real waiting)."""
+    check_auth_settings(settings)          # no account configured: refuse to start
     if engine is None:
         engine, _ = open_report_db(settings)
     app = FastAPI(title="MIR 市場情資 API", version="0.1.0",
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.engine = engine
+    # login events go to activity_log with a short lock wait, so a long pipeline write never stalls login
+    app.state.auth_log_engine = create_engine(engine.url, connect_args={"timeout": 1})
+    app.state.clock = clock
+    app.state.sleep = sleep
+    app.state.auth = AuthStore(settings, clock)
     app.add_middleware(SecurityHeaders)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_request: Request, exc: RequestValidationError):
         return JSONResponse(status_code=422, content={"detail": _validation_message(exc)})
+
+    @app.exception_handler(AuthStoreBusy)
+    async def _auth_busy(request: Request, exc: AuthStoreBusy):
+        log_api_error(app, f"{request.method} {request.url.path}", exc)
+        return JSONResponse(status_code=503, content={"detail": BUSY})
 
     @app.exception_handler(Exception)
     async def _internal_error(request: Request, exc: Exception):
@@ -85,4 +105,5 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None) -> FastAP
         """Liveness only. No version, path or database state."""
         return {"ok": True}
 
+    routes_auth.register(app)
     return app
