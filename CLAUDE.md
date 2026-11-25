@@ -19,6 +19,7 @@
 ## 必讀文件
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
+- 階段 2 後端 API 計畫（s16，等使用者確認第 9 節）：`docs/planning/stage2_backend_plan.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
 - 詳細需求：`docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`
@@ -60,6 +61,7 @@ docs/
   memory/                 決策紀錄、目前進度（Claude 要維護）
   evidence/               驗收證據（例如填好的人工抽查清單），進 Git
 data/                     關鍵字清單、收件人名單（系統讀取；*.xlsx 不進 Git）
+  backups/                資料庫快照（不進 Git、不要刪），例如 mir-stage1-accepted-20261125.db（階段 1 驗收版）
 config/
   search.toml             可調整的搜尋設定（排除網域、技術類修飾詞、重搜門檻；報告詞在 Excel）
   extract.toml            擷取設定（User-Agent、付費網站清單、同網域間隔、逾時、大小上限）
