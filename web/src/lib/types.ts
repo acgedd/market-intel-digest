@@ -1,0 +1,124 @@
+/** Shapes of the backend (s16) responses. Times are ISO 8601 UTC ("...Z"); date-only fields are YYYY-MM-DD. */
+
+export interface Me {
+  username: string;
+  expires_at: string;
+}
+
+export interface ReportListItem {
+  id: number;
+  title: string | null;
+  url: string;
+  source_domain: string | null;
+  published_at: string | null;
+  found_at: string | null;
+  keyword_id: string | null;
+  topic_ids: string[];
+  relevance_level: string | null;
+  report_type: string | null;
+  primary_reader: string | null;
+  library: string | null;
+  category: string | null;
+  subcategory: string | null;
+  summary_preview: string | null;
+  snippet_only: boolean;
+  needs_review: boolean;
+  summary_pending: boolean;
+  duplicate_of: number | null;
+  content_insufficient: boolean;
+  status: string;
+  newsletter_eligible: boolean;
+}
+
+export interface ReportPage {
+  items: ReportListItem[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+export interface FilterOptions {
+  topics: { id: string; name_zh: string | null }[];
+  sources: { domain: string; count: number }[];
+  categories: string[];
+  readers: string[];
+  relevance_levels: string[];
+  warning: string | null;
+}
+
+export interface NumberEvidence {
+  number: string;
+  cited_by_ai: boolean;
+  ai_quote: string | null;
+  source_sentence: string | null;
+  found: boolean;
+  places: { field: string; text: string }[];
+}
+
+export interface ReaderScore {
+  reader?: string;
+  score?: number;
+  reason?: string;
+}
+
+export interface ReportDetail extends ReportListItem {
+  publisher: string | null;
+  summary: string | null;
+  key_points: unknown[];
+  key_numbers: unknown[];
+  cited_numbers: unknown[];
+  readers: ReaderScore[];
+  reader_reason_flag: string | null;
+  relevance_reason: string | null;
+  filter_basis: string | null;
+  summary_basis: string | null;
+  summary_check: string | null;
+  summary_check_note: string | null;
+  category_note: string | null;
+  duplicate_reason: string | null;
+  date_status: string | null;
+  extract_status: string | null;
+  extract_error: string | null;
+  final_url: string | null;
+  status_reason: string | null;
+  summarized_at: string | null;
+  summary_prompt_version: string | null;
+  filter_prompt_version: string | null;
+  number_evidence: NumberEvidence[];
+  warnings: string[];
+}
+
+export interface ActivityRow {
+  id: number;
+  created_at: string | null;
+  run_id: string | null;
+  step: string;
+  keyword_id: string | null;
+  source: string | null;
+  result_count: number | null;
+  kept_count: number | null;
+  reason: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  cost_usd: number | null;
+  status: string;
+  error: string | null;
+}
+
+export interface ActivityPage {
+  items: ActivityRow[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+export interface RunSummary {
+  run_id: string;
+  started_at: string | null;
+  ended_at: string | null;
+  rows: number;
+  errors: number;
+  cost_usd: number | null;
+}
