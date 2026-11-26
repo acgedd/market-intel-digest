@@ -33,7 +33,7 @@ from mir.api.passwords import hash_password, new_pepper  # noqa: E402
 
 PREFIX = "mir-e2e-"
 TEST_USER = "e2e-client"
-STALE_SECONDS = 24 * 3600
+STALE_SECONDS = 3600              # leftover test folders (files still locked at teardown) removed after 1 hour
 BASE_TIME = datetime(2026, 11, 20, 2, 0)          # UTC, naive like the pipeline writes it
 
 

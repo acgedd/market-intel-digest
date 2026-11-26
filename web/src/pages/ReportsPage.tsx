@@ -143,17 +143,24 @@ function FilterBar({
       <div className="flex flex-wrap items-end gap-4">
         <fieldset className="flex items-center gap-3">
           <legend className="mb-1 text-xs font-medium text-slate-600">相關度</legend>
-          {RELEVANCE_LEVELS.map((level) => (
-            <label key={level} className="flex items-center gap-1 text-sm">
-              <input
-                type="checkbox"
-                aria-label={`相關度：${level}`}
-                checked={filters.relevance !== "any" && filters.relevance.includes(level)}
-                onChange={() => onChange({ relevance: toggleRelevance(filters.relevance, level) })}
-              />
-              {level}
-            </label>
-          ))}
+          {RELEVANCE_LEVELS.map((level) => {
+            const checked = filters.relevance !== "any" && filters.relevance.includes(level);
+            return (
+              <label key={level} className="flex items-center gap-1 text-sm">
+                {/* key includes the value: the box is re-created when the URL changes, so the screen
+                    always matches the URL (Chromium otherwise kept or restored the old tick). */}
+                <input
+                  key={`${level}-${checked}`}
+                  type="checkbox"
+                  autoComplete="off"
+                  aria-label={`相關度：${level}`}
+                  checked={checked}
+                  onChange={() => onChange({ relevance: toggleRelevance(filters.relevance, level) })}
+                />
+                {level}
+              </label>
+            );
+          })}
           {filters.relevance === "any" && <span className="text-xs text-slate-500">不限（含未篩選）</span>}
         </fieldset>
 
@@ -278,7 +285,13 @@ function FilterBar({
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-4">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={filters.hidden} onChange={(e) => onChange({ hidden: e.target.checked })} />
+          <input
+            key={`hidden-${filters.hidden}`}
+            type="checkbox"
+            autoComplete="off"
+            checked={filters.hidden}
+            onChange={(e) => onChange({ hidden: e.target.checked })}
+          />
           也顯示排除、近似重複、內容不足
         </label>
         <button type="button" onClick={onClear} className="text-sm text-sky-700 underline">
