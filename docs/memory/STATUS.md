@@ -110,7 +110,7 @@
 
 ## 下一步
 
-1. **s17 前端**（React、TypeScript、Vite、Tailwind、PWA）：Vite 用 `server.proxy` 把 `/api` 轉到 127.0.0.1:8000（不開 CORS）；即時動態頁用 EventSource 接 `/api/activity/stream`。開始前先寫計畫給使用者確認。
+1. **s17 前端**：計畫已寫（2026-11-26，`docs/planning/stage2_frontend_plan.md`，F1–F6），等使用者回覆第 10 節 5 個決定後從 F1 開始。範圍：登入、即時動態、最近的報告、報告詳細；其他選單項目顯示「尚未開放」。
    - 使用者要先用 `hash-password` 產生帳密貼進 `.env`，並設 `COOKIE_SECURE=false`（本機）。
    - 部署到 Agent37 時：`COOKIE_SECURE=true`、視需要設 `TRUSTED_PROXIES`、SSRF 的 DNS rebinding 一起處理。
 2. **n2 全部主題實跑**（之後做）：全部主題再跑一次，待摘要的「中」112 篇一起補摘要（估 US$3.6）；#106、#109、#529 一起重新摘要（見已知問題）；#795 仍需人工確認。
