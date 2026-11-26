@@ -1,0 +1,206 @@
+"""Test database for the front-end end-to-end tests (web/e2e). Not a test module, not an API.
+
+  python tests/e2e_seed.py create                 new temp folder with a seeded report DB, an empty
+                                                  login DB and a random test account; prints one JSON line
+  python tests/e2e_seed.py add-activity --db P    write one activity row (--error TEXT makes it an error row)
+  python tests/e2e_seed.py cleanup --dir D        delete a folder made by `create`
+
+Never touches the real mir.db, anything under data/, or data/backups/: only files inside a
+fresh mir-e2e-* folder in the system temp folder are accepted.
+The random password is printed only to stdout for the test runner; it is never written to a file.
+No Claude or Tavily call.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import shutil
+import sys
+import tempfile
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from sqlalchemy.orm import Session  # noqa: E402
+
+from mir import db  # noqa: E402
+from mir.api.passwords import hash_password, new_pepper  # noqa: E402
+
+PREFIX = "mir-e2e-"
+TEST_USER = "e2e-client"
+STALE_SECONDS = 24 * 3600
+BASE_TIME = datetime(2026, 11, 20, 2, 0)          # UTC, naive like the pipeline writes it
+
+
+def _temp_base() -> Path:
+    return Path(tempfile.gettempdir()).resolve()
+
+
+def _refuse_if_protected(path: Path) -> None:
+    """Only <temp>/mir-e2e-*/<file> is accepted. Anything else (mir.db, data/, backups, the project) is refused."""
+    path = path.resolve()
+    folder = path.parent
+    if folder.parent != _temp_base() or not folder.name.startswith(PREFIX):
+        raise SystemExit(f"拒絕執行：{path} 不在暫存的 {PREFIX}* 資料夾裡")
+    if path.is_relative_to(ROOT.resolve()) or path == (ROOT / "mir.db").resolve():
+        raise SystemExit(f"拒絕執行：{path} 在專案資料夾裡")
+
+
+def _remove_stale(base: Path) -> None:
+    """Folders from earlier runs that could not be deleted (Windows keeps SQLite files locked for a while)."""
+    now = time.time()
+    for old in base.glob(PREFIX + "*"):
+        try:
+            if old.is_dir() and now - old.stat().st_mtime > STALE_SECONDS:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+
+
+NUMBER_TEXT = ("根據 2026 年調查，全球工業乙太網路交換器市場規模達 12.5 億美元。"
+               "分析師預估未來五年年成長 8.2%。其他段落與數字無關。")
+
+
+def _reports() -> list[dict]:
+    """12 reports covering every filter and every warning the dashboard shows."""
+    readers = json.dumps([
+        {"reader": "PM", "score": 3, "reason": "市場規模可用於產品規劃"},
+        {"reader": "主管", "score": 2, "reason": "了解市場成長"},
+        {"reader": "研發", "score": 1, "reason": "與研發關聯低"},
+        {"reader": "業務", "score": 1, "reason": "沒有客戶案例"},
+    ], ensure_ascii=False)
+    full = dict(extract_status="ok", filter_basis="full_text", summary_basis="full_text", summary_check="ok",
+                library="Public source", readers=readers,
+                key_points=json.dumps(["重點一", "重點二"], ensure_ascii=False))
+    rows = [
+        dict(title="E2E 01 工業交換器市場規模報告", keyword_id="MT-08", topic_ids="MT-08", relevance_level="高",
+             category="Competitors", primary_reader="PM", source_domain="example-research.com",
+             published_at=date(2026, 10, 1),
+             summary="全球工業乙太網路交換器市場規模達 12.5 億美元，預估年成長 8.2%。",
+             cited_numbers=json.dumps([{"number": "12.5 億美元",
+                                        "quote": "全球工業乙太網路交換器市場規模達 12.5 億美元"}], ensure_ascii=False),
+             key_numbers=json.dumps([{"type": "市場規模", "value": "12.5 億美元",
+                                      "quote": "市場規模達 12.5 億美元"}], ensure_ascii=False),
+             extracted_text=NUMBER_TEXT, **full),
+        dict(title="E2E 02 只有搜尋摘要的市場報告", keyword_id="MT-01", topic_ids="MT-01", relevance_level="高",
+             category="Market Trend", primary_reader="主管", source_domain="paid-research.com",
+             published_at=date(2026, 9, 15), extract_status="paywall", filter_basis="snippet_only",
+             summary_basis="snippet_only", summary="【僅依搜尋摘要】工業電腦市場持續成長。",
+             snippet="工業電腦市場持續成長。", summary_check="ok", readers=readers),
+        dict(title="E2E 03 需要人工確認的技術文章", keyword_id="TE-01", topic_ids="TE-01", relevance_level="中",
+             category="Technology", primary_reader="研發", source_domain="tech-news.example.org",
+             published_at=date(2026, 8, 20), summary="TSN 標準採用增加，部分廠商導入 3 項新功能。",
+             summary_check="needs_review", summary_check_note="數字 3 在原文找不到",
+             extracted_text="TSN 標準採用增加。",
+             **{k: v for k, v in full.items() if k != "summary_check"}),
+        dict(title="E2E 04 展會回顧", keyword_id="EV-01", topic_ids="EV-01", relevance_level="中",
+             category="Exhibition", primary_reader="PM", source_domain="expo.example.com",
+             published_at=date(2026, 7, 5), summary="展會重點整理。", **full),
+        dict(title="E2E 05 相關度低的新聞", keyword_id="MT-02", topic_ids="MT-02", relevance_level="低",
+             category="Market Trend", source_domain="news.example.com", published_at=date(2026, 6, 1)),
+        dict(title="E2E 06 無關的頁面", keyword_id="MT-02", topic_ids="MT-02", relevance_level="無關",
+             source_domain="news.example.com", published_at=date(2026, 6, 2)),
+        dict(title="E2E 07 近似重複的轉載", keyword_id="MT-08", topic_ids="MT-08", relevance_level="高",
+             category="Competitors", primary_reader="PM", source_domain="repost.example.com",
+             published_at=date(2026, 10, 2), summary="全球工業乙太網路交換器市場規模達 12.5 億美元。",
+             duplicate_of=1, duplicate_reason="與 #1 內容相同（轉載）", **full),
+        dict(title="E2E 08 內容不足的報告", keyword_id="CP-02", topic_ids="CP-02", relevance_level="中",
+             category="Competitors", primary_reader="主管", source_domain="short.example.com",
+             published_at=date(2026, 9, 1), summary="【僅依搜尋摘要】簡短消息。", summary_basis="snippet_only",
+             filter_basis="snippet_only", content_insufficient=True),
+        dict(title="E2E 09 已排除的社群貼文", keyword_id="MT-01", topic_ids="MT-01", relevance_level="高",
+             source_domain="social.example.com", published_at=date(2026, 9, 2),
+             status="excluded", status_reason="社群網站排除"),
+        dict(title="E2E 10 競爭者動態", keyword_id="CP-02", topic_ids="CP-02", relevance_level="中",
+             category="Competitors", primary_reader="主管", source_domain="example-research.com",
+             published_at=date(2026, 8, 1), summary="競爭者推出新產品。", **full),
+        dict(title="E2E 11 待摘要的高相關報告", keyword_id="TE-02", topic_ids="TE-02", relevance_level="高",
+             source_domain="tech-news.example.org", published_at=date(2026, 11, 1),
+             summary_pending=True, extract_status="ok", extracted_text="尚未摘要的全文。"),
+        dict(title="E2E 12 還沒篩選的報告", keyword_id="TE-02", topic_ids="TE-02", relevance_level=None,
+             source_domain="unfiltered.example.net", published_at=None),
+    ]
+    out = []
+    for i, row in enumerate(rows, 1):
+        row = dict(row)
+        row.setdefault("status", "summarized" if row.get("summary") else "new")
+        row.update(id=i, url=f"https://{row['source_domain']}/e2e/{i}",
+                   created_at=BASE_TIME + timedelta(hours=i), updated_at=BASE_TIME + timedelta(hours=i))
+        if row.get("summary"):
+            row.setdefault("summarized_at", BASE_TIME + timedelta(hours=i, minutes=5))
+        out.append(row)
+    return out
+
+
+def create() -> dict:
+    base = _temp_base()
+    _remove_stale(base)
+    folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=base))
+    report_db, auth_db = folder / "mir-e2e.db", folder / "auth-e2e.db"
+    _refuse_if_protected(report_db)
+    _refuse_if_protected(auth_db)
+    engine = db.init_db(db.get_engine(f"sqlite:///{report_db.as_posix()}"))
+    with Session(engine) as session:
+        for row in _reports():
+            session.add(db.Report(**row))
+        session.commit()
+    run_id = db.new_run_id()
+    db.log_activity("search_query", run_id=run_id, keyword_id="MT-08", source="tavily", result_count=5,
+                    kept_count=3, reason="E2E 測試資料", engine=engine)
+    db.log_activity("summarize", run_id=run_id, keyword_id="MT-08", source="example-research.com",
+                    input_tokens=1200, output_tokens=300, cost_usd=0.021, reason="E2E 測試資料", engine=engine)
+    db.log_activity("extract", run_id=run_id, source="paid-research.com",
+                    error="E2E 測試資料：HTTP 404", engine=engine)
+    engine.dispose()
+    password = secrets.token_urlsafe(18)
+    return {"dir": str(folder), "db": str(report_db), "auth_db": str(auth_db), "username": TEST_USER,
+            "password": password, "password_hash": hash_password(password, n=2 ** 14), "pepper": new_pepper()}
+
+
+def add_activity(path: str, error: str | None, reason: str | None) -> int:
+    target = Path(path)
+    _refuse_if_protected(target)
+    if not target.is_file():
+        raise SystemExit(f"找不到測試資料庫：{target}")
+    engine = db.get_engine(f"sqlite:///{target.resolve().as_posix()}")
+    row_id = db.log_activity("extract", source="e2e.example.com", reason=reason, error=error, engine=engine)
+    engine.dispose()
+    return row_id
+
+
+def cleanup(folder: str) -> None:
+    path = Path(folder).resolve()
+    if not path.name.startswith(PREFIX) or path.parent != _temp_base():
+        raise SystemExit(f"拒絕刪除：{path} 不是 e2e 暫存資料夾")
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="E2E test database (front end)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("create")
+    add = sub.add_parser("add-activity")
+    add.add_argument("--db", required=True)
+    add.add_argument("--error")
+    add.add_argument("--reason")
+    clean = sub.add_parser("cleanup")
+    clean.add_argument("--dir", required=True)
+    args = parser.parse_args()
+    if args.command == "create":
+        print(json.dumps(create(), ensure_ascii=False))
+    elif args.command == "add-activity":
+        print(add_activity(args.db, args.error, args.reason))
+    else:
+        cleanup(args.dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

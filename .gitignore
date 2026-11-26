@@ -22,6 +22,9 @@ venv/
 # Frontend (stage 2)
 node_modules/
 dist/
+web/test-results/
+web/playwright-report/
+web/coverage/
 
 # Confidential material must never be committed
 Confidential/
