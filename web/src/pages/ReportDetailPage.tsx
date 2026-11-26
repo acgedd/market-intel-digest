@@ -1,0 +1,302 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, useLocation, useParams } from "react-router";
+import { Badges, RelevanceTag } from "../components/Badges";
+import { Highlight } from "../components/Highlight";
+import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
+import { ApiError, apiFetch, isAbort } from "../lib/api";
+import { reportBadges } from "../lib/badges";
+import { formatDate, formatDateTime } from "../lib/format";
+import { safeExternalUrl } from "../lib/safeUrl";
+import type { NumberEvidence, ReportDetail } from "../lib/types";
+
+type DetailState =
+  | { status: "loading" }
+  | { status: "ok"; data: ReportDetail }
+  | { status: "missing" }
+  | { status: "error"; message: string };
+
+function backTarget(state: unknown): string {
+  const from = (state as { from?: unknown } | null)?.from;
+  return typeof from === "string" && from.startsWith("/reports") && !from.startsWith("//") ? from : "/reports";
+}
+
+export default function ReportDetailPage() {
+  const { id = "" } = useParams();
+  const location = useLocation();
+  const back = backTarget(location.state);
+  const validId = /^\d{1,9}$/.test(id);
+  const [state, setState] = useState<DetailState>(validId ? { status: "loading" } : { status: "missing" });
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    if (!validId) {
+      setState({ status: "missing" });
+      return;
+    }
+    const ac = new AbortController();
+    setState({ status: "loading" });
+    apiFetch<ReportDetail>(`/api/reports/${id}`, { signal: ac.signal })
+      .then((data) => setState({ status: "ok", data }))
+      .catch((err) => {
+        if (isAbort(err)) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        if (err instanceof ApiError && err.status === 404) setState({ status: "missing" });
+        else setState({ status: "error", message: err instanceof ApiError ? err.message : "發生未預期的錯誤" });
+      });
+    return () => ac.abort();
+  }, [id, validId, reload]);
+
+  return (
+    <section className="max-w-5xl">
+      <Link to={back} className="text-sm text-sky-700 underline">
+        ← 回到報告清單
+      </Link>
+      <div className="mt-3">
+        {state.status === "loading" && <LoadingBlock rows={4} label="報告載入中…" />}
+        {state.status === "missing" && (
+          <EmptyState title={`找不到這篇報告（#${id}）`}>
+            <Link to="/reports" className="text-sky-700 underline">
+              回到報告清單
+            </Link>
+          </EmptyState>
+        )}
+        {state.status === "error" && <ErrorState message={state.message} onRetry={() => setReload((n) => n + 1)} />}
+        {state.status === "ok" && <Detail r={state.data} />}
+      </div>
+    </section>
+  );
+}
+
+function ExternalLink({ url, children }: { url: string | null; children: ReactNode }) {
+  const safe = safeExternalUrl(url);
+  if (!safe) return <span className="break-all">{children}</span>;
+  return (
+    <a href={safe} target="_blank" rel="noopener noreferrer" className="break-all text-sky-800 underline">
+      {children}
+    </a>
+  );
+}
+
+function Warn({ tone, title, children }: { tone: "red" | "orange" | "gray"; title: string; children?: ReactNode }) {
+  const cls = {
+    red: "border-red-300 bg-red-50 text-red-900",
+    orange: "border-orange-300 bg-orange-50 text-orange-900",
+    gray: "border-slate-300 bg-slate-100 text-slate-800",
+  }[tone];
+  return (
+    <li className={`rounded-md border p-3 ${cls}`}>
+      <p className="font-semibold">{title}</p>
+      {children && <div className="mt-1 text-sm">{children}</div>}
+    </li>
+  );
+}
+
+function Warnings({ r }: { r: ReportDetail }) {
+  const items: ReactNode[] = [];
+  if (r.snippet_only) {
+    items.push(
+      <Warn key="snippet" tone="orange" title="僅依搜尋摘要">
+        沒有讀到全文，摘要只根據搜尋結果的片段。
+      </Warn>,
+    );
+  }
+  if (r.needs_review) {
+    items.push(
+      <Warn key="review" tone="red" title="需人工確認">
+        {r.summary_check_note ?? "摘要中的數字沒有全部在原文找到。"}
+      </Warn>,
+    );
+  }
+  if (r.duplicate_of !== null) {
+    items.push(
+      <Warn key="dup" tone="gray" title="近似重複">
+        {r.duplicate_reason && <p>{r.duplicate_reason}</p>}
+        <Link to={`/reports/${r.duplicate_of}`} className="text-sky-800 underline">
+          原報告 #{r.duplicate_of}
+        </Link>
+      </Warn>,
+    );
+  }
+  if (r.content_insufficient) items.push(<Warn key="short" tone="gray" title="內容不足" />);
+  if (r.status === "excluded") {
+    items.push(
+      <Warn key="excluded" tone="gray" title="已排除">
+        {r.status_reason}
+      </Warn>,
+    );
+  }
+  for (const [i, w] of r.warnings.entries()) items.push(<Warn key={`w${i}`} tone="red" title={w} />);
+  if (!items.length) return null;
+  return (
+    <ul data-testid="warnings" aria-label="警示" className="mb-4 space-y-2">
+      {items}
+    </ul>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[8rem_1fr] gap-2 border-t border-slate-100 py-1.5 text-sm first:border-t-0">
+      <dt className="text-slate-500">{label}</dt>
+      <dd className="min-w-0">{children ?? "—"}</dd>
+    </div>
+  );
+}
+
+function textOf(item: unknown): string {
+  if (typeof item === "string") return item;
+  if (item && typeof item === "object") {
+    const o = item as Record<string, unknown>;
+    if (o.value !== undefined) return [o.type, o.value].filter((x) => x !== undefined && x !== null).join("：");
+  }
+  return JSON.stringify(item);
+}
+
+function Section({ title, children, testId }: { title: string; children: ReactNode; testId?: string }) {
+  return (
+    <section className="mt-6" data-testid={testId}>
+      <h2 className="mb-2 text-base font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Detail({ r }: { r: ReportDetail }) {
+  const showFinal = r.final_url && r.final_url !== r.url;
+  return (
+    <article>
+      <Warnings r={r} />
+      <h1 className="text-xl font-semibold">{r.title || `（沒有標題）#${r.id}`}</h1>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <RelevanceTag level={r.relevance_level} />
+        <Badges badges={reportBadges(r)} />
+      </div>
+      <dl className="mt-4 rounded-lg border border-slate-200 bg-white px-4 py-2">
+        <Row label="原文連結">
+          <ExternalLink url={r.url}>{r.url}</ExternalLink>
+        </Row>
+        {showFinal && (
+          <Row label="轉址後網址">
+            <ExternalLink url={r.final_url}>{r.final_url}</ExternalLink>
+          </Row>
+        )}
+        <Row label="來源">{r.source_domain}</Row>
+        <Row label="發布者">{r.publisher}</Row>
+        <Row label="發布日期">{formatDate(r.published_at)}</Row>
+        <Row label="找到時間">{formatDateTime(r.found_at)}</Row>
+        <Row label="摘要時間">{formatDateTime(r.summarized_at)}</Row>
+        <Row label="相關度理由">{r.relevance_reason}</Row>
+        <Row label="類別">{[r.category, r.subcategory].filter(Boolean).join(" / ") || "—"}</Row>
+        {r.category_note && <Row label="類別備註">{r.category_note}</Row>}
+        <Row label="主要讀者">{r.primary_reader}</Row>
+        <Row label="主題">{r.topic_ids.join(", ") || "—"}</Row>
+        <Row label="報告類型">{r.report_type}</Row>
+      </dl>
+
+      <Section title="摘要">
+        {r.summary ? (
+          <p className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
+            {r.summary}
+          </p>
+        ) : (
+          <p className="text-slate-500">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
+        )}
+      </Section>
+
+      {r.key_points.length > 0 && (
+        <Section title="重點">
+          <ol className="list-decimal space-y-1 pl-6">
+            {r.key_points.map((p, i) => (
+              <li key={i}>{textOf(p)}</li>
+            ))}
+          </ol>
+        </Section>
+      )}
+
+      {r.key_numbers.length > 0 && (
+        <Section title="關鍵數據">
+          <ul className="list-disc space-y-1 pl-6">
+            {r.key_numbers.map((n, i) => (
+              <li key={i}>{textOf(n)}</li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {r.readers.length > 0 && (
+        <Section title="讀者">
+          {r.reader_reason_flag && (
+            <p className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+              讀者理由提示：{r.reader_reason_flag}
+            </p>
+          )}
+          <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-600">
+              <tr>
+                <th className="px-3 py-2 font-medium">讀者</th>
+                <th className="px-3 py-2 font-medium">分數</th>
+                <th className="px-3 py-2 font-medium">理由</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.readers.map((x, i) => {
+                const primary = x.reader !== undefined && x.reader === r.primary_reader;
+                return (
+                  <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
+                    <td className="px-3 py-2">
+                      {x.reader ?? "—"}
+                      {primary && <span className="ml-1 text-xs text-sky-700">（主要讀者）</span>}
+                    </td>
+                    <td className="px-3 py-2">{x.score ?? "—"}</td>
+                    <td className="px-3 py-2">{x.reason ?? "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </Section>
+      )}
+
+      <Section title={`數字對照（${r.number_evidence.length}）`} testId="number-evidence">
+        {r.number_evidence.length === 0 ? (
+          <p className="text-slate-500">摘要、重點、讀者理由裡沒有需要對照的數字。</p>
+        ) : (
+          <EvidenceTable rows={r.number_evidence} />
+        )}
+      </Section>
+    </article>
+  );
+}
+
+function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <table className="w-full min-w-[760px] text-left text-sm">
+        <thead className="bg-slate-50 text-xs text-slate-600">
+          <tr>
+            <th className="px-3 py-2 font-medium">數字</th>
+            <th className="px-3 py-2 font-medium">出現在</th>
+            <th className="px-3 py-2 font-medium">AI 有引用</th>
+            <th className="px-3 py-2 font-medium">原文句子</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((e, i) => (
+            <tr key={i} data-testid="evidence-row" className="border-t border-slate-100 align-top">
+              <td className="whitespace-nowrap px-3 py-2 font-semibold">{e.number}</td>
+              <td className="px-3 py-2 text-xs text-slate-600">{e.places.map((p) => p.field).join("、") || "—"}</td>
+              <td className="px-3 py-2">{e.cited_by_ai ? "是" : "否"}</td>
+              <td className="px-3 py-2">
+                {e.found && e.source_sentence ? (
+                  <Highlight text={e.source_sentence} needle={e.number} />
+                ) : (
+                  <span className="font-semibold text-red-700">原文找不到這個數字</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

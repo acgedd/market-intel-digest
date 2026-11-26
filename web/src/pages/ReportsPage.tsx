@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { Badges, RelevanceTag } from "../components/Badges";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
@@ -291,6 +291,8 @@ function FilterBar({
 
 function ReportTable({ data, onPage }: { data: ReportPage; onPage: (page: number) => void }) {
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+  const location = useLocation();
+  const from = location.pathname + location.search;
   return (
     <div>
       <p className="mb-2 text-sm text-slate-600" data-testid="report-total">
@@ -314,7 +316,7 @@ function ReportTable({ data, onPage }: { data: ReportPage; onPage: (page: number
             {data.items.map((r) => (
               <tr key={r.id} className="border-t border-slate-100 align-top" data-testid="report-row">
                 <td className="max-w-md px-3 py-2">
-                  <Link to={`/reports/${r.id}`} className="font-medium text-sky-800 hover:underline">
+                  <Link to={`/reports/${r.id}`} state={{ from }} className="font-medium text-sky-800 hover:underline">
                     {r.title || `（沒有標題）#${r.id}`}
                   </Link>
                   <div className="mt-1">
