@@ -135,6 +135,8 @@ $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫�
 .\.venv\Scripts\python.exe -m mir.api fake-activity    # 開發用：每秒寫一筆假動態紀錄到 MIR_DB_PATH（拒絕正式 mir.db）
 ```
 
+使用者本機用桌面的 `C:\Users\acgeddzzz\Desktop\MIR後端工具\`（不進 Git）啟動後端：`1 啟動後端.bat`、`2 測試即時動態.bat`、`產生帳號密碼.bat`、`使用步驟.txt`。改了啟動方式、指令名稱、`.env` 欄位或網址時，這幾個檔案（含同資料夾的 `.ps1`，要存成 UTF-8 含 BOM）和 `使用步驟.txt` 要一起更新。登入目前在瀏覽器 Console 用 fetch（s17 才有登入頁）。
+
 ## 程式慣例
 
 - 呼叫 AI 的程式集中在 `src/mir/llm.py`，其他地方不直接呼叫 SDK，方便之後換模型。
