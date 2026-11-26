@@ -1,6 +1,6 @@
 # 目前進度
 
-最後更新：2026-11-25
+最後更新：2026-11-26
 
 ## 現在在哪個階段
 
@@ -18,6 +18,21 @@
 - 實測（用資料庫複本，不寫正式 mir.db）：`/api/reports?relevance=高` 回 103 篇；報告 #16 詳細有 14 個數字對照、沒有全文；`fake-activity` 10 筆每秒一筆從 SSE 收到。
 - 測試：新增 125 個（`tests/test_api.py`），全部 515 個通過；全新虛擬環境照 requirements.txt 安裝後全部通過。
 - mir.db 結構沒改；全程沒有呼叫 Claude、Tavily。
+- 已 push（到 `cfa8a71`）。commit：計畫 `3dbbca3`、A1 `7c5240c`、A2 `7db37b9`、資安修正 `268f8f4`、A3 `6b7bf63`、A4 `0fac792`、測試修正 `f4617ec`、A5 `cfa8a71`。
+- 注意：`0fac792` 的測試裡有一串假的 key 字串（`sk-ant-api03-ABC…`，不是真的），`f4617ec` 已改成執行時組出來；歷史紀錄裡還在，不影響安全。已確認真正的 `.env` key 沒進任何 commit。
+- 自動資安檢查：A2 找到 2 個問題已修（`268f8f4`）；之後的 commit 檢查因服務忙碌（HTTP 429）沒跑完，紀錄在 `C:\Users\acgeddzzz\.claude\security\log.txt`。
+- 使用者已實際登入、看過 /docs、報告、SSE（2026-11-26）。
+
+## 2026-11-26 桌面啟動工具（不進 Git）
+
+- 桌面資料夾 `C:\Users\acgeddzzz\Desktop\MIR後端工具\`：
+  - `1 啟動後端.bat`：複製測試資料庫到 `%TEMP%\mir-dev.db`（已存在就沿用）、設 `PYTHONPATH`、`MIR_DB_PATH`、把登入指令（帳號已填、密碼留空）放剪貼簿、4 秒後開瀏覽器、啟動 8000 埠。
+  - `2 測試即時動態.bat`：對 `%TEMP%\mir-dev.db` 跑 `fake-activity`。
+  - `產生帳號密碼.bat`：跑 `hash-password`；`.env` 沒有 `COOKIE_SECURE` 時補一行 `COOKIE_SECURE=false`；打開記事本讓使用者貼上。
+  - `使用步驟.txt`：完整步驟、網址、常見問題。
+  - `.bat` 呼叫同資料夾的 `start-backend.ps1`、`fake-activity.ps1`、`make-password.ps1`（UTF-8 含 BOM，Windows PowerShell 5.1 才不會讀錯中文）。
+- 專案路徑寫死在三個 `.ps1` 的 `$Project`；專案搬家要改。
+- 測過：三個 ps1 語法檢查通過；啟動流程用複本在 8001 埠實測 `/api/health` 正常。`2 測試即時動態.bat` 沒實跑（指令與已測過的 `fake-activity` 相同）。
 
 ## 2026-11-25 階段 1 收尾（不呼叫 API、不搜尋）
 
