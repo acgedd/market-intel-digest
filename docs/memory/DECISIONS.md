@@ -107,3 +107,4 @@
 | 2026-11-25 | 路由用 `app.add_api_route` 直接掛在 app 上，不用 APIRouter | 新版 FastAPI（0.165）的 include_router 會包成 `_IncludedRouter`，`app.routes` 看不到內部路由，路由清單資安測試會失效 |
 | 2026-11-25 | 資安檢查後加強：同一 IP（IPv6 以 /64 計）的登入一次只處理一個，避免同時送出多個請求繞過 5 次上限；不加帳號層級的鎖定 | 自動資安檢查指出；使用者決定只延遲不鎖帳號，避免別人故意打錯讓 client 進不去 |
 | 2026-11-25 | 報告詳細的 `number_evidence` 每句最多 600 字（太長時取數字前後），只回傳句子，不回傳全文 | 沒有標點的表格可能整段算一句，避免變相回傳全文 |
+| 2026-11-26 | s17 前端：報告清單預設相關度只勾高、中（`relevance=any` 為不限）；選單 6 項不加匯出（s21 做成挑選與歸類頁的按鈕）；部署由 FastAPI 用明確路由提供 `web/dist/`（s26 才做）；測試用 Vitest、Playwright（Chromium、WebKit）；即時動態畫面保留 500 筆 | 使用者決定，見 `docs/planning/stage2_frontend_plan.md`「已決定」 |
