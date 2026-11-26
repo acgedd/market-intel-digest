@@ -3,6 +3,7 @@ import Layout from "./components/Layout";
 import RequireAuth from "./components/RequireAuth";
 import { AuthProvider } from "./lib/auth";
 import { NOT_OPEN_ITEMS } from "./nav";
+import ActivityPage from "./pages/ActivityPage";
 import LoginPage from "./pages/LoginPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import NotOpenPage from "./pages/NotOpenPage";
@@ -22,7 +23,7 @@ export default function App() {
           }
         >
           <Route index element={<Navigate to="/activity" replace />} />
-          <Route path="activity" element={<h1 className="text-xl font-semibold">即時動態</h1>} />
+          <Route path="activity" element={<ActivityPage />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="reports/:id" element={<ReportDetailPage />} />
           {NOT_OPEN_ITEMS.map((item) => (
