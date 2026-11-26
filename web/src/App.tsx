@@ -6,6 +6,7 @@ import { NOT_OPEN_ITEMS } from "./nav";
 import LoginPage from "./pages/LoginPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import NotOpenPage from "./pages/NotOpenPage";
+import ReportsPage from "./pages/ReportsPage";
 
 export default function App() {
   return (
@@ -21,7 +22,7 @@ export default function App() {
         >
           <Route index element={<Navigate to="/activity" replace />} />
           <Route path="activity" element={<h1 className="text-xl font-semibold">即時動態</h1>} />
-          <Route path="reports" element={<h1 className="text-xl font-semibold">最近的報告</h1>} />
+          <Route path="reports" element={<ReportsPage />} />
           {NOT_OPEN_ITEMS.map((item) => (
             <Route key={item.path} path={item.path.slice(1)} element={<NotOpenPage label={item.label} />} />
           ))}
