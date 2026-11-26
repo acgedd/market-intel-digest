@@ -20,6 +20,7 @@
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
 - 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
+- 階段 2 前端計畫（s17，F1–F6 已完成；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
 - 詳細需求：`docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`
@@ -94,6 +95,15 @@ src/mir/
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
     cli.py                python -m mir api／hash-password／fake-activity
 tests/                    自動測試（用假資料與假 client）
+  e2e_seed.py             前端端到端測試用：暫存測試資料庫、隨機帳號（拒絕正式 mir.db 與 data/）
+web/                      階段 2 前端（React、TypeScript、Vite、Tailwind；node_modules、dist 不進 Git）
+  package.json            套件全部鎖確切版本，搭配 package-lock.json；安裝一律 npm ci
+  vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
+  playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
+  src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
+  src/pages/              LoginPage、ActivityPage、ReportsPage、ReportDetailPage、NotOpenPage
+  src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
+  e2e/                    Playwright 端到端測試（Chromium、WebKit）
 output/                   產生的檢查檔（含報告內容，不進 Git）
 mir.db                    SQLite 資料庫（不進 Git）
 .venv/                    虛擬環境（Python 3.14，不進 Git）
@@ -133,9 +143,14 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫複本（從 data/backups/ 複製）
 .\.venv\Scripts\python.exe -m mir api                  # 後端 API：http://127.0.0.1:8000（/docs 要登入）
 .\.venv\Scripts\python.exe -m mir.api fake-activity    # 開發用：每秒寫一筆假動態紀錄到 MIR_DB_PATH（拒絕正式 mir.db）
+cd web; npm ci                                         # 前端安裝（照 package-lock.json）
+cd web; npm run dev                                    # 前端 http://127.0.0.1:5173（後端要先開在 8000）
+cd web; npm test                                       # 前端單元測試（Vitest）
+cd web; npm run build                                  # 型別檢查 + 建置 web/dist/
+cd web; npm run e2e                                    # 端到端測試（Chromium、WebKit；暫存資料庫、隨機帳密；第一次先 npx playwright install chromium webkit）
 ```
 
-使用者本機用桌面的 `C:\Users\acgeddzzz\Desktop\MIR後端工具\`（不進 Git）啟動後端：`1 啟動後端.bat`、`2 測試即時動態.bat`、`產生帳號密碼.bat`、`使用步驟.txt`。改了啟動方式、指令名稱、`.env` 欄位或網址時，這幾個檔案（含同資料夾的 `.ps1`，要存成 UTF-8 含 BOM）和 `使用步驟.txt` 要一起更新。登入目前在瀏覽器 Console 用 fetch（s17 才有登入頁）。
+使用者本機用桌面的 `C:\Users\acgeddzzz\Desktop\MIR後端工具\`（不進 Git）啟動：`1 啟動後端.bat`、`2 測試即時動態.bat`、`3 啟動前端.bat`、`產生帳號密碼.bat`、`使用步驟.md`。改了啟動方式、指令名稱、`.env` 欄位或網址時，這幾個檔案（含同資料夾的 `.ps1`，要存成 UTF-8 含 BOM）和 `使用步驟.md` 要一起更新。登入用前端登入頁 `http://127.0.0.1:5173/login`。
 
 ## 程式慣例
 
@@ -162,6 +177,10 @@ $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫�
 - API 測試的 SSE 用真的 uvicorn（127.0.0.1 隨機埠），因為 TestClient 會等整個回應結束；串流間隔用設定改短。
 - 測試裡不要寫像 key 的字串（`sk-ant-...`、`tvly-...`），要用時在執行時組出來，避免 commit 前檢查與 GitHub 掃描誤判。
 - `requirements.txt` 所有套件鎖版本；升級時改版本號、用全新虛擬環境安裝並跑全部測試。
+- 前端：npm 套件用 `npm install --save-exact`，commit `package-lock.json`；裝完跑 `npm audit`（高風險 0）。呼叫後端只透過 `web/src/lib/api.ts`（401 自動回登入頁並記住原頁面）。不用 `dangerouslySetInnerHTML`；外部連結先過 `safeExternalUrl`（只允許 http/https）。前端錯誤一定顯示在畫面上並 `console.error`。
+- 前端受控的勾選框用 `key` 帶入目前的值（例如 `key={`${level}-${checked}`}`）並加 `autoComplete="off"`：Chromium 曾讓畫面上的勾和網址的篩選條件不一致。
+- 即時動態（SSE）連線中每 20 秒打一次公開的 `/api/health`（不用 `/api/auth/me`，避免開著頁面就讓登入不過期）：中間有代理（Vite）時，後端停掉瀏覽器不會收到錯誤，要靠這個檢查才會重連。
+- 前端測試不連網：單元測試用 `web/src/test/fakeFetch.ts`、`fakeEventSource.ts`；端到端測試用 `tests/e2e_seed.py` 建的暫存資料庫，帳密在執行時隨機產生、只存在環境變數。
 
 ## 每次工作結束前
 

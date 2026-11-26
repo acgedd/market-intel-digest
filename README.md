@@ -63,8 +63,24 @@ py -3.14 -m venv .venv
 
 登入資料存在 `data/auth.db`（不進 Git）。API 不提供任何檔案下載，也不回傳報告全文。
 
+## 前端儀表板（階段 2，s17）
+
+React、TypeScript、Vite、Tailwind CSS，放在 `web/`。目前有登入、即時動態、最近的報告、報告詳細；上傳、挑選與歸類、電子報、設定在選單上顯示「尚未開放」。計畫與決定：`docs/planning/stage2_frontend_plan.md`。需要 Node.js 24 以上。
+
+```powershell
+cd web
+npm ci                 # 照 package-lock.json 安裝（版本全部鎖定）
+npm run dev            # http://127.0.0.1:5173，/api 會轉給 127.0.0.1:8000 的後端
+npm test               # 單元測試（Vitest，不連網）
+npm run build          # 型別檢查並建置到 web/dist/
+npx playwright install chromium webkit   # 第一次跑端到端測試前
+npm run e2e            # 端到端測試（Chromium、WebKit），用暫存測試資料庫與隨機帳密，不碰正式 mir.db
+```
+
+開發時先照上一節啟動後端（8000 埠），再 `npm run dev`，瀏覽器開 `http://127.0.0.1:5173` 登入。前後端看起來是同一個網址，所以不用 CORS。正式部署（s26）時由 FastAPI 直接提供 `web/dist/`。
+
 ## 約定
 
 - 文件用繁體中文，程式碼、套件名、資料夾名用英文。
-- 程式碼在 `src/mir/`，測試在 `tests/`。
+- 後端程式碼在 `src/mir/`，測試在 `tests/`；前端在 `web/`（測試在 `web/src/**/*.test.ts(x)` 與 `web/e2e/`）。
 - API key 與密碼只放在 `.env`，不放進 Git。
