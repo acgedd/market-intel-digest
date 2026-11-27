@@ -20,7 +20,7 @@
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
 - 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
-- 階段 2 前端計畫（s17，F1–F6 已完成；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
+- 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
 - 詳細需求：`docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`
