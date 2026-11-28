@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -59,6 +60,26 @@ def test_copy_db_includes_rows_still_in_the_wal(tmp_path):
         assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
     assert [p.name for p in target.parent.iterdir()] == ["mir.db"]
+
+
+@pytest.mark.parametrize("journal_mode", ["wal", "delete"])
+def test_copy_db_leaves_the_source_database_as_it_was(journal_mode, tmp_path):
+    """-DbPath is only read: same bytes, same modification time. mir.db is in WAL mode; reading such a
+    database makes SQLite create its -wal/-shm helper files, which then hold no changes."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    source = make_mir_db(folder / "mir.db")
+    db.get_engine(f"sqlite:///{source.as_posix()}").dispose()
+    with closing(sqlite3.connect(source)) as con:
+        assert con.execute(f"PRAGMA journal_mode={journal_mode}").fetchone()[0] == journal_mode
+    os.utime(source, ns=(1_700_000_000_000_000_000,) * 2)
+    before = (source.read_bytes(), source.stat().st_mtime_ns)
+    bundle_tools.copy_db(source, tmp_path / "out" / "mir.db")
+    assert (source.read_bytes(), source.stat().st_mtime_ns) == before
+    others = {p.name for p in folder.iterdir()} - {"mir.db"}
+    assert others <= ({"mir.db-wal", "mir.db-shm"} if journal_mode == "wal" else set())
+    wal = folder / "mir.db-wal"
+    assert not wal.exists() or wal.stat().st_size == 0
 
 
 def test_copy_db_refuses_missing_source(tmp_path):
@@ -125,13 +146,40 @@ def test_pack_refuses_the_same_file_twice(tmp_path):
     assert not (tmp_path / "bundle.tar.gz").exists()
 
 
-def test_tracked_files_that_go_into_the_bundle_pass_the_key_scan(tmp_path):
-    """Fails early, not only when the bundle is built. Looks at the committed HEAD, like the bundle script.
-    tests/, docs/ and CLAUDE.md stay out of the bundle (.gitattributes export-ignore)."""
+def exclusion_list() -> list[str]:
+    """$ExcludeFromBundle in make_deploy_bundle.ps1."""
+    text = (ROOT / "scripts" / "make_deploy_bundle.ps1").read_text(encoding="utf-8-sig")
+    found = re.search(r"^\$ExcludeFromBundle = @\(([^)]*)\)", text, re.MULTILINE)
+    assert found, "make_deploy_bundle.ps1 has no $ExcludeFromBundle list"
+    return re.findall(r"'([^']+)'", found.group(1))
+
+
+def head_archive(tmp_path: Path, *pathspecs: str) -> dict[str, bytes]:
     archive = tmp_path / "head.tar"
-    subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD"], check=True)
+    command = ["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD", *pathspecs]
+    subprocess.run(command, check=True)
     with tarfile.open(archive) as tar:
-        files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        return {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+
+
+def test_the_script_excludes_tests_docs_and_claude_md():
+    assert exclusion_list() == ["tests/", "docs/", "CLAUDE.md"]
+
+
+def test_a_plain_git_archive_stays_complete(tmp_path):
+    """No export-ignore: GitHub "Download ZIP" is a git archive and must keep every tracked file."""
+    done = subprocess.run(["git", "-C", str(ROOT), "check-attr", "export-ignore", "--", "tests", "docs",
+                           "CLAUDE.md"], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert [line.rsplit(": ", 1)[1] for line in done.stdout.splitlines()] == ["unspecified"] * 3
+    names = head_archive(tmp_path)
+    assert "CLAUDE.md" in names and "tests/test_api.py" in names
+    assert any(name.startswith("docs/") for name in names)
+
+
+def test_tracked_files_that_go_into_the_bundle_pass_the_key_scan(tmp_path):
+    """Fails early, not only when the bundle is built. Looks at the committed HEAD, like the bundle script,
+    with the script's own exclusion list."""
+    files = head_archive(tmp_path, "--", ".", *[f":(exclude){entry}" for entry in exclusion_list()])
     for name in ("src/mir/api/app.py", "requirements.txt", "README.md", ".env.example"):
         assert name in files
     assert not [n for n in files if n.startswith(("tests/", "docs/")) or n.endswith("CLAUDE.md")]
@@ -160,6 +208,7 @@ def good_entries() -> dict[str, tuple[bytes, int]]:
              "web/dist/assets/index-b2.css"]
     entries = {name: (b"x\n", 0o644) for name in names}
     entries["data/mir.db"] = (database_bytes("plain report text"), 0o644)
+    entries["data/topic_names.json"] = (b'[{"id": "MT-08", "name_zh": "name"}]\n', 0o644)
     for name in SHELL_FILES:
         entries[name] = (b"#!/bin/sh\necho ok\n", 0o755)
     return entries
@@ -184,13 +233,40 @@ def test_check_accepts_a_good_bundle(tmp_path):
     ".env", "web/.env", ".env.local", "deploy/.env.production", "auth.db", "data/auth.db", "mir.db",
     "data/backups/x.db", "src/old.sqlite", "data/mir.db-wal", "data/MIR_keywords.xlsx", "data/notes.txt",
     "uploads/a.pdf", "output/review.md", "docs/requirements/a.md", "docs/competition/a.pdf",
-    "docs/planning/a.md", "tests/test_a.py", "CLAUDE.md", "web/CLAUDE.md", "docs/Confidential/a.txt", "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config",
+    "docs/planning/a.md", "tests/test_a.py", "CLAUDE.md", "web/CLAUDE.md", "docs/Confidential/a.txt",
+    "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config", "data/other_names.json",
     "server.log", "server.pid", "old/mir-bundle.tar.gz", "../outside.txt", "/etc/passwd",
 ])
 def test_check_refuses_forbidden_files(name, tmp_path):
     entries = good_entries() | {name: (b"x", 0o644)}
     problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
     assert any(name.lstrip("/") in p for p in problems), problems
+
+
+def without_database(entries: dict) -> dict:
+    return {name: value for name, value in entries.items() if name != "data/mir.db"}
+
+
+def test_update_bundle_is_accepted_without_a_database(tmp_path):
+    bundle = make_tar(tmp_path / "update.tar.gz", without_database(good_entries()))
+    assert bundle_tools.check_bundle(bundle, code_only=True).problems == []
+    assert bundle_tools.main(["check", "--code-only", str(bundle)]) == 0
+    assert bundle_tools.main(["check", str(bundle)]) == 1          # not a first-launch bundle
+
+
+@pytest.mark.parametrize("name", ["data/mir.db", "mir.db", "data/mir.db-wal"])
+def test_update_bundle_refuses_any_database(name, tmp_path):
+    entries = without_database(good_entries()) | {name: (database_bytes("x"), 0o644)}
+    bundle = make_tar(tmp_path / "update.tar.gz", entries)
+    problems = bundle_tools.check_bundle(bundle, code_only=True).problems
+    assert any(p.startswith(name + "：") for p in problems), problems
+
+
+def test_check_refuses_a_topic_name_file_with_more_than_two_fields(tmp_path):
+    entries = good_entries()
+    entries["data/topic_names.json"] = (b'[{"id": "MT-08", "name_zh": "a", "note": "b"}]', 0o644)
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(p.startswith("data/topic_names.json：") for p in problems), problems
 
 
 @pytest.mark.parametrize("prefix", ["sk-" + "ant-", "tv" + "ly-"])
@@ -272,7 +348,7 @@ def test_scan_tree_looks_at_every_unpacked_file(tmp_path):
 
 @pytest.mark.parametrize("missing", ["run.sh", "post-restart.sh", ".env.server.example", "requirements.txt",
                                      "README.md", ".env.example", "web/dist/index.html", "data/mir.db",
-                                     "web/dist/assets/index-a1.js"])
+                                     "data/topic_names.json", "web/dist/assets/index-a1.js"])
 def test_check_requires_the_needed_files(missing, tmp_path):
     entries = good_entries()
     del entries[missing]
@@ -290,7 +366,8 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 # ---------- server files ----------
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
-              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_WEB_DIST")
+              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_WEB_DIST",
+              "MIR_TOPIC_NAMES")
 
 
 def env_example() -> dict[str, str]:
@@ -321,6 +398,14 @@ def test_server_env_filled_in_starts_without_any_ai_key(tmp_path):
             "MIR_SESSION_PEPPER": new_pepper(), "MIR_DB_PATH": str(tmp_path / "mir.db")}
     settings = load_api_settings(env)
     assert (settings.cookie_secure, settings.docs_enabled, settings.web_dist) == (True, False, None)
+    assert settings.topic_names_path is None
+
+
+def test_root_env_example_leaves_the_deployment_settings_empty():
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    for name in ("MIR_WEB_DIST", "MIR_TOPIC_NAMES"):
+        assert f"{name}=" in lines
+        assert lines[lines.index(f"{name}=") - 1].startswith("#")
 
 
 def test_gitignore_keeps_env_files_out_but_not_the_two_examples():

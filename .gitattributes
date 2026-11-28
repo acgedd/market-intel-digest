@@ -1,10 +1,3 @@
 # Files that run on the Linux server keep LF line endings, also on Windows with core.autocrlf=true.
 *.sh text eol=lf
 deploy/.env.server.example text eol=lf
-
-# Left out of the deployment bundle (git archive): the server needs no tests, documents or work notes,
-# and some of them hold fake key-like strings or the bare key prefixes, which the bundle check refuses.
-# Note: this applies to every git archive of this repository, including a source ZIP download.
-tests export-ignore
-docs export-ignore
-CLAUDE.md export-ignore
