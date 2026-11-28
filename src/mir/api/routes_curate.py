@@ -1,8 +1,10 @@
-"""挑選與歸類 (s21): the curation list, adopt or reject a report, classify it, read its history.
+"""挑選與歸類 (s21): the curation list, adopt or reject a report, classify it, read its
+history, and download the adopted reports as a zip.
 
 The write routes need login, the cross-site checks (require_same_origin) and a
 JSON body. They never change the reports table (see mir.curation). Every change
 is audited in curation_history (same transaction) and noted in activity_log.
+The export is a GET that changes nothing; it only adds an activity_log row.
 """
 
 from __future__ import annotations
@@ -11,12 +13,12 @@ import sys
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.orm import Session, defer
 
-from mir import curation
+from mir import curation, export
 from mir.api.database import write_session
 from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, CategoryName, ReaderName,
                                     RelevanceLevel, filter_conditions, json_list, list_item,
@@ -31,6 +33,8 @@ NOT_FOUND = "找不到這篇報告"
 LOG_FAILED = "已儲存，但動態紀錄寫入失敗"
 STEP_DECISION = "curate_decision"
 STEP_CLASSIFY = "curate_classify"
+STEP_EXPORT = "export"
+NOTHING_TO_EXPORT = "還沒有採用任何報告，沒有東西可以匯出"
 
 ReportId = Annotated[int, Path(ge=1, le=2 ** 63 - 1)]       # larger numbers do not fit SQLite
 LibraryName = Literal[LIBRARIES]
@@ -213,6 +217,51 @@ def report_curation(report_id: ReportId, request: Request) -> dict:
                             for h in curation.history(session, report_id)]}
 
 
+def _log_export(request: Request, **fields) -> bool:
+    """The export's activity_log row. Waits only 1 s for the lock; False if it was not written."""
+    try:
+        log_activity(STEP_EXPORT, engine=request.app.state.auth_log_engine, **fields)
+    except Exception as exc:
+        print(f"[api] 匯出的動態紀錄寫入失敗：{redact(f'{type(exc).__name__}: {exc}')}"
+              f"（內容：{redact(str(fields))}）", file=sys.stderr)
+        return False
+    return True
+
+
+def export_adopted(request: Request) -> Response:
+    """下載 zip：全部已採用的報告。只寫一筆動態紀錄，不改任何報告、決定或分類."""
+    app = request.app
+    user = request.state.session.username
+    created = datetime.fromtimestamp(app.state.clock(), UTC)
+    try:
+        # one query, so every file in the zip comes from the same moment
+        with Session(app.state.engine) as session:
+            rows = session.execute(
+                select(Report, ReportCuration).join(ReportCuration, ReportCuration.report_id == Report.id)
+                .where(ReportCuration.decision == DECISION_ADOPTED).order_by(Report.id)
+                .options(defer(Report.extracted_text, raiseload=True), defer(Report.snippet, raiseload=True))
+            ).all()
+        if not rows:
+            _log_export(request, result_count=0, reason=f"by {user}", error=NOTHING_TO_EXPORT)
+            raise HTTPException(status_code=409, detail=NOTHING_TO_EXPORT)
+        result = export.build_zip(rows, created_at=created, max_reports=app.state.settings.export_max_reports,
+                                  max_bytes=app.state.settings.export_max_bytes)
+    except HTTPException:
+        raise
+    except export.ExportTooLarge as exc:
+        _log_export(request, result_count=len(rows), reason=f"by {user}", error=str(exc))
+        raise HTTPException(status_code=413, detail=str(exc)) from None
+    except Exception as exc:
+        _log_export(request, reason=f"by {user}", error=exc)
+        raise                                        # the app answers 500 and logs api_error
+    headers = {"Content-Disposition": f'attachment; filename="mir-export-{created:%Y%m%d-%H%M%S}Z.zip"',
+               "X-MIR-Export-Count": str(result.count)}
+    if not _log_export(request, result_count=result.count,
+                       reason=f"flagged={result.flagged} | zip={len(result.data)} bytes | by {user}"):
+        headers["X-MIR-Warning"] = "activity-log-failed"      # the download still works
+    return Response(content=result.data, media_type="application/zip", headers=headers)
+
+
 def register(app: FastAPI) -> None:
     login = [Depends(require_session)]
     # order matters: 401 before the cross-site checks, then JSON only
@@ -225,3 +274,5 @@ def register(app: FastAPI) -> None:
                       tags=["curation"], dependencies=login)
     app.add_api_route("/api/curation/reports", curation_reports, methods=["GET"], tags=["curation"],
                       dependencies=login)
+    app.add_api_route("/api/curation/export", export_adopted, methods=["GET"], tags=["curation"],
+                      dependencies=login, response_class=Response)
