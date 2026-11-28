@@ -2,18 +2,23 @@
 
   python scripts/bundle_tools.py copy-db SOURCE TARGET    copy the report database with SQLite's backup API,
                                                           then require PRAGMA integrity_check = ok
+  python scripts/bundle_tools.py topic-names WORKBOOK OUT write the topic name file (ID and Chinese name of each
+                                                          enabled topic; nothing else leaves the workbook)
   python scripts/bundle_tools.py pack OUT --archive A.tar [--archive B.tar] --folder DIR
                                                           write OUT (tar.gz): the entries of the git
                                                           archives plus the files of DIR
-  python scripts/bundle_tools.py check BUNDLE.tar.gz      fail if the bundle holds a forbidden file or lacks a
-                                                          needed file, or fails the key scan
+  python scripts/bundle_tools.py check [--code-only] BUNDLE.tar.gz
+                                                          fail if the bundle holds a forbidden file or lacks a
+                                                          needed file, or fails the key scan. --code-only: an
+                                                          update bundle, which must hold no database at all
 
 Key scan (lead and user decision, 2026-11-28), over every file in the bundle and over every text value in
 every table of data/mir.db:
   (a) a key-shaped string (a key prefix followed by 8 or more key characters) always fails;
   (b) the bare prefix is allowed only on the two lines of src/mir/db.py that mask keys in the log.
 
-Standard library only. Exit code 1 on any problem. Found text is never printed, only where it is.
+Standard library only, except topic-names, which reads the workbook with mir.keywords (openpyxl).
+Exit code 1 on any problem. Found text is never printed, only where it is.
 """
 
 from __future__ import annotations
@@ -28,15 +33,22 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-DB_IN_BUNDLE = "data/mir.db"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from mir import topic_names  # noqa: E402
+
+DB_IN_BUNDLE = "data/mir.db"                  # only in the first-launch bundle, never in an update bundle
+TOPICS_IN_BUNDLE = "data/topic_names.json"
+DATA_FILES = (DB_IN_BUNDLE, TOPICS_IN_BUNDLE)
 REQUIRED_TABLES = ("reports", "activity_log")
 SHELL_FILES = ("run.sh", "post-restart.sh")
 REQUIRED_FILES = (*SHELL_FILES, ".env.server.example", ".env.example", "README.md", "requirements.txt",
-                  "src/mir/api/routes_web.py", "web/dist/index.html", DB_IN_BUNDLE)
+                  "src/mir/api/routes_web.py", "web/dist/index.html", TOPICS_IN_BUNDLE)
 REQUIRED_PATTERNS = (r"web/dist/assets/[^/]+\.js", r"web/dist/assets/[^/]+\.css")
 ALLOWED_ENV_NAMES = (".env.example", ".env.server.example")
 FORBIDDEN_FOLDERS = ("uploads", "output", "node_modules", ".venv", ".git", "__pycache__", "Confidential")
-# The server needs none of these; .gitattributes export-ignore keeps them out of git archive.
+# The server needs none of these; the exclusion list in make_deploy_bundle.ps1 leaves them out.
+# This check is separate from that list on purpose.
 FORBIDDEN_PREFIXES = ("docs/", "tests/")
 FORBIDDEN_BASENAMES = ("CLAUDE.md",)
 DATABASE_NAME = re.compile(r"\.(db|sqlite|sqlite3)(-wal|-shm|-journal)?$", re.IGNORECASE)
@@ -89,6 +101,23 @@ def copy_db(source: Path, target: Path) -> dict[str, int]:
     except BundleError:
         target.unlink(missing_ok=True)
         raise
+
+
+# ---------- topic names ----------
+
+def make_topic_names(workbook: Path, out: Path) -> int:
+    """Only the ID and the Chinese name of each enabled topic are written. Returns the number of topics."""
+    from mir.keywords import load_keyword_config
+
+    workbook = Path(workbook)
+    if not workbook.is_file():
+        raise BundleError(f"找不到關鍵字清單：{workbook}")
+    try:
+        config = load_keyword_config(workbook)
+        topic_names.write_topic_names({t.id: t.topic_zh for t in config.topics}, out)
+    except Exception as exc:                          # openpyxl raises many types for a broken file
+        raise BundleError(f"主題名稱檔做不出來（{workbook.name}）：{type(exc).__name__}: {exc}") from exc
+    return len(config.topics)
 
 
 # ---------- packing ----------
@@ -230,7 +259,9 @@ class Report:
     literals: list[Literal] = field(default_factory=list)     # every bare prefix found in a file
 
 
-def forbidden_reason(name: str) -> str | None:
+def forbidden_reason(name: str, *, code_only: bool = False) -> str | None:
+    if code_only and name == DB_IN_BUNDLE:
+        return "只換程式的打包檔不能有資料庫（解壓會蓋掉伺服器的資料庫）"
     path = PurePosixPath(name)
     base, parts = path.name, path.parts
     if name.startswith("/") or ".." in parts or "\\" in name:
@@ -243,14 +274,14 @@ def forbidden_reason(name: str) -> str | None:
         return "伺服器用不到的檔案（客戶文件、工作紀錄、測試）"
     if name != DB_IN_BUNDLE and DATABASE_NAME.search(base):
         return f"資料庫檔（只能有 {DB_IN_BUNDLE}）"
-    if parts[0] == "data" and name != DB_IN_BUNDLE:
-        return f"data/ 只能有 {DB_IN_BUNDLE}"
+    if parts[0] == "data" and name not in DATA_FILES:
+        return f"data/ 只能有 {'、'.join(DATA_FILES)}"
     if base.lower().endswith(FORBIDDEN_SUFFIXES):
         return "紀錄檔、Excel 或壓縮檔"
     return None
 
 
-def check_bundle(bundle: Path) -> Report:
+def check_bundle(bundle: Path, *, code_only: bool = False) -> Report:
     report = Report()
     scan = Scan()
     seen: set[str] = set()
@@ -263,7 +294,7 @@ def check_bundle(bundle: Path) -> Report:
                 report.problems.append(f"{name}：打包了兩次")
             seen.add(name)
             report.files += 1
-            reason = forbidden_reason(name)
+            reason = forbidden_reason(name, code_only=code_only)
             if reason:
                 report.problems.append(f"{name}：{reason}")
             if not member.isfile():
@@ -273,6 +304,11 @@ def check_bundle(bundle: Path) -> Report:
             scan.add(name, data, name=name)
             if name == DB_IN_BUNDLE:
                 report.problems += _database_problems(data)
+            if name == TOPICS_IN_BUNDLE:
+                try:
+                    topic_names.parse_topic_names(data)
+                except topic_names.TopicNamesError as exc:
+                    report.problems.append(f"{name}：{exc}")
             if name.endswith(".sh"):
                 if member.mode & 0o777 != 0o755:
                     report.problems.append(f"{name}：權限要是 755，現在是 {member.mode & 0o777:o}")
@@ -280,7 +316,8 @@ def check_bundle(bundle: Path) -> Report:
                     report.problems.append(f"{name}：換行要是 LF，現在有 CR")
     report.problems += scan.problems()
     report.literals = scan.literals
-    report.problems += [f"缺少檔案：{name}" for name in REQUIRED_FILES if name not in seen]
+    required = REQUIRED_FILES if code_only else (*REQUIRED_FILES, DB_IN_BUNDLE)
+    report.problems += [f"缺少檔案：{name}" for name in required if name not in seen]
     report.problems += [f"缺少前端建置檔：{pattern}" for pattern in REQUIRED_PATTERNS
                         if not any(re.fullmatch(pattern, name) for name in seen)]
     return report
@@ -297,12 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     copy = sub.add_parser("copy-db")
     copy.add_argument("source")
     copy.add_argument("target")
+    names = sub.add_parser("topic-names")
+    names.add_argument("workbook")
+    names.add_argument("out")
     packer = sub.add_parser("pack")
     packer.add_argument("out")
     packer.add_argument("--archive", action="append", required=True)
     packer.add_argument("--folder", required=True)
     check = sub.add_parser("check")
     check.add_argument("bundle")
+    check.add_argument("--code-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "copy-db":
@@ -310,11 +351,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"資料庫複製完成，integrity_check = ok；reports {counts['reports']} 筆，"
                   f"activity_log {counts['activity_log']} 筆")
             return 0
+        if args.command == "topic-names":
+            count = make_topic_names(Path(args.workbook), Path(args.out))
+            print(f"主題名稱檔完成：{count} 個主題，每個只有 ID 和中文名稱")
+            return 0
         if args.command == "pack":
             count = pack(Path(args.out), [Path(a) for a in args.archive], Path(args.folder))
             print(f"打包完成：{count} 個項目")
             return 0
-        report = check_bundle(Path(args.bundle))
+        report = check_bundle(Path(args.bundle), code_only=args.code_only)
     except (BundleError, OSError, tarfile.TarError) as exc:
         print(f"失敗：{exc}", file=sys.stderr)
         return 1
