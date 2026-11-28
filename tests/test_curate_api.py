@@ -37,6 +37,7 @@ from mir.api.config import ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password
 from mir.summarize import reset_summary
+from tests.test_api import LEFT_OUT, NOTE_PREFIX, stored_note
 
 NEW_TABLES = {"report_curation", "curation_history"}
 
@@ -1420,6 +1421,79 @@ def test_export_verified_quote_keeps_source_sentence_label(client):
     adopt(client, 1)
     md = md_of(zip_texts(export_zip(client)), 1)
     assert "- 成長率｜5%\n  - 原文句子：「Growth was 5%.」\n" in md and UNVERIFIED_LABEL not in md
+
+
+# The export shows summary_check_note by the same rule as the report detail (tests/test_api.py).
+
+def exported_notes(client: TestClient, rid: int) -> tuple[str, str]:
+    """The warnings of one report: in its .md and in metadata.csv."""
+    texts = zip_texts(export_zip(client))
+    return md_of(texts, rid), csv_rows(texts)[rid]["注意事項"]
+
+
+@pytest.mark.parametrize("phrase", ["1,500億美元", "USD 1,500.25 million", "新台幣 3 500 萬元", "12.5%至20%",
+                                    "3\n500 萬元"])
+def test_export_note_never_ends_inside_a_number_at_the_80_character_edge(client, phrase):
+    cases = {}
+    for rid, inside in enumerate(range(-1, len(phrase) + 2), 1):
+        lead = 80 - inside                                     # the 80th character falls at `inside`
+        quote = "營收如下，" + "前" * (lead - 5) + phrase + "，其後的說明文字。" + "後" * 40
+        add_report(client, rid, summary_check="needs_review", summary_check_note=stored_note([quote]),
+                   cited_numbers=json.dumps([{"number": "1", "quote": quote}]))
+        adopt(client, rid)
+        cases[rid] = (inside, quote)
+    texts = zip_texts(export_zip(client))
+    rows = csv_rows(texts)
+    for rid, (inside, quote) in cases.items():
+        for warnings in (md_of(texts, rid), rows[rid]["注意事項"]):
+            [shown] = re.findall(NOTE_PREFIX + "(.*?)」", warnings)
+            body = shown.removesuffix("…")
+            assert " ".join(quote.split()).startswith(body) and len(shown) <= 81, (inside, shown)
+            assert " ".join(phrase.split()) in body or not any(ch.isdigit() for ch in body), (inside, shown)
+            assert shown.endswith("…")
+
+
+@pytest.mark.parametrize("fragment", ["某段對不上的原文 1,5", "對不上的原文」；後半段營收 1,5"],
+                         ids=["plain", "holds the closing marks"])
+def test_export_note_fragment_without_its_stored_quote_is_left_out(client, fragment):
+    note = f"{NOTE_PREFIX}{fragment}」；摘要有 400 字，超過 300 字"
+    add_report(client, 1, summary_check="needs_review", summary_check_note=note,
+               cited_numbers=json.dumps([{"number": "1", "quote": "另一句引用。"}]))
+    adopt(client, 1)
+    for warnings in exported_notes(client, 1):
+        assert f"需人工確認（{NOTE_PREFIX}{LEFT_OUT}」；摘要有 400 字，超過 300 字）" in warnings
+        assert "1,5" not in warnings
+
+
+def test_export_has_no_total_limit_on_the_note(client):
+    quotes = [f"項目{i}的營收為{3000 + i}億元" + "述" * 100 + "。" for i in range(60)]
+    add_report(client, 1, summary_check="needs_review", summary_check_note=stored_note(quotes),
+               cited_numbers=json.dumps([{"number": "1", "quote": q} for q in quotes]))
+    adopt(client, 1)
+    for warnings in exported_notes(client, 1):
+        assert warnings.count(NOTE_PREFIX) == 60 and LEFT_OUT not in warnings
+
+
+@pytest.mark.parametrize("length, kept", [(50, True), (51, False), (1500, False)])
+def test_export_drops_a_long_number_value(client, length, kept):
+    number = "9" + "洩" * (length - 1)
+    quote = "公司營收達1,250億元。"
+    cited = [{"number": "1,250", "quote": quote}, {"number": number, "quote": quote}]
+    add_report(client, 1, summary_check="needs_review",
+               summary_check_note=f"數字「{number}」不在它的引用句裡",
+               cited_numbers=json.dumps(cited),
+               key_numbers=json.dumps([{"type": "金額", "value": c["number"], "quote": quote} for c in cited]))
+    adopt(client, 1)
+    texts = zip_texts(export_zip(client))
+    md, warnings = md_of(texts, 1), csv_rows(texts)[1]["注意事項"]
+    assert "- 金額｜1,250\n" in md                                        # the good item stays
+    assert (f"- 金額｜{number}\n" in md) is kept
+    assert (export.BAD_DATA in md, export.BAD_DATA in warnings) == (not kept, not kept)
+    shown = number if kept else LEFT_OUT
+    for text in (md, warnings):
+        assert f"數字「{shown}」不在它的引用句裡" in text
+    if not kept:
+        assert number[:51] not in "".join(texts.values())
 
 
 def test_export_flags(client):
