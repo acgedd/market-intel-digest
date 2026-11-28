@@ -85,6 +85,8 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.clock = clock
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
+    if settings.web_dist is not None:
+        app.add_middleware(routes_web.NoSlashRedirect)      # added first, so SecurityHeaders wraps it
     app.add_middleware(SecurityHeaders)
 
     @app.exception_handler(RequestValidationError)
