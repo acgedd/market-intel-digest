@@ -19,9 +19,11 @@ from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from mir.api.config import read_topic_names
+from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
+from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
@@ -30,7 +32,6 @@ from mir.settings import SHAREPOINT_SUBFOLDERS
 from mir.summarize import READERS, SNIPPET_LABEL
 
 PREVIEW_CHARS = 120
-MAX_SENTENCE_CHARS = 600          # a "sentence" without punctuation can be a whole table; cut around the number
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 TOPIC_PATTERN = r"^[A-Za-z]{1,4}-\d{1,3}$"
 DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
@@ -75,14 +76,6 @@ def _parse_date(value: str | None, name: str) -> date | None:
         raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
 
 
-def _clip(sentence: str | None, number: str) -> str | None:
-    if sentence is None or len(sentence) <= MAX_SENTENCE_CHARS:
-        return sentence
-    at = max(sentence.find(number), 0)
-    start = max(0, at - MAX_SENTENCE_CHARS // 2)
-    return ("…" if start else "") + sentence[start:start + MAX_SENTENCE_CHARS] + "…"
-
-
 def list_item(r: Report) -> dict:
     return {
         "id": r.id,
@@ -110,10 +103,64 @@ def list_item(r: Report) -> dict:
     }
 
 
+def _clipped(text: str | None, value: str) -> str | None:
+    """A source sentence or a quote as the detail shows it (display only)."""
+    return None if text is None else clip_quote(text, value, always_cut=True)
+
+
 def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: str | None, fields) -> dict:
-    return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": ai_quote,
-            "source_sentence": _clip(sentence, number), "found": sentence is not None,
+    return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": _clipped(ai_quote, number),
+            "source_sentence": _clipped(sentence, number),
+            "found": sentence is not None, "omitted": False, "omitted_reason": None,
             "places": [{"field": f, "text": t} for f, t in number_places(number, fields)]}
+
+
+# All source sentences and AI quotes in one detail together: at most this share of the stored full
+# text, and at most this many characters. A report with only a search snippet has no full text:
+# the second limit.
+EVIDENCE_PERCENT = 30
+EVIDENCE_MAX_CHARS = 2000
+EVIDENCE_OMITTED = "對照省略：請看原文連結"
+
+
+def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
+    """cited_numbers / key_numbers with each quote clipped like a source sentence."""
+    readable = [x for x in items if isinstance(x, dict) and short_value(x, value_key)]
+    if len(readable) != len(items):                    # text that cannot be limited is not returned
+        warnings.append(f"{field} 有無法讀取的項目，沒有顯示")
+    out = []
+    for x in readable:
+        quote = x.get("quote")
+        out.append({**x, "quote": _clipped(None if quote is None else str(quote), str(x.get(value_key, ""))),
+                    "omitted": False, "omitted_reason": None})
+    return out
+
+
+def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | None],
+                         quote_items: list[dict]) -> None:
+    """One limit for the whole detail. Filled in this order: source sentences as they come in the
+    article, then the AI's quotes of those numbers, then quote_items: cited_numbers, key_numbers
+    and the quotes in summary_check_note. The same string counts once. What no longer fits
+    becomes null and says so."""
+    limit = EVIDENCE_MAX_CHARS
+    if r.extracted_text:
+        limit = min(limit, len(r.extracted_text) * EVIDENCE_PERCENT // 100)
+    document = f"{r.title or ''}\n{r.extracted_text or r.snippet or ''}"
+    order = sorted(range(len(evidence)), key=lambda i: (
+        sentences[i] is None, 0 if sentences[i] is None else document.find(sentences[i])))
+    slots = [(evidence[i], key) for key in ("source_sentence", "ai_quote") for i in order]
+    slots += [(item, "quote") for item in quote_items]
+    shown: set[str] = set()
+    used = 0
+    for entry, key in slots:
+        text = entry[key]
+        if text is None or text in shown:
+            continue
+        if used + len(text) > limit:
+            entry.update({key: None, "omitted": True, "omitted_reason": EVIDENCE_OMITTED})
+            continue
+        shown.add(text)
+        used += len(text)
 
 
 def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str, str]]:
@@ -124,19 +171,27 @@ def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str
     return fields
 
 
-def number_evidence(r: Report, cited: list, fields: list[tuple[str, str]]) -> list[dict]:
-    """Every data number in the checked fields with its source sentence. Never the full text."""
+def number_evidence(r: Report, cited: list,
+                    fields: list[tuple[str, str]]) -> tuple[list[dict], list[str | None]]:
+    """Every data number in the checked fields with its source sentence, and those sentences as
+    they are in the article. The caller applies _limit_original_text before returning them."""
     source = r.extracted_text or r.snippet or ""
-    valid = [c for c in cited if isinstance(c, dict) and "number" in c]
-    out = []
+    valid = [c for c in cited if isinstance(c, dict) and "number" in c and short_value(c, "number")]
+    out, sentences = [], []
     for c in valid:
         number, quote = str(c["number"]), str(c.get("quote") or "")
         sentence = source_sentence(quote, source) if source and quote else None
+        if sentence is None and source:
+            # The AI copied its quote wrong, or gave none. found=false is shown as "the number is
+            # not in the source", so look for the number itself.
+            sentence = find_source_sentence(number, source, r.title)
         out.append(_evidence(number, True, quote or None, sentence, fields))
+        sentences.append(sentence)
     for number in uncited_numbers(fields, valid):
         sentence = find_source_sentence(number, source, r.title) if source else None
         out.append(_evidence(number, False, None, sentence, fields))
-    return out
+        sentences.append(sentence)
+    return out, sentences
 
 
 def detail_item(r: Report) -> dict:
@@ -144,20 +199,26 @@ def detail_item(r: Report) -> dict:
     cited = json_list(r.cited_numbers, "cited_numbers", warnings)
     key_points = json_list(r.key_points, "key_points", warnings)
     readers = json_list(r.readers, "readers", warnings)
+    evidence, sentences = number_evidence(r, cited, checked_fields(r, key_points, readers))
+    cited_shown = _quote_items(cited, "cited_numbers", "number", warnings)
+    keys_shown = _quote_items(json_list(r.key_numbers, "key_numbers", warnings), "key_numbers", "value",
+                              warnings)
+    note_texts, note_quotes = note_parts(r.summary_check_note or "", cited)
+    _limit_original_text(r, evidence, sentences, cited_shown + keys_shown + note_quotes)
     item = list_item(r)
     item.update({
         "publisher": r.publisher,
         "summary": r.summary,
         "key_points": key_points,
-        "key_numbers": json_list(r.key_numbers, "key_numbers", warnings),
-        "cited_numbers": cited,
+        "key_numbers": keys_shown,
+        "cited_numbers": cited_shown,
         "readers": readers,
         "reader_reason_flag": r.reader_reason_flag,
         "relevance_reason": r.relevance_reason,
         "filter_basis": r.filter_basis,
         "summary_basis": r.summary_basis,
         "summary_check": r.summary_check,
-        "summary_check_note": r.summary_check_note,
+        "summary_check_note": None if r.summary_check_note is None else join_note(note_texts, note_quotes),
         "category_note": r.category_note,
         "duplicate_reason": r.duplicate_reason,
         "date_status": r.date_status,
@@ -169,7 +230,7 @@ def detail_item(r: Report) -> dict:
         "summary_prompt_version": r.summary_prompt_version,
         "filter_prompt_version": r.filter_prompt_version,
     })
-    item["number_evidence"] = number_evidence(r, cited, checked_fields(r, key_points, readers))
+    item["number_evidence"] = evidence
     item["warnings"] = warnings
     return item
 
@@ -286,10 +347,11 @@ def report_filters(request: Request) -> dict:
             "warning": warning}
 
 
-def report_detail(report_id: int, request: Request) -> dict:
+def report_detail(report_id: BoundedId, request: Request) -> dict:
     """Everything about one report except its full text; number_evidence pairs each number with its source sentence."""
     with Session(request.app.state.engine) as session:
-        r = session.get(Report, report_id)
+        # below 1 there is no report; not asking also keeps huge negative numbers away from SQLite
+        r = session.get(Report, report_id) if report_id >= 1 else None
         if r is None:
             raise HTTPException(status_code=404, detail="找不到這篇報告")
         return detail_item(r)

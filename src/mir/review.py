@@ -338,16 +338,26 @@ def number_places(number: str, fields: list[tuple[str, str]]) -> list[tuple[str,
     return places
 
 
-_SOURCE_SPLIT = re.compile(r"(?<=[.!?。！？；])\s+|\n+")
+# Where a source sentence ends. 。！？； need no space after them (closing quotes and brackets stay
+# with their sentence); . ! ? only end one when a space or a new line follows.
+_SOURCE_END = re.compile(r"[。！？；｡]+[」』”’）)】》〉\"']*\s*|(?<=[.!?])\s+|\n+")
 UNCITED_TAG = "AI 沒列出引用"
+
+
+def _source_sentences(text: str):
+    start = 0
+    for m in _SOURCE_END.finditer(text):
+        yield text[start:m.end()].strip()
+        start = m.end()
+    yield text[start:].strip()
 
 
 def find_source_sentence(number: str, full_text: str, title: str | None = None) -> str | None:
     """First sentence of the title or stored full text holding the number as a whole piece."""
     wanted = _wanted(number)
-    for s in _SOURCE_SPLIT.split(f"{title or ''}\n{full_text or ''}"):
-        if s.strip() and _has(s, wanted):
-            return s.strip()
+    for s in _source_sentences(f"{title or ''}\n{full_text or ''}"):
+        if s and _has(s, wanted):
+            return s
     return None
 
 

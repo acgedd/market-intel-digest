@@ -103,14 +103,15 @@
 |---|---|---|
 | 1 | 已登入 | `401` |
 | 2 | 標頭 `X-MIR-Request` 的值是 `1`。別的來源的網頁要帶自訂標頭，瀏覽器會先詢問伺服器；本 API 不開 CORS，所以會被瀏覽器擋下 | `403 {"detail": "缺少安全標頭，請從儀表板操作"}` |
-| 3 | 有 `Origin` 標頭：它的「主機:連接埠」要等於請求的 `Host` 標頭，或完整值列在 `.env` 的 `ALLOWED_ORIGINS`。`Origin: null` 一律拒絕。沒有 `Origin` 但有 `Referer`：用同樣規則檢查 `Referer`。兩個都沒有：放行（第 2 項已經擋住瀏覽器的跨站請求） | `403 {"detail": "請求來源不符，已拒絕"}` |
+| 3 | 有 `Origin` 標頭：它的「主機:連接埠」要等於請求的 `Host` 標頭，或完整值列在 `.env` 的 `MIR_ALLOWED_ORIGINS`。`Origin: null` 一律拒絕。沒有 `Origin` 但有 `Referer`：用同樣規則檢查 `Referer`。兩個都沒有：放行（第 2 項已經擋住瀏覽器的跨站請求） | `403 {"detail": "請求來源不符，已拒絕"}` |
 | 4 | `Content-Type: application/json`（沿用 `require_json`） | `415` |
 
 - 只比對主機和連接埠，不比對 http／https，因為部署時代理伺服器可能在前面處理 https。
-- `ALLOWED_ORIGINS` 是新的可選 `.env` 欄位（逗號分隔，例如 `https://mir.example.com`），預設空白。只有代理伺服器改寫 `Host` 時才需要。不接受 `*`；格式錯就拒絕啟動。`.env.example` 加說明。
+- `MIR_ALLOWED_ORIGINS` 是新的可選 `.env` 欄位（逗號分隔，例如 `https://mir.example.com`），預設空白。只有代理伺服器改寫 `Host`、又沒有送可信任的 `X-Forwarded-Host` 時才需要。不接受 `*`；格式錯就拒絕啟動。`.env.example` 加說明。（2026-11-28 由 `ALLOWED_ORIGINS` 改名；還沒部署，不留舊名。）
 - 每次 `403` 都在伺服器日誌印一行警告（含路徑和收到的 Origin，不含 cookie）。
 - 本機開發用 Vite 轉發（`changeOrigin: false`），`Host` 和 `Origin` 都是 `127.0.0.1:5173`，不用設定。
-- 登入、登出維持原本行為，這次不改。
+- 登入、登出：s21 當時沒有改。2026-11-28 使用者決定也檢查 `Origin`：有 `Origin` 標頭就用第 3 項同一個比對函式，不通過回 `403`，而且在驗證密碼之前，不算登入失敗次數。沒有 `Origin` 就照舊處理。不要求 `X-MIR-Request`，不看 `Referer`。
+- 比對用的主機：平常是 `Host`。連線來源在 `TRUSTED_PROXIES` 清單裡，而且有 `X-Forwarded-Host`（代理記下的原始主機名稱）時，改用它；有多個值時取最右邊那個（我們的代理寫的）。寫入路由和登入、登出共用這個規則。
 
 **之後前端送寫入請求時必須：**
 
@@ -320,7 +321,7 @@ mir-export-20261128-030000Z.zip
 
 ### 6.3 每篇一個檔案（Markdown）
 
-內容只有：注意事項、標題、中繼資料（發布者、發布日期、來源網域、主題 ID、相關度、主要讀者、讀者分數、文件庫、子資料夾）、摘要、重點、關鍵數據（類型、數值、引用句，句子超過 600 字就截短）、原文連結。截短時用全形轉半形後的文字找數字位置，再對回原句。只有兩種情況才截：引用句裡有完整的數值；或數值裡的每個數字在引用句都剛好出現一次，而且全部放得進 600 字。其他情況（找不到、有兩個以上可能的位置、相距太遠）整句保留不截。引用句只有在這篇通過數字核對（`summary_check` 是 `ok`）時才標「原文句子」；其他情況（需人工確認、沒檢查過）一律標「AI 引用句（未通過原文核對，使用前請對照原文）」（硬性規則 2，2026-11-28 審查修正）。
+內容只有：注意事項、標題、中繼資料（發布者、發布日期、來源網域、主題 ID、相關度、主要讀者、讀者分數、文件庫、子資料夾）、摘要、重點、關鍵數據（類型、數值、引用句，句子超過 600 字就截短）、原文連結。截短時用全形轉半形後的文字找數字位置，再對回原句。只有兩種情況才截：引用句裡有完整的數值；或數值裡的每個數字在引用句都剛好出現一次，而且全部（連同單位）放得進 600 字。其他情況（找不到、有兩個以上可能的位置、相距太遠）整句保留不截。裁切只影響顯示，資料庫存的句子不變。匯出和報告詳細頁（`number_evidence` 的原文句子）共用 `export.clip_quote`。差別只有一點：詳細頁的句子是從全文找出來的，可能就是整篇全文，所以一律裁到 600 字加省略號以內（不確定位置時，以第一個像的位置為中心；找不到就取開頭）。任何裁切都不露出半個數字（2026-11-28）：數字連同正負號、括號、前後的貨幣（中英文）、千分位寫法（逗號、空格、撇號）、單位（英文不分大小寫、中文）和範圍（~、-、至、到、to）視為一個整體；切點落在它裡面或緊鄰的詞時，往內移到 40 字內最近的子句界線（後面接空白的英文標點、中文標點、括號、換行），沒有就把整組數字連同相鄰的詞拿掉。切點只會往內移，所以不會超過上限。清單沒列到的單位字，靠「連相鄰的詞一起拿掉」保護，只保護緊鄰的一個詞（中文最多 4 字）。引用句只有在這篇通過數字核對（`summary_check` 是 `ok`）時才標「原文句子」；其他情況（需人工確認、沒檢查過）一律標「AI 引用句（未通過原文核對，使用前請對照原文）」（硬性規則 2，2026-11-28 審查修正）。
 
 - 不放：`extracted_text`、搜尋摘要 `snippet` 欄位、下載的原檔、讀者理由、AI 引用的完整數字清單（硬性規則 3）。匯出查詢不讀 `extracted_text` 欄位。
 - 數據照資料庫原樣放，匯出時不產生新數字（硬性規則 2）。
@@ -381,12 +382,12 @@ UTF-8 加 BOM（讓 Excel 正確顯示中文），每篇一列，按編號排序
 | `src/mir/export.py` | 新增 | 安全檔名、Markdown、CSV、zip。純函式，不依賴 FastAPI |
 | `src/mir/api/routes_curate.py` | 新增 | 5 個路由、輸入格式驗證、匯出上限 |
 | `src/mir/api/security.py` | 修改 | CSRF 檢查函式 `require_same_origin`（第 3.2 節第 2、3 項） |
-| `src/mir/api/config.py` | 修改 | `ALLOWED_ORIGINS`、`write_busy_seconds`、匯出上限 |
+| `src/mir/api/config.py` | 修改 | `MIR_ALLOWED_ORIGINS`、`write_busy_seconds`、匯出上限 |
 | `src/mir/api/app.py` | 修改 | 寫入 engine、忙碌的 `503` 處理、註冊新路由 |
 | `src/mir/api/database.py` | 修改 | `REQUIRED_TABLES`、錯誤訊息、migrate 函式 |
 | `src/mir/api/cli.py`、`src/mir/__main__.py` | 修改 | `migrate` 子指令與說明文字 |
 | `src/mir/api/routes_reports.py` | 修改 | 只把篩選條件抽成共用函式，行為不變 |
-| `.env.example` | 修改 | `ALLOWED_ORIGINS` 說明（只放欄位名稱和說明） |
+| `.env.example` | 修改 | `MIR_ALLOWED_ORIGINS` 說明（只放欄位名稱和說明） |
 | `tests/test_curate_api.py` | 新增 | 第 9 節 |
 | `tests/test_api.py` | 修改 | 第 8 節 |
 
@@ -420,7 +421,7 @@ UTF-8 加 BOM（讓 Excel 正確顯示中文），每篇一列，按編號排序
 6. `test_write_needs_login`：沒登入、帶齊標頭，仍是 `401`，資料沒變。
 7. `test_write_without_custom_header_rejected`：缺標頭或值不是 `1` 回 `403`，資料沒變。
 8. `test_write_wrong_origin_rejected`（參數化）：外部網域、同主網域的另一個子網域、不同連接埠、`null`、只有錯誤的 `Referer`。回 `403`，資料沒變。
-9. `test_write_allowed_origins`（參數化）：Origin 等於 Host、列在 `ALLOWED_ORIGINS`、兩個標頭都沒有。回 `200`。
+9. `test_write_allowed_origins`（參數化）：Origin 等於 Host、列在 `MIR_ALLOWED_ORIGINS`、兩個標頭都沒有。回 `200`。
 10. `test_allowed_origins_setting_rejects_bad_values`：`*`、缺 http／https、含路徑時拒絕啟動。
 11. `test_write_needs_json`：表單或純文字回 `415`。
 
@@ -486,7 +487,7 @@ UTF-8 加 BOM（讓 Excel 正確顯示中文），每篇一列，按編號排序
 | 步驟 | 內容 | 完成標準 |
 |---|---|---|
 | S1 | 兩個 model、`LIBRARIES`、`check_schema`、`migrate` 指令 | 測試 1–5 和全部舊測試通過 |
-| S2 | CSRF 檢查、`ALLOWED_ORIGINS`、寫入 engine、`503`、`curation.py`、決定路由、歷史、動態紀錄、單篇狀態與歷史路由；改第 8 節舊測試（先加已完成的路由） | 決定路由的測試 6–15、21–27 和全部舊測試通過 |
+| S2 | CSRF 檢查、`MIR_ALLOWED_ORIGINS`、寫入 engine、`503`、`curation.py`、決定路由、歷史、動態紀錄、單篇狀態與歷史路由；改第 8 節舊測試（先加已完成的路由） | 決定路由的測試 6–15、21–27 和全部舊測試通過 |
 | S3 | 分類路由 | 測試 16–20 通過；6–11、14、21–23、25 擴到分類路由 |
 | S4 | 抽出共用篩選條件、挑選清單 | 測試 28–31、46 通過；舊清單測試全部通過 |
 | S5 | `export.py`：安全檔名、Markdown、CSV、zip | 測試 39 和純函式部分通過 |
@@ -503,7 +504,7 @@ UTF-8 加 BOM（讓 Excel 正確顯示中文），每篇一列，按編號排序
 - `STATUS.md`、`DECISIONS.md`：本計畫確認的決定。
 - 桌面 `MIR後端工具`：啟動前要先 `migrate` 開發用資料庫。
 - 前端任務：第 3.2 節的標頭、`api.ts` 加 `PUT`、`steps.ts` 加步驟名稱、用 `fetch` 下載匯出檔。
-- 部署任務：升級正式資料庫要跑 `migrate`；視代理伺服器決定要不要設 `ALLOWED_ORIGINS`。
+- 部署任務：升級正式資料庫要跑 `migrate`；視代理伺服器決定要不要設 `MIR_ALLOWED_ORIGINS`。
 
 ---
 
