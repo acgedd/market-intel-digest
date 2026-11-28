@@ -505,6 +505,68 @@ def test_bad_report_ids_are_422(client, rid):
     assert client.get(HISTORY_URL.format(rid)).status_code == 422
 
 
+MAX_ID = 9223372036854775807                 # the largest number SQLite can hold
+ID_ROUTES = [("GET", "/api/reports/{report_id}"),
+             ("PUT", "/api/reports/{report_id}/decision"),
+             ("PUT", "/api/reports/{report_id}/classification"),
+             ("GET", "/api/reports/{report_id}/curation")]
+ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}}
+
+
+def call_with_id(client, method: str, path: str, rid):
+    url = path.replace("{report_id}", str(rid))
+    if method == "GET":
+        return client.get(url)
+    return client.put(url, json=ID_BODIES[url.rsplit("/", 1)[-1]], headers=CSRF)
+
+
+def test_every_api_route_with_an_id_in_its_path_is_listed(client):
+    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it."""
+    found = {(method, route.path) for route in client.app.routes
+             if getattr(route, "path", "").startswith("/api/") and "{" in route.path
+             for method in route.methods}
+    assert found == set(ID_ROUTES)
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [MAX_ID + 1, 10 ** 30, "9" * 5000], ids=["max+1", "31 digits", "5000 digits"])
+def test_id_above_the_sqlite_maximum_is_422(client, mir_db, method, path, rid):
+    add_report(client, 1)
+    before = snapshot(mir_db)
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"].startswith("參數錯誤：report_id：")
+    assert snapshot(mir_db) == before and activity(client, "api_error") == []
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [999, MAX_ID])
+def test_id_in_range_but_missing_is_404(client, method, path, rid):
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告"}
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+def test_valid_id_still_works(client, method, path):
+    add_report(client, 1)
+    assert call_with_id(client, method, path, 1).status_code == 200
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [0, -1, -MAX_ID - 2, -10 ** 30], ids=["0", "-1", "below sqlite", "-31 digits"])
+def test_id_below_one_keeps_each_routes_answer(client, method, path, rid):
+    """Unchanged: the report detail says 404 (not found), the curation routes say 422."""
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == (404 if path == "/api/reports/{report_id}" else 422), r.text
+    assert activity(client, "api_error") == []
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+def test_id_bound_is_checked_after_login(make_client, method, path):
+    r = call_with_id(make_client(log_in=False), method, path, MAX_ID + 1)
+    assert r.status_code == 401
+
+
 def test_unknown_report_404(client, mir_db):
     """14."""
     before = snapshot(mir_db)
