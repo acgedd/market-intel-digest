@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from mir.api.timefmt import iso_date, iso_utc
+from mir.curation import FIELD_CATEGORY, FIELD_LIBRARY, effective_value
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
@@ -239,7 +240,8 @@ def _flags(r: Report, link: str | None) -> list[str]:
 
 
 def _entry(r: Report, row: ReportCuration) -> _Entry:
-    library, category = folder_names(row.user_library or r.library, row.user_category or r.category)
+    library, category = folder_names(effective_value(r, FIELD_LIBRARY, row.user_library),
+                                     effective_value(r, FIELD_CATEGORY, row.user_category))
     path = "/".join(check_segment(s) for s in (library, category, safe_filename(r.id, r.title)))
     link = safe_url(r.url)
     bad: list[str] = []

@@ -63,7 +63,7 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
     def pair(field: str) -> dict:
         user = getattr(row, f"user_{field}") if row else None
         auto = getattr(report, field)
-        return {"value": curation.effective(user, auto), "auto": auto, "user": user}
+        return {"value": curation.effective_value(report, field, user), "auto": auto, "user": user}
 
     return {
         "report_id": report.id,
@@ -99,7 +99,7 @@ def _describe_decision(result: curation.Result) -> str:
 
 def _describe_classification(result: curation.Result) -> str:
     return "; ".join(f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} "
-                     f"(effective: {curation.effective(c.new, getattr(result.report, c.field)) or '-'})"
+                     f"(effective: {curation.effective_value(result.report, c.field, c.new) or '-'})"
                      for c in result.changes)
 
 
@@ -166,9 +166,9 @@ def curation_reports(
     if not include_hidden:
         conds.append(or_(visible_condition(), adopted))
     if category:
-        conds.append(func.coalesce(ReportCuration.user_category, Report.category) == category)
+        conds.append(curation.effective_column(curation.FIELD_CATEGORY) == category)
     if library:
-        conds.append(func.coalesce(ReportCuration.user_library, Report.library) == library)
+        conds.append(curation.effective_column(curation.FIELD_LIBRARY) == library)
     if decision == DECISION_UNDECIDED:
         conds.append(ReportCuration.decision.is_(None))         # no row, or reverted to undecided
     elif decision:

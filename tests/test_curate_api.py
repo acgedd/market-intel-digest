@@ -540,14 +540,41 @@ def test_internal_only_cannot_move_to_public(client, mir_db):
     assert classify(client, {"library": "Internal Insight"}).status_code == 200
 
 
-def test_internal_only_cannot_revert_into_public(client, mir_db):
-    """20. Going back to an automatic value of Public source would publish it too."""
-    add_report(client, 1, internal_only=True, library="Public source")
-    assert classify(client, {"library": None}).status_code == 200         # nothing to revert: no change
-    classify(client, {"library": "Internal Insight"})
-    before = snapshot(mir_db)
-    assert classify(client, {"library": None}).status_code == 409
-    assert snapshot(mir_db) == before
+@pytest.mark.parametrize("auto", ["Public source", None, "Internal Insight"])
+def test_internal_only_is_never_in_public_source(client, mir_db, auto):
+    """An internal-only report is in Internal Insight whatever the automatic value says. The
+    stored automatic value is not changed, and reverting the client's choice stays safe."""
+    add_report(client, 1, title="internal", internal_only=True, library=auto)
+    state = client.get("/api/reports/1/curation").json()["curation"]
+    assert state["library"] == pair("Internal Insight", auto, None)
+    assert classify(client, {"library": "Internal Insight"}).status_code == 200
+    r = classify(client, {"library": None})
+    assert r.status_code == 200 and r.json()["curation"]["library"] == pair("Internal Insight", auto, None)
+    assert "library: Internal Insight -> auto (effective: Internal Insight)" in activity(client, "curate_classify")[-1].reason
+    adopt(client, 1)
+    assert ids(curation_list(client, library="Internal Insight")) == [1]
+    assert ids(curation_list(client, library="Public source")) == []
+    assert curation_list(client)["items"][0]["curation"]["library"]["value"] == "Internal Insight"
+    archive = export_zip(client)
+    assert sorted(archive.namelist()) == ["Internal Insight/Market Trend/0001_internal.md", "metadata.csv"]
+    texts = zip_texts(archive)
+    assert "- 文件庫：Internal Insight" in md_of(texts, 1)
+    assert (csv_rows(texts)[1]["文件庫"], csv_rows(texts)[1]["分類方式"]) == ("Internal Insight", "自動")
+    with Session(client.app.state.engine) as session:
+        assert session.get(db.Report, 1).library == auto
+
+
+def test_internal_only_overrides_an_older_public_choice(client):
+    """A report marked internal-only after the client chose Public source still stays internal."""
+    add_report(client, 1, title="later")
+    adopt(client, 1)
+    assert classify(client, {"library": "Public source"}).status_code == 200
+    set_report(client, 1, internal_only=True)
+    state = client.get("/api/reports/1/curation").json()["curation"]
+    assert state["library"] == pair("Internal Insight", "Public source", "Public source")
+    assert ids(curation_list(client, library="Public source")) == []
+    assert ids(curation_list(client, library="Internal Insight")) == [1]
+    assert "Internal Insight/Market Trend/0001_later.md" in export_zip(client).namelist()
 
 
 # ---------- S4: curation list, old read API ----------
