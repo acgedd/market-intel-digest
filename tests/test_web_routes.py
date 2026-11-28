@@ -6,6 +6,7 @@ Everything runs on a fake web/dist in tmp_path and a temporary database: no real
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import socket
 import threading
@@ -20,8 +21,9 @@ from starlette.routing import Mount
 
 from mir import db
 from mir.api.config import ApiConfigError, load_api_settings
-from tests.test_api import (ALLOWED_NON_API, PUBLIC_ROUTES, TEST_HASH, TEST_PEPPER, TEST_USER, WRITE_ROUTES,
-                            FakeClock, add_report, build_app, get_routes, login, make_settings, summarized)
+from tests.test_api import (ALLOWED_NON_API, PUBLIC_ROUTES, TEST_HASH, TEST_PASSWORD, TEST_PEPPER, TEST_USER,
+                            WRITE_ROUTES, FakeClock, add_report, build_app, get_routes, login, make_settings,
+                            summarized)
 
 MARKER = "ZZ-WEB-MODE-SECRET-4419"
 INDEX_HTML = (
@@ -250,9 +252,10 @@ def assert_blocked(status: int, body: str, path: str) -> None:
     assert '<div id="root">' not in body, path
 
 
-@pytest.fixture
-def live_web(web_app):
-    server = uvicorn.Server(uvicorn.Config(web_app, host="127.0.0.1", port=0, log_level="warning",
+@contextlib.contextmanager
+def running(app):
+    """A real uvicorn server on a free local port, set up like `python -m mir api`."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning",
                                            proxy_headers=False, server_header=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -261,9 +264,17 @@ def live_web(web_app):
         assert thread.is_alive() and time.monotonic() < deadline, "測試伺服器沒有啟動"
         time.sleep(0.02)
     port = server.servers[0].sockets[0].getsockname()[1]
-    yield port
-    server.should_exit = True
-    thread.join(timeout=10)
+    try:
+        yield port
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def live_web(web_app):
+    with running(web_app) as port:
+        yield port
 
 
 def raw_request(port: int, path: str, headers: dict | None = None) -> tuple[int, str, dict[str, str]]:
@@ -323,26 +334,79 @@ def test_trailing_slash_behind_a_tls_proxy_on_a_real_server(live_web):
         assert status == 404 and "location" not in got, f"{path} -> {status} {got.get('location')}"
 
 
-API_SLASH_REQUESTS = [
-    ("GET", "/api/health/"), ("GET", "/api/reports/"), ("GET", "/api/reports/1/"), ("GET", "/api/activity/"),
-    ("POST", "/api/auth/login/"), ("POST", "/api/auth/logout/"), ("GET", "/api/auth/me/"),
-    ("GET", "/api/"), ("GET", "/api/nothing/"), ("HEAD", "/api/health/"), ("GET", "/api/health//"),
-]
+# Under /api/ the rule holds with and without web mode: a redirect of POST /api/auth/login/ to an
+# http:// address would send the password again, unencrypted.
+ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+MODES = pytest.mark.parametrize("web_mode", [False, True], ids=["api-only", "web"])
 
 
-def test_api_trailing_slash_requests_behave_as_without_web_mode(mir_db_path, tmp_path, dist, clock_and_sleeps):
-    """The slash rule is for pages and files only: /api/ answers exactly as on main."""
-    answers = []
-    for i, web_dist in enumerate((None, dist)):
-        settings = make_settings(mir_db_path, tmp_path, web_dist=web_dist, auth_db_path=tmp_path / f"slash{i}.db")
-        with TestClient(build_app(settings, *clock_and_sleeps), follow_redirects=False) as c:
-            answers.append([(m, p, r.status_code, r.headers.get("location"), r.content, dict(r.headers))
-                            for m, p in API_SLASH_REQUESTS for r in [c.request(m, p)]])
-    assert answers[0] == answers[1]
-    by_request = {(m, p): (status, location) for m, p, status, location, _b, _h in answers[1]}
-    # main redirects these (Starlette's redirect_slashes); that stays
-    assert by_request["GET", "/api/health/"] == (307, "http://testserver/api/health")
-    assert by_request["POST", "/api/auth/login/"] == (307, "http://testserver/api/auth/login")
+def either_app(web_mode: bool, mir_db_path, tmp_path, dist, clock_and_sleeps):
+    settings = make_settings(mir_db_path, tmp_path, web_dist=dist if web_mode else None)
+    app = build_app(settings, *clock_and_sleeps)
+    add_report(app.state.engine, 1, **summarized(n=1))
+    return app
+
+
+def api_slash_paths(app) -> list[str]:
+    """Every API route with a slash added (so a new route is covered too), and odd spellings."""
+    routes = {r.path.replace("{report_id}", "1") for r in app.routes
+              if isinstance(r, APIRoute) and r.path.startswith("/api/")}
+    assert {"/api/auth/login", "/api/reports/1", "/api/curation/export", "/api/activity/stream"} <= routes
+    return sorted(path + "/" for path in routes) + [
+        "/api/", "/api/nothing/", "/api/health//", "/api/health%2F", "/api/reports/?page=1",
+        "/api/reports/filters//", "/api/reports/abc/", "/api/auth/login/?next=%2F"]
+
+
+@MODES
+@pytest.mark.parametrize("logged_in", [False, True], ids=["anon", "logged-in"])
+def test_api_trailing_slash_is_the_normal_404(web_mode, logged_in, mir_db_path, tmp_path, dist, clock_and_sleeps):
+    app = either_app(web_mode, mir_db_path, tmp_path, dist, clock_and_sleeps)
+    with TestClient(app, follow_redirects=False) as c:
+        if logged_in:
+            assert login(c).status_code == 204
+        normal = c.get("/api/nothing")
+        assert (normal.status_code, normal.json()) == (404, {"detail": "Not Found"})
+        for path in api_slash_paths(app):
+            for method in ALL_METHODS:
+                r = c.request(method, path)
+                assert r.status_code == 404, f"{method} {path} -> {r.status_code} {r.headers.get('location')}"
+                assert dict(r.headers) == dict(normal.headers), f"{method} {path}"     # so no Location
+                assert r.content == normal.content or method == "HEAD", f"{method} {path}"
+
+
+@MODES
+def test_api_trailing_slash_does_nothing(web_mode, mir_db_path, tmp_path, dist, clock_and_sleeps):
+    """A request with a slash never reaches its route: no login, logout, write or export."""
+    app = either_app(web_mode, mir_db_path, tmp_path, dist, clock_and_sleeps)
+    with TestClient(app, follow_redirects=False) as c:
+        r = c.post("/api/auth/login/", json={"username": TEST_USER, "password": TEST_PASSWORD})
+        assert r.status_code == 404 and "set-cookie" not in r.headers
+        assert c.get("/api/auth/me").status_code == 401
+        assert login(c).status_code == 204
+        assert c.post("/api/auth/logout/", json={}).status_code == 404
+        assert c.get("/api/auth/me").status_code == 200                      # still logged in
+        before = len(db.recent_activity(100, engine=app.state.engine))
+        for url, body in [("/api/reports/1/decision/", {"decision": "adopted"}),
+                          ("/api/reports/1/classification/", {"category": "Technology"})]:
+            assert c.put(url, json=body, headers={"X-MIR-Request": "1"}).status_code == 404
+        assert c.get("/api/curation/export/").status_code == 404
+        assert c.get("/api/reports/1/curation").json()["curation"]["decision"] == "undecided"
+        assert len(db.recent_activity(100, engine=app.state.engine)) == before
+
+
+@MODES
+def test_api_trailing_slash_behind_a_tls_proxy_on_a_real_server(web_mode, mir_db_path, tmp_path, dist,
+                                                                clock_and_sleeps):
+    app = either_app(web_mode, mir_db_path, tmp_path, dist, clock_and_sleeps)
+    proxy = {"Host": "mir.example.test", "X-Forwarded-Proto": "https"}
+    headers = {**proxy, **session_cookie(app)}
+    with running(app) as port:
+        for path in api_slash_paths(app):
+            status, body, got = raw_request(port, path, headers)
+            assert (status, body) == (404, '{"detail":"Not Found"}'), path
+            assert "location" not in got, f"{path} -> {got.get('location')}"
+        status, _body, got = raw_request(port, "/api/reports", headers)      # without the slash: as before
+        assert status == 200 and "location" not in got
 
 
 # ---------- HEAD (curl -I, uptime monitors) ----------
