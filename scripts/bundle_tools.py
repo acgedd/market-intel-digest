@@ -4,8 +4,13 @@
                                                           fail unless OUT may be (over)written: ends with .tar.gz,
                                                           its folder exists, and it is neither an input file nor
                                                           a file git tracks. Changes nothing
-  python scripts/bundle_tools.py copy-db SOURCE TARGET    copy the report database with SQLite's backup API,
-                                                          then require PRAGMA integrity_check = ok
+  python scripts/bundle_tools.py copy-db SOURCE TARGET [--migrate]
+                                                          copy the report database with SQLite's backup API,
+                                                          then require PRAGMA integrity_check = ok.
+                                                          --migrate (the bundle script): upgrade a temporary
+                                                          copy with "python -m mir.api migrate" first; SOURCE
+                                                          is never upgraded. Without it the structure stays
+                                                          (the server's backup before an update)
   python scripts/bundle_tools.py topic-names WORKBOOK OUT write the topic name file (ID and Chinese name of each
                                                           enabled topic; nothing else leaves the workbook)
   python scripts/bundle_tools.py pack OUT --archive A.tar [--archive B.tar] --folder DIR
@@ -21,7 +26,8 @@ every table of data/mir.db:
   (a) a key-shaped string (a key prefix followed by 8 or more key characters) always fails;
   (b) the bare prefix is allowed only on the two lines of src/mir/db.py that mask keys in the log.
 
-Standard library only, except topic-names, which reads the workbook with mir.keywords (openpyxl).
+Standard library only, except topic-names, which reads the workbook with mir.keywords (openpyxl), and
+copy-db --migrate, which needs the project's packages (it runs the API's migrate command).
 Exit code 1 on any problem. Found text is never printed, only where it is.
 """
 
@@ -39,7 +45,9 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC = PROJECT_ROOT / "src"
+sys.path.insert(0, str(SRC))
 
 from mir import topic_names  # noqa: E402
 
@@ -138,6 +146,49 @@ def copy_db(source: Path, target: Path) -> dict[str, int]:
     except BundleError:
         target.unlink(missing_ok=True)
         raise
+
+
+# ---------- database upgrade (only ever on a copy) ----------
+
+def migrate_copy(path: Path) -> None:
+    """Run "python -m mir.api migrate" on a temporary copy. The real database is never upgraded here:
+    a file inside the project folder is refused, and both settings migrate could take a path from
+    (MIR_DB_PATH, then DATABASE_URL) name the copy. .env does not override them."""
+    path = Path(path).resolve()
+    if path.is_relative_to(PROJECT_ROOT.resolve()):
+        raise BundleError(f"拒絕升級專案資料夾裡的資料庫（只能升級暫存資料夾裡的複本）：{path}")
+    if not path.is_file():
+        raise BundleError(f"找不到要升級的複本：{path}")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("MIR_DB_PATH", "DATABASE_URL")}
+    env |= {"MIR_DB_PATH": str(path), "DATABASE_URL": f"sqlite:///{path.as_posix()}",
+            "PYTHONPATH": str(SRC), "PYTHONUTF8": "1"}
+    done = subprocess.run([sys.executable, "-m", "mir.api", "migrate"], env=env, cwd=path.parent,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    print((done.stdout + done.stderr).rstrip(), flush=True)
+    if done.returncode != 0:
+        raise BundleError(f"資料庫複本升級失敗（python -m mir.api migrate 結束代碼 {done.returncode}）：\n"
+                          f"{(done.stdout + done.stderr).strip()}")
+    if f"資料庫：{path}" not in done.stdout.splitlines():
+        raise BundleError(f"migrate 沒有說它升級的是這個複本：{path}")
+
+
+def copy_migrated_db(source: Path, target: Path) -> dict[str, int]:
+    """The database for the first launch: SOURCE copied, upgraded to the current structure and copied
+    again. migrate writes its own backup next to the database it upgrades, so it works in a folder of
+    its own, and only the finished single file reaches TARGET."""
+    from mir.api.database import pending_changes
+
+    target = Path(target).resolve()
+    with tempfile.TemporaryDirectory(prefix="mir-bundle-db-") as work:
+        upgraded = Path(work) / "mir.db"
+        copy_db(source, upgraded)
+        migrate_copy(upgraded)
+        counts = copy_db(upgraded, target)
+    left = pending_changes(target)
+    if left:
+        target.unlink(missing_ok=True)
+        raise BundleError(f"升級後的複本還缺：{'、'.join(left)}")
+    return counts
 
 
 # ---------- topic names ----------
@@ -376,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     copy = sub.add_parser("copy-db")
     copy.add_argument("source")
     copy.add_argument("target")
+    copy.add_argument("--migrate", action="store_true")
     names = sub.add_parser("topic-names")
     names.add_argument("workbook")
     names.add_argument("out")
@@ -392,8 +444,10 @@ def main(argv: list[str] | None = None) -> int:
             check_out_path(Path(args.out), [Path(p) for p in args.input], Path(args.tracked_root))
             return 0
         if args.command == "copy-db":
-            counts = copy_db(Path(args.source), Path(args.target))
-            print(f"資料庫複製完成，integrity_check = ok；reports {counts['reports']} 筆，"
+            make_copy = copy_migrated_db if args.migrate else copy_db
+            counts = make_copy(Path(args.source), Path(args.target))
+            upgraded = "，複本已升級到目前的結構" if args.migrate else ""
+            print(f"資料庫複製完成，integrity_check = ok{upgraded}；reports {counts['reports']} 筆，"
                   f"activity_log {counts['activity_log']} 筆")
             return 0
         if args.command == "topic-names":

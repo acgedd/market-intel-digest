@@ -7,13 +7,15 @@
   of deploy/ again at the bundle root (run.sh, post-restart.sh, .env.server.example), a freshly
   built web/dist/, data/topic_names.json (topic ID and Chinese name, taken from the keyword
   workbook, which itself never goes in) and, for the first launch only, a copy of one report
-  database as data/mir.db (SQLite backup API, then PRAGMA integrity_check = ok).
+  database as data/mir.db (SQLite backup API; the copy, never the original, is upgraded with
+  "python -m mir.api migrate"; then PRAGMA integrity_check = ok).
   .env, login databases, other databases, uploads/, output/ and data/backups/ never go in; the
   finished file is checked and the script fails if one does. Works in Windows PowerShell 5.1.
 
 .PARAMETER DbPath
   First launch: the report database to ship. Required on purpose: there is no default. On the
-  user's PC the real database is mir.db in the project root. It is only read, never changed.
+  user's PC the real database is mir.db in the project root. It is only read, never changed or
+  upgraded: the upgrade happens to the copy that goes into the bundle.
 
 .PARAMETER CodeOnly
   Update: build a bundle without any database, so that unpacking it cannot overwrite the database
@@ -123,8 +125,9 @@ try {
         Write-Host "[1/4] 只換程式：不放任何資料庫；做主題名稱檔"
     }
     else {
-        Write-Host "[1/4] 複製資料庫（SQLite backup API，再做 integrity_check），做主題名稱檔：$DbPath"
-        Invoke-Tool '複製資料庫' $PythonExe @($tools, 'copy-db', $DbPath, (Join-Path $staging 'files\data\mir.db'))
+        Write-Host "[1/4] 複製資料庫（SQLite backup API）、升級複本、做 integrity_check，再做主題名稱檔：$DbPath"
+        # --migrate upgrades a temporary copy only; -DbPath is never upgraded.
+        Invoke-Tool '複製並升級資料庫' $PythonExe @($tools, 'copy-db', $DbPath, (Join-Path $staging 'files\data\mir.db'), '--migrate')
     }
     Invoke-Tool '主題名稱檔' $PythonExe @($tools, 'topic-names', $KeywordsPath,
         (Join-Path $staging 'files\data\topic_names.json'))
