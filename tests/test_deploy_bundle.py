@@ -125,24 +125,41 @@ def test_pack_refuses_the_same_file_twice(tmp_path):
     assert not (tmp_path / "bundle.tar.gz").exists()
 
 
-def test_tracked_files_that_go_into_the_bundle_have_no_key_like_strings(tmp_path):
+def test_tracked_files_that_go_into_the_bundle_pass_the_key_scan(tmp_path):
     """Fails early, not only when the bundle is built. Looks at the committed HEAD, like the bundle script.
-    tests/ and docs/memory/ stay out of the bundle (.gitattributes export-ignore)."""
+    tests/, docs/ and CLAUDE.md stay out of the bundle (.gitattributes export-ignore)."""
     archive = tmp_path / "head.tar"
     subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD"], check=True)
     with tarfile.open(archive) as tar:
         files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
-    assert "src/mir/api/app.py" in files and "requirements.txt" in files
-    assert not [n for n in files if n.startswith(("tests/", "docs/memory/"))]
-    assert [n for n, data in files.items() if bundle_tools.KEY_LIKE.search(data)] == []
+    for name in ("src/mir/api/app.py", "requirements.txt", "README.md", ".env.example"):
+        assert name in files
+    assert not [n for n in files if n.startswith(("tests/", "docs/")) or n.endswith("CLAUDE.md")]
+    scan = bundle_tools.Scan()
+    for name, data in files.items():
+        scan.add(name, data, name=name)
+    assert scan.key_like == []
+    # the only bare prefixes are the two masking patterns in db.py
+    assert [(hit.where, hit.allowed) for hit in scan.literals] == [("src/mir/db.py", True)] * 2
 
 
 # ---------- bundle check ----------
 
+def database_bytes(*values: str, page_size: int = 4096) -> bytes:
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.execute(f"PRAGMA page_size = {page_size}")
+        con.execute("CREATE TABLE reports (id INTEGER PRIMARY KEY, extracted_text TEXT)")
+        con.executemany("INSERT INTO reports (extracted_text) VALUES (?)", [(v,) for v in values])
+        con.commit()
+        return con.serialize()
+
+
 def good_entries() -> dict[str, tuple[bytes, int]]:
-    names = ["requirements.txt", ".env.example", ".env.server.example", ".gitignore", "src/mir/api/routes_web.py",
-             "web/dist/index.html", "web/dist/assets/index-a1.js", "web/dist/assets/index-b2.css", "data/mir.db"]
+    names = ["requirements.txt", "README.md", ".env.example", ".env.server.example", ".gitignore",
+             "src/mir/api/routes_web.py", "web/dist/index.html", "web/dist/assets/index-a1.js",
+             "web/dist/assets/index-b2.css"]
     entries = {name: (b"x\n", 0o644) for name in names}
+    entries["data/mir.db"] = (database_bytes("plain report text"), 0o644)
     for name in SHELL_FILES:
         entries[name] = (b"#!/bin/sh\necho ok\n", 0o755)
     return entries
@@ -167,7 +184,7 @@ def test_check_accepts_a_good_bundle(tmp_path):
     ".env", "web/.env", ".env.local", "deploy/.env.production", "auth.db", "data/auth.db", "mir.db",
     "data/backups/x.db", "src/old.sqlite", "data/mir.db-wal", "data/MIR_keywords.xlsx", "data/notes.txt",
     "uploads/a.pdf", "output/review.md", "docs/requirements/a.md", "docs/competition/a.pdf",
-    "docs/Confidential/a.txt", "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config",
+    "docs/planning/a.md", "tests/test_a.py", "CLAUDE.md", "web/CLAUDE.md", "docs/Confidential/a.txt", "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config",
     "server.log", "server.pid", "old/mir-bundle.tar.gz", "../outside.txt", "/etc/passwd",
 ])
 def test_check_refuses_forbidden_files(name, tmp_path):
@@ -186,17 +203,76 @@ def test_check_finds_key_like_strings_without_printing_them(prefix, where, tmp_p
     assert all(secret not in p and "Ab3dEf6h" not in p for p in problems)
 
 
-def test_check_allows_the_bare_prefix_used_by_the_masking_code(tmp_path):
-    """db.py holds the masking patterns themselves; a prefix without key characters is not a key."""
-    text = ("sk-" + "ant-[A-Za-z0-9_]+ and " + "tv" + "ly- keys").encode()
-    entries = good_entries() | {"src/mir/db.py": (text, 0o644)}
+def masking_code(*lines: bytes) -> bytes:
+    return b"_SECRET_PATTERNS = [\n" + b"".join(b"    " + line + b"\n" for line in lines) + b"]\n"
+
+
+def test_check_allows_only_the_two_masking_lines_in_db_py(tmp_path):
+    entries = good_entries() | {"src/mir/db.py": (masking_code(*bundle_tools.ALLOWED_LITERAL_LINES), 0o644)}
     report = bundle_tools.check_bundle(make_tar(tmp_path / "ok.tar.gz", entries))
     assert report.problems == []
-    assert report.bare_prefix_files == ["src/mir/db.py"]
+    assert [(h.where, h.line, h.allowed) for h in report.literals] == [("src/mir/db.py", 2, True),
+                                                                       ("src/mir/db.py", 3, True)]
+
+
+FIRST, SECOND = bundle_tools.ALLOWED_LITERAL_LINES
+
+
+@pytest.mark.parametrize("where, text", [
+    ("src/mir/llm.py", masking_code(FIRST)),                              # the same line in another file
+    ("src/mir/db.py", masking_code(FIRST, FIRST)),                        # a second copy of an allowed line
+    ("src/mir/db.py", masking_code(SECOND + b"  # note")),                # the line with something added
+    ("README.md", b"keys start with " + bundle_tools.BARE_PREFIXES[1] + b"\n"),
+    ("web/dist/assets/index-a1.js", b"const hint = '" + bundle_tools.BARE_PREFIXES[0] + b"';\n"),
+])
+def test_check_refuses_every_other_bare_prefix(where, text, tmp_path):
+    entries = good_entries() | {where: (text, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(where in p and "開頭字樣" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("prefix", ["sk-" + "ant-", "tv" + "ly-"])
+def test_check_reads_database_values_even_when_the_raw_file_hides_a_key(prefix, tmp_path):
+    """SQLite splits a long value across pages: the key is then not one run of bytes in the file."""
+    secret = prefix + "Ab3dEf6h" * 4
+    for tail in range(400, 1000):                  # page breaks are counted from the end of the value
+        raw = database_bytes("a" * 600 + " " + secret + " " + "b" * tail, page_size=512)
+        if not bundle_tools.KEY_LIKE.search(raw):
+            break
+    else:
+        pytest.fail("could not build a database whose raw bytes hide the key")
+    entries = good_entries() | {"data/mir.db": (raw, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any("reports.extracted_text" in p and "像 API key" in p for p in problems), problems
+    assert all("Ab3dEf6h" not in p for p in problems)
+
+
+def test_scan_database_counts_tables_and_text_values(tmp_path):
+    path = tmp_path / "mir.db"
+    path.write_bytes(database_bytes("one", "two"))
+    scan, tables = bundle_tools.scan_database(path)
+    assert tables == 1 and scan.problems() == []
+    assert scan.items >= 2 + 3                    # two report texts, and the schema text in sqlite_master
+
+
+def test_check_refuses_a_database_it_cannot_read(tmp_path):
+    entries = good_entries() | {"data/mir.db": (b"not a database" * 100, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any("無法掃描" in p for p in problems), problems
+
+
+def test_scan_tree_looks_at_every_unpacked_file(tmp_path):
+    secret = "tv" + "ly-" + "Ab3dEf6h" * 4
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / ".hidden").write_text(secret, encoding="utf-8")
+    (tmp_path / "plain.txt").write_text("x", encoding="utf-8")
+    scan = bundle_tools.scan_tree(tmp_path)
+    assert scan.items == 2 and scan.key_like == ["a/b/.hidden"]
 
 
 @pytest.mark.parametrize("missing", ["run.sh", "post-restart.sh", ".env.server.example", "requirements.txt",
-                                     "web/dist/index.html", "data/mir.db", "web/dist/assets/index-a1.js"])
+                                     "README.md", ".env.example", "web/dist/index.html", "data/mir.db",
+                                     "web/dist/assets/index-a1.js"])
 def test_check_requires_the_needed_files(missing, tmp_path):
     entries = good_entries()
     del entries[missing]
@@ -205,8 +281,10 @@ def test_check_requires_the_needed_files(missing, tmp_path):
 
 @pytest.mark.parametrize("data, mode", [(b"#!/bin/sh\r\necho ok\r\n", 0o755), (b"#!/bin/sh\necho ok\n", 0o644)])
 def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
-    entries = good_entries() | {"run.sh": (data, mode)}
-    assert any("run.sh" in p for p in bundle_tools.check_bundle(make_tar(tmp_path / "b.tar.gz", entries)).problems)
+    for name in ("run.sh", "deploy/run.sh"):
+        entries = good_entries() | {name: (data, mode)}
+        problems = bundle_tools.check_bundle(make_tar(tmp_path / "b.tar.gz", entries)).problems
+        assert any(p.startswith(name + "：") for p in problems), problems
 
 
 # ---------- server files ----------

@@ -5,10 +5,15 @@
   python scripts/bundle_tools.py pack OUT --archive A.tar [--archive B.tar] --folder DIR
                                                           write OUT (tar.gz): the entries of the git
                                                           archives plus the files of DIR
-  python scripts/bundle_tools.py check BUNDLE.tar.gz      fail if the bundle holds a forbidden file or a
-                                                          key-like string, or lacks a needed file
+  python scripts/bundle_tools.py check BUNDLE.tar.gz      fail if the bundle holds a forbidden file or lacks a
+                                                          needed file, or fails the key scan
 
-Standard library only. Exit code 1 on any problem. A found key is never printed, only the file name.
+Key scan (lead and user decision, 2026-11-28), over every file in the bundle and over every text value in
+every table of data/mir.db:
+  (a) a key-shaped string (a key prefix followed by 8 or more key characters) always fails;
+  (b) the bare prefix is allowed only on the two lines of src/mir/db.py that mask keys in the log.
+
+Standard library only. Exit code 1 on any problem. Found text is never printed, only where it is.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import re
 import sqlite3
 import sys
 import tarfile
+import tempfile
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -25,17 +31,23 @@ from pathlib import Path, PurePosixPath
 DB_IN_BUNDLE = "data/mir.db"
 REQUIRED_TABLES = ("reports", "activity_log")
 SHELL_FILES = ("run.sh", "post-restart.sh")
-REQUIRED_FILES = (*SHELL_FILES, ".env.server.example", "requirements.txt", "src/mir/api/routes_web.py",
-                  "web/dist/index.html", DB_IN_BUNDLE)
+REQUIRED_FILES = (*SHELL_FILES, ".env.server.example", ".env.example", "README.md", "requirements.txt",
+                  "src/mir/api/routes_web.py", "web/dist/index.html", DB_IN_BUNDLE)
 REQUIRED_PATTERNS = (r"web/dist/assets/[^/]+\.js", r"web/dist/assets/[^/]+\.css")
 ALLOWED_ENV_NAMES = (".env.example", ".env.server.example")
 FORBIDDEN_FOLDERS = ("uploads", "output", "node_modules", ".venv", ".git", "__pycache__", "Confidential")
-FORBIDDEN_PREFIXES = ("docs/requirements/", "docs/competition/")
+# The server needs none of these; .gitattributes export-ignore keeps them out of git archive.
+FORBIDDEN_PREFIXES = ("docs/", "tests/")
+FORBIDDEN_BASENAMES = ("CLAUDE.md",)
 DATABASE_NAME = re.compile(r"\.(db|sqlite|sqlite3)(-wal|-shm|-journal)?$", re.IGNORECASE)
 FORBIDDEN_SUFFIXES = (".xlsx", ".log", ".pid", ".tar", ".tar.gz", ".tgz")
 # A real key has many characters after the prefix. The bare prefix appears in the code that masks keys.
 BARE_PREFIXES = (b"sk-" + b"ant-", b"tv" + b"ly-")
 KEY_LIKE = re.compile(b"(?:" + b"|".join(BARE_PREFIXES) + rb")[A-Za-z0-9_\-]{8,}")
+BARE = re.compile(b"|".join(BARE_PREFIXES))
+# The only lines that may hold a bare prefix: the patterns that mask keys. File and whole line must match.
+REDACTION_FILE = "src/mir/db.py"
+ALLOWED_LITERAL_LINES = tuple(b're.compile(r"' + prefix + rb'[A-Za-z0-9_\-]+"),' for prefix in BARE_PREFIXES)
 
 
 class BundleError(Exception):
@@ -127,13 +139,95 @@ def pack(out: Path, archives: list[Path], folder: Path) -> int:
     return len(seen)
 
 
+# ---------- key scan ----------
+
+@dataclass(frozen=True)
+class Literal:
+    where: str                  # file name, or "table.column row N" for a database value
+    line: int
+    allowed: bool
+
+
+@dataclass
+class Scan:
+    """Result of scanning one area. `items` counts the files or values looked at."""
+    items: int = 0
+    key_like: list[str] = field(default_factory=list)
+    literals: list[Literal] = field(default_factory=list)
+
+    def add(self, where: str, data: bytes, *, name: str | None = None) -> None:
+        """Scan one file or value. `name` is the path in the bundle, when the data is a file."""
+        self.items += 1
+        if not BARE.search(data):
+            return
+        if KEY_LIKE.search(data):
+            self.key_like.append(where)
+        used: set[bytes] = set()                       # each allowed line counts once
+        for number, line in enumerate(data.split(b"\n"), 1):
+            found = len(BARE.findall(line))
+            if not found:
+                continue
+            text = line.strip()
+            allowed = (name == REDACTION_FILE and found == 1 and text in ALLOWED_LITERAL_LINES
+                       and text not in used)
+            used.add(text)
+            self.literals += [Literal(where, number, allowed)] * found
+
+    def problems(self) -> list[str]:
+        out = [f"{where}：有像 API key 的字串（不印出內容）" for where in self.key_like]
+        out += [f"{hit.where}：第 {hit.line} 行有 key 的開頭字樣，只允許 {REDACTION_FILE} 的兩行遮蔽規則"
+                for hit in self.literals if not hit.allowed]
+        return out
+
+
+def scan_database(path: Path) -> tuple[Scan, int]:
+    """Every value of every column of every table (and the schema text). SQLite can split a long value
+    across pages, so a scan of the raw file alone can miss a string. Returns (scan, number of tables)."""
+    scan = Scan()
+    with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as con:
+        con.text_factory = bytes                      # also reads text that is not valid UTF-8
+        tables = [row[0].decode("utf-8") for row in
+                  con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        for table in ["sqlite_master", *tables]:
+            quoted = table.replace('"', '""')
+            cursor = con.execute(f'SELECT * FROM "{quoted}"')
+            columns = [item[0] for item in cursor.description]
+            for number, row in enumerate(cursor, 1):
+                for column, value in zip(columns, row):
+                    if isinstance(value, bytes):      # TEXT and BLOB values
+                        scan.add(f"{table}.{column} 第 {number} 筆", value)
+    return scan, len(tables)
+
+
+def scan_tree(folder: Path) -> Scan:
+    """Every file below `folder`, for example an unpacked bundle."""
+    scan = Scan()
+    for path in sorted(Path(folder).rglob("*")):
+        if path.is_file():
+            name = path.relative_to(folder).as_posix()
+            scan.add(name, path.read_bytes(), name=name)
+    return scan
+
+
+def _database_problems(data: bytes) -> list[str]:
+    """Problems found in the values of a database held in memory."""
+    with tempfile.TemporaryDirectory(prefix="mir-bundle-scan-") as folder:
+        copy = Path(folder) / "scan.db"
+        copy.write_bytes(data)
+        try:
+            scan, _tables = scan_database(copy)
+        except sqlite3.Error as exc:
+            return [f"{DB_IN_BUNDLE}：讀不出資料表內容，無法掃描（{exc}）"]
+    return [f"{DB_IN_BUNDLE} 的 {problem}" for problem in scan.problems()]
+
+
 # ---------- bundle check ----------
 
 @dataclass
 class Report:
     files: int = 0
     problems: list[str] = field(default_factory=list)
-    bare_prefix_files: list[str] = field(default_factory=list)     # information only
+    literals: list[Literal] = field(default_factory=list)     # every bare prefix found in a file
 
 
 def forbidden_reason(name: str) -> str | None:
@@ -145,8 +239,8 @@ def forbidden_reason(name: str) -> str | None:
         return ".env 檔（可能有密碼或 key）"
     if any(part in FORBIDDEN_FOLDERS for part in parts[:-1]):
         return "不該打包的資料夾"
-    if name.startswith(FORBIDDEN_PREFIXES):
-        return "客戶或主辦單位的內部文件"
+    if name.startswith(FORBIDDEN_PREFIXES) or base in FORBIDDEN_BASENAMES:
+        return "伺服器用不到的檔案（客戶文件、工作紀錄、測試）"
     if name != DB_IN_BUNDLE and DATABASE_NAME.search(base):
         return f"資料庫檔（只能有 {DB_IN_BUNDLE}）"
     if parts[0] == "data" and name != DB_IN_BUNDLE:
@@ -158,6 +252,7 @@ def forbidden_reason(name: str) -> str | None:
 
 def check_bundle(bundle: Path) -> Report:
     report = Report()
+    scan = Scan()
     seen: set[str] = set()
     with tarfile.open(bundle, "r:*") as tar:
         for member in tar:
@@ -175,19 +270,19 @@ def check_bundle(bundle: Path) -> Report:
                 report.problems.append(f"{name}：不是一般檔案（連結或特殊檔）")
                 continue
             data = tar.extractfile(member).read()
-            if KEY_LIKE.search(data):
-                report.problems.append(f"{name}：內容有像 API key 的字串（不印出內容）")
-            elif any(prefix in data for prefix in BARE_PREFIXES):
-                report.bare_prefix_files.append(name)
-            if name in SHELL_FILES:
+            scan.add(name, data, name=name)
+            if name == DB_IN_BUNDLE:
+                report.problems += _database_problems(data)
+            if name.endswith(".sh"):
                 if member.mode & 0o777 != 0o755:
                     report.problems.append(f"{name}：權限要是 755，現在是 {member.mode & 0o777:o}")
                 if b"\r" in data:
                     report.problems.append(f"{name}：換行要是 LF，現在有 CR")
+    report.problems += scan.problems()
+    report.literals = scan.literals
     report.problems += [f"缺少檔案：{name}" for name in REQUIRED_FILES if name not in seen]
     report.problems += [f"缺少前端建置檔：{pattern}" for pattern in REQUIRED_PATTERNS
                         if not any(re.fullmatch(pattern, name) for name in seen)]
-    report.bare_prefix_files.sort()
     return report
 
 
@@ -224,15 +319,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"失敗：{exc}", file=sys.stderr)
         return 1
     print(f"打包檔共 {report.files} 個檔案")
-    if report.bare_prefix_files:
-        print("只有 key 開頭字樣、後面不是 key 的檔案（遮蔽程式與說明文字，正常）："
-              + "、".join(report.bare_prefix_files))
+    for hit in report.literals:
+        verdict = "允許（遮蔽規則）" if hit.allowed else "不允許"
+        print(f"key 開頭字樣：{hit.where} 第 {hit.line} 行，{verdict}")
     if report.problems:
         print(f"檢查沒有通過，{len(report.problems)} 個問題：", file=sys.stderr)
         for problem in report.problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    print("檢查通過：沒有禁止的檔案，沒有像 API key 的字串")
+    print("檢查通過：沒有禁止的檔案；像 API key 的字串 0（含資料庫各欄位）；開頭字樣只在允許的遮蔽規則")
     return 0
 
 

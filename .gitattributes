@@ -2,7 +2,9 @@
 *.sh text eol=lf
 deploy/.env.server.example text eol=lf
 
-# Left out of the deployment bundle (git archive): the server runs no tests and needs no work notes.
-# Old test data and notes there hold fake key-like strings, which the bundle check refuses.
+# Left out of the deployment bundle (git archive): the server needs no tests, documents or work notes,
+# and some of them hold fake key-like strings or the bare key prefixes, which the bundle check refuses.
+# Note: this applies to every git archive of this repository, including a source ZIP download.
 tests export-ignore
-docs/memory export-ignore
+docs export-ignore
+CLAUDE.md export-ignore

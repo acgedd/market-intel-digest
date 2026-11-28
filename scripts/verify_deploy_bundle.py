@@ -108,29 +108,115 @@ def check_script_fails_loudly(work: Path, seed: dict) -> None:
         stray.unlink()
 
 
-def scan_bundle(bundle: Path) -> None:
-    report = bundle_tools.check_bundle(bundle)
+LEFT_OUT = ("tests", "docs", "CLAUDE.md")       # not shipped: the server must work without them
+
+
+def find_gnu_tar() -> Path | None:
+    """The GNU tar that comes with Git for Windows, or one on PATH (the server uses GNU tar)."""
+    candidates = []
+    git = shutil.which("git")
+    if git:
+        candidates += [base / "usr" / "bin" / "tar.exe" for base in Path(git).resolve().parents]
+    if shutil.which("tar"):
+        candidates.append(Path(shutil.which("tar")))
+    for tar in candidates:
+        if tar.is_file():
+            version = subprocess.run([str(tar), "--version"], capture_output=True, text=True, timeout=30)
+            if "GNU tar" in version.stdout:
+                return tar
+    return None
+
+
+def check_modes_names_and_line_endings(bundle: Path, unpacked: Path, work: Path) -> None:
     with tarfile.open(bundle) as tar:
-        members, literal = {}, []
-        for member in tar:
-            if not member.isfile():
-                continue
-            members[member.name] = member
-            if any(p in tar.extractfile(member).read() for p in bundle_tools.BARE_PREFIXES):
-                literal.append(member.name)
-    names = list(members)
-    env_files = [n for n in names if Path(n).name.startswith(".env")
-                 and Path(n).name not in bundle_tools.ALLOWED_ENV_NAMES]
-    databases = [n for n in names if bundle_tools.DATABASE_NAME.search(n)]
+        members = list(tar)
+        shell = [m for m in members if m.name.endswith(".sh")]
+        unix_text = [m for m in members if m.name.endswith((".sh", ".env.server.example"))]
+        ok(not any("\\" in m.name for m in members), "打包檔的路徑有反斜線")
+        ok({"run.sh", "post-restart.sh"} <= {m.name for m in shell}, "缺少 .sh")
+        for member in shell:
+            ok(member.mode == 0o755, f"{member.name} 權限是 {member.mode:o}")
+            # the mode a Linux extraction with the safe "data" filter would set
+            ok(tarfile.data_filter(member, str(unpacked)).mode == 0o755, f"{member.name} 解壓後權限")
+        for member in unix_text:
+            ok(b"\r" not in tar.extractfile(member).read(), f"{member.name} 有 CR")
+        files = {m.name for m in members if m.isfile()}
+    say(f"  路徑都用斜線；{'、'.join(sorted(m.name for m in shell))}：權限 755（data filter 解壓後也是 755）；"
+        f"{len(unix_text)} 個伺服器檔案換行都是 LF")
+
+    gnu = find_gnu_tar()
+    if gnu is None:
+        say("  注意：這台電腦沒有 GNU tar，沒有做 GNU tar 解壓測試")
+        return
+    target = work / "gnu"
+    target.mkdir()
+    env = os.environ | {"PATH": str(gnu.parent) + os.pathsep + os.environ.get("PATH", "")}
+
+    def run_tar(*args: str) -> str:
+        done = subprocess.run([str(gnu), "--force-local", *args], env=env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+        ok(done.returncode == 0 and not done.stderr.strip(), f"GNU tar 失敗：{done.returncode} {done.stderr}")
+        return done.stdout
+
+    run_tar("-xzf", bundle.as_posix(), "-C", target.as_posix())
+    extracted = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
+    ok(extracted == files, f"GNU tar 解出的檔案不一樣：{sorted(extracted ^ files)[:5]}")
+    listing = {line.split()[-1]: line.split()[0] for line in run_tar("-tvzf", bundle.as_posix()).splitlines()}
+    for member in shell:
+        ok(listing[member.name] == "-rwxr-xr-x", f"GNU tar 看到的權限：{member.name} {listing[member.name]}")
+    say(f"  GNU tar（Git for Windows 附的版本，不是在 Linux 上）解壓：沒有任何警告，{len(extracted)} 個檔案一致，"
+        ".sh 顯示 -rwxr-xr-x")
+
+
+def scan_bundle(bundle: Path, work: Path) -> None:
+    report = bundle_tools.check_bundle(bundle)
     ok(report.problems == [], f"打包檔檢查有問題：{report.problems}")
-    ok(env_files == [], f".env 檔：{env_files}")
-    ok(not any(Path(n).name == "auth.db" for n in names), "有 auth.db")
+    unpacked = work / "scan"
+    with tarfile.open(bundle) as tar:
+        tar.extractall(unpacked, filter="data")
+
+    names = sorted(p.relative_to(unpacked).as_posix() for p in unpacked.rglob("*") if p.is_file())
+    bad = {n: bundle_tools.forbidden_reason(n) for n in names if bundle_tools.forbidden_reason(n)}
+    ok(bad == {}, f"解壓後有禁止的檔案：{bad}")
+    env_files = [n for n in names if Path(n).name.startswith(".env")]
+    databases = [n for n in names if bundle_tools.DATABASE_NAME.search(n)]
+    ok(env_files == [".env.example", ".env.server.example", "deploy/.env.server.example"], f".env 檔：{env_files}")
     ok(databases == ["data/mir.db"], f"資料庫檔：{databases}")
-    for name in ("run.sh", "post-restart.sh"):
-        ok(members[name].mode == 0o755, f"{name} 權限")
-    say(f"  {len(names)} 個檔案；像 API key 的字串 0；.env（兩個範本除外）0；auth.db 0；資料庫只有 data/mir.db")
-    say("  含開頭字樣但後面不是 key 的檔案（遮蔽程式與說明文字）：" + ("、".join(sorted(literal)) or "無"))
-    say("  run.sh、post-restart.sh：權限 755")
+    ok(not any(n.startswith(("uploads/", "output/", "data/backups/")) for n in names), "有 uploads/output/backups")
+    ok(not any((unpacked / name).exists() for name in LEFT_OUT), "tests/、docs/ 或 CLAUDE.md 還在")
+    ok((unpacked / "README.md").is_file() and (unpacked / ".env.example").is_file(), "缺 README.md 或 .env.example")
+    say(f"  解壓後 {len(names)} 個檔案；tests/、docs/、CLAUDE.md 都不在；README.md、.env.example 在")
+    say(f"  .env 只有範本（{'、'.join(env_files)}）；資料庫只有 data/mir.db（沒有 auth.db）；"
+        "uploads/、output/、data/backups/ 都沒有")
+
+    database = unpacked / "data" / "mir.db"
+    everything = bundle_tools.scan_tree(unpacked)
+    raw = bundle_tools.Scan()
+    raw.add("data/mir.db（原始位元組）", database.read_bytes())
+    values, tables = bundle_tools.scan_database(database)
+    dist = bundle_tools.scan_tree(unpacked / "web" / "dist")
+    ok(everything.items == len(names), "掃描的檔案數不對")
+    ok(tables >= 2 and values.items > 0, "沒有掃到資料表內容")
+    ok(dist.items >= 3, "web/dist 沒有掃到")
+    areas = (
+        (f"解壓後的全部檔案（{everything.items} 個）", everything),
+        (f"data/mir.db 原始位元組（{database.stat().st_size} bytes）", raw),
+        (f"data/mir.db 全部資料表的文字欄位（{tables} 個資料表加結構，{values.items} 個值）", values),
+        (f"web/dist/ 全部檔案（{dist.items} 個）", dist),
+    )
+    say("  掃描結果（像 key 的字串 / 開頭字樣：允許、不允許）：")
+    for label, scan in areas:
+        allowed = sum(hit.allowed for hit in scan.literals)
+        say(f"    {label}：像 key {len(scan.key_like)} / 允許 {allowed}、不允許 {len(scan.literals) - allowed}")
+        ok(scan.key_like == [], f"{label} 有像 key 的字串：{scan.key_like}")
+        ok(all(hit.allowed for hit in scan.literals), f"{label} 有不允許的開頭字樣：{scan.problems()}")
+    say("  開頭字樣出現的全部位置：")
+    for hit in everything.literals:
+        say(f"    {hit.where} 第 {hit.line} 行（遮蔽規則，允許）")
+    ok([(hit.where, hit.allowed) for hit in everything.literals] == [(bundle_tools.REDACTION_FILE, True)] * 2,
+       f"開頭字樣應該只有 db.py 的兩行：{everything.literals}")
+    ok(raw.literals == [] and values.literals == [] and dist.literals == [], "資料庫或 web/dist 有開頭字樣")
+    check_modes_names_and_line_endings(bundle, unpacked, work)
 
 
 def server_env(app_dir: Path) -> dict[str, str]:
@@ -276,8 +362,8 @@ def verify(work: Path, seed: dict, bundle: Path | None, browser: bool) -> None:
         for line in done.stdout.splitlines():
             if "integrity_check" in line or line.startswith("完成"):
                 say("  " + line)
-    say("[3] 掃描打包檔")
-    scan_bundle(bundle)
+    say("[3] 解壓後掃描，檢查權限和換行")
+    scan_bundle(bundle, work)
 
     say("[4] 解壓到新的暫存資料夾，建立全新虛擬環境，安裝 requirements.txt")
     app_dir = work / "server" / "mir"
@@ -295,6 +381,8 @@ def verify(work: Path, seed: dict, bundle: Path | None, browser: bool) -> None:
     say("  run.sh、post-restart.sh 換行是 LF；pip install 完成")
 
     say(f"[5] 啟動伺服器（{HOST}:{PORT}，正式模式；本機 http 測試所以 COOKIE_SECURE=false）")
+    ok(not any((app_dir / name).exists() for name in LEFT_OUT), "伺服器資料夾裡不該有 tests/、docs/、CLAUDE.md")
+    say("  伺服器資料夾裡沒有 tests/、docs/、CLAUDE.md")
     write_env(app_dir, seed)
     log = app_dir / "server.log"
     with socket.socket() as probe:
