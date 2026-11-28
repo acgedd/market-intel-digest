@@ -190,7 +190,11 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 - API：新路由用 `app.add_api_route` 直接掛在 app 上（新版 FastAPI 的 include_router 會把路由藏起來，路由清單測試看不到）；資料路由一律加 `Depends(require_session)`。不加 StaticFiles、不開 CORS、不回傳 `extracted_text`。
-- 寫入路由：依序 `require_session`、`require_same_origin`（標頭 `X-MIR-Request: 1`，Origin／Referer 要等於 Host 或在 `ALLOWED_ORIGINS`）、`require_json`；用寫入專用 engine（`BEGIN IMMEDIATE`，等不到鎖回 503）；修改和歷史在同一交易；每次寫入寫動態紀錄。新增寫入路由要同步改 `tests/test_api.py` 的寫入路由清單測試。
+- 寫入路由：依序 `require_session`、`require_same_origin`（標頭 `X-MIR-Request: 1`，Origin／Referer 要等於 Host 或在 `MIR_ALLOWED_ORIGINS`；Host 只有連線來自 `TRUSTED_PROXIES` 時才用 X-Forwarded-Host）、`require_json`；用寫入專用 engine（`BEGIN IMMEDIATE`，等不到鎖回 503）；修改和歷史在同一交易；每次寫入寫動態紀錄。新增寫入路由要同步改 `tests/test_api.py` 的寫入路由清單測試。
+- 登入、登出：先做同一個 Origin 檢查再驗帳密（不用 `X-MIR-Request`）；被 403 擋的不計入 IP 鎖定；沒帶 Origin 照常處理。
+- 帶編號的參數（路徑、查詢參數、`Last-Event-ID` 標頭）一律用 `mir.api.ids`（`ReportId`、`BoundedId`、`header_id`）：超過 SQLite 整數上限回 422（標頭則忽略），範圍內找不到回 404。
+- `/api/` 網址結尾多斜線一律 404，不轉址。
+- 報告詳細頁的原文衍生文字（原文對照句子、`ai_quote`、`cited_numbers`／`key_numbers` 的 quote、檢查備註裡的引用片段）共用一個上限：全文 30% 且最多 2,000 字（只有搜尋片段的報告只套 2,000 字），相同字串算一次；放不下的標 `omitted`，前端顯示灰字「對照省略：請看原文連結」，紅字只給原文真的找不到的數字。截短一律用 `export.py` 的共用函式，數字整段保留或整段丟掉；詳細頁和匯出用同一套。超過 50 字的 number／value 當成壞資料不輸出。
 - 自動分類不被人工值覆蓋：人工值只存在 `report_curation`，pipeline 只寫 `reports`。
 - 部署包：`tests/`、`docs/`、`CLAUDE.md` 由打包腳本的排除清單排除（不用 .gitattributes export-ignore）。完整 key 樣式必須 0 筆；`sk-ant-`、`tvly-` 開頭字串只准出現在 `db.py` 的兩行遮蔽規則。伺服器更新只換程式，不覆蓋伺服器資料庫。
 - API 回傳時間一律 ISO 8601 帶時區（`mir.api.timefmt.iso_utc`，結尾 `Z`）；只有日期的欄位回 `YYYY-MM-DD`。
