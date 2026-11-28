@@ -442,6 +442,149 @@ def test_login_needs_json(client):
     assert r.status_code == 415
 
 
+# ---------- login and logout: the Origin check (user decision 2026-11-28) ----------
+
+BAD_ORIGIN_BODY = {"detail": "請求來源不符，已拒絕"}
+FOREIGN = {"Origin": "https://evil.example"}
+PROXY_NET = (ipaddress.ip_network("10.0.0.0/8"),)
+FROM_PROXY = ("10.0.0.5", 5000)
+
+
+def auth_rows(settings) -> tuple[list, list]:
+    """(login_attempts, auth_events) rows of auth.db."""
+    con = sqlite3.connect(settings.auth_db_path)
+    try:
+        return (con.execute("SELECT ip, success FROM login_attempts ORDER BY id").fetchall(),
+                con.execute("SELECT event FROM auth_events ORDER BY id").fetchall())
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                   # no Origin (not a browser): as before
+    {"Origin": "http://testserver"},
+    {"Origin": "https://testserver"},                     # a proxy may end https
+    {"Origin": "http://testserver:80"},
+    {"Referer": "https://evil.example/page"},             # no Origin: login does not look at Referer
+])
+def test_login_and_logout_pass_with_same_or_no_origin(client, headers):
+    assert login(client, headers=headers).status_code == 204       # no X-MIR-Request needed
+    assert client.post("/api/auth/logout", json={}, headers=headers).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://other.testserver", "http://testserver:9999",
+                                    "http://testserver@evil.example", "ftp://testserver", "null", "",
+                                    "http://[broken"])
+def test_login_foreign_origin_rejected_before_the_password(client, settings, capsys, monkeypatch, origin):
+    from mir.api import routes_auth
+    checked = []
+    monkeypatch.setattr(routes_auth, "verify_password", lambda *a: checked.append(a) or True)
+    r = login(client, headers={"Origin": origin})                  # the right name and password
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+    assert "set-cookie" not in r.headers
+    assert checked == [] and auth_rows(settings) == ([], [])
+    assert "/api/auth/login" in capsys.readouterr().err            # never silent
+
+
+def test_rejected_origins_never_count_as_failed_logins(client, app, settings, sleeps):
+    for _ in range(6):                                             # one more than the per-IP limit
+        assert login(client, password="wrong-password-123", headers=FOREIGN).status_code == 403
+    assert auth_rows(settings) == ([], [])
+    assert login(client).status_code == 204                        # not locked
+    for _ in range(60):                                            # more than the global limit of 50
+        assert login(client, password="wrong-password-123", headers=FOREIGN).status_code == 403
+    assert app.state.auth.global_failures() == 0
+    assert login(client).status_code == 204
+    assert sleeps == []                                            # no global slow-down
+    attempts, events = auth_rows(settings)
+    assert [ok for _ip, ok in attempts] == [1, 1]
+    assert events == [("login_ok",), ("login_ok",)]
+
+
+def test_foreign_origin_is_403_even_while_locked(client, settings):
+    for _ in range(5):
+        login(client, password="wrong-password-123")
+    before = auth_rows(settings)
+    assert login(client, headers=FOREIGN).status_code == 403       # not 429
+    assert auth_rows(settings) == before                           # and no "locked" row
+
+
+@pytest.mark.parametrize("url", ["/api/auth/login", "/api/auth/logout"])
+@pytest.mark.parametrize("kwargs, content_type", [
+    ({"content": b"username=a"}, "text/plain"),
+    ({"data": {"username": "a"}}, None),
+    ({"json": {"unexpected": 1}}, None),
+])
+def test_origin_is_checked_before_content_type_and_body(client, url, kwargs, content_type):
+    headers = FOREIGN | ({"Content-Type": content_type} if content_type else {})
+    r = client.post(url, headers=headers, **kwargs)
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+
+
+def test_logout_foreign_origin_keeps_the_session(client, settings):
+    assert login(client).status_code == 204
+    before = auth_rows(settings)
+    r = client.post("/api/auth/logout", json={}, headers=FOREIGN)
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+    assert "set-cookie" not in r.headers                           # the cookie is not cleared
+    assert client.get("/api/auth/me").status_code == 200
+    assert auth_rows(settings) == before
+
+
+def test_login_allowed_origins_fallback(mir_db, tmp_path, clock, sleeps):
+    app = build_app(make_settings(mir_db, tmp_path, allowed_origins=("https://mir.example.com",)), clock, sleeps)
+    allowed = {"Origin": "https://mir.example.com"}
+    with TestClient(app) as c:
+        assert login(c, headers=allowed).status_code == 204
+        assert c.post("/api/auth/logout", json={}, headers=allowed).status_code == 204
+        for origin in ("http://mir.example.com", "https://other.example.com"):   # the list includes the scheme
+            assert login(c, headers={"Origin": origin}).status_code == 403
+
+
+def proxy_client(mir_db, tmp_path, clock, sleeps, networks=PROXY_NET, peer=FROM_PROXY) -> TestClient:
+    return TestClient(build_app(make_settings(mir_db, tmp_path, trusted_proxies=networks), clock, sleeps), client=peer)
+
+
+@pytest.mark.parametrize("forwarded_host, origin, status", [
+    ("mir.example.com", "https://mir.example.com", 204),
+    ("MIR.example.com:443", "https://mir.example.com", 204),
+    ("mir.example.com", "https://evil.example", 403),
+    ("mir.example.com", "http://testserver", 403),                       # it replaces Host
+    ("evil.example, mir.example.com", "https://mir.example.com", 204),   # right-most: added by our proxy
+    ("evil.example, mir.example.com", "https://evil.example", 403),
+    ("mir.example.com,", "https://mir.example.com", 403),                # right-most is empty: refuse
+    ("", "http://testserver", 403),
+])
+def test_forwarded_host_from_trusted_proxy(mir_db, tmp_path, clock, sleeps, forwarded_host, origin, status):
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        headers = {"Origin": origin, "X-Forwarded-Host": forwarded_host}
+        assert login(c, headers=headers).status_code == status
+        assert c.post("/api/auth/logout", json={}, headers=headers).status_code == status
+
+
+def test_forwarded_host_on_two_header_lines_takes_the_last(mir_db, tmp_path, clock, sleeps):
+    lines = [("X-Forwarded-Host", "evil.example"), ("X-Forwarded-Host", "mir.example.com")]
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        assert login(c, headers=[("Origin", "https://evil.example"), *lines]).status_code == 403
+        assert login(c, headers=[("Origin", "https://mir.example.com"), *lines]).status_code == 204
+
+
+def test_trusted_proxy_without_forwarded_host_uses_host(mir_db, tmp_path, clock, sleeps):
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        assert login(c, headers={"Origin": "http://testserver"}).status_code == 204
+
+
+@pytest.mark.parametrize("networks, peer", [((), FROM_PROXY), (PROXY_NET, ("198.51.100.9", 5000))],
+                         ids=["no-trusted-proxies", "other-peer"])
+def test_forwarded_host_ignored_from_untrusted_peer(mir_db, tmp_path, clock, sleeps, networks, peer):
+    with proxy_client(mir_db, tmp_path, clock, sleeps, networks, peer) as c:
+        forged = {"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example"}
+        assert login(c, headers=forged).status_code == 403
+        ignored = {"Origin": "http://testserver", "X-Forwarded-Host": "evil.example"}
+        assert login(c, headers=ignored).status_code == 204
+
+
 def test_docs_need_login(client):
     """5. (section 4) and decision 3."""
     assert client.get("/docs").status_code == 401

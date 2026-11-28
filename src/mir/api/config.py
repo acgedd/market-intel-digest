@@ -11,7 +11,8 @@ mode: without an account the API does not start.
   MIR_SESSION_PEPPER        random string, at least 32 characters (hash-password prints one)
   COOKIE_SECURE             false on this computer (http), true when deployed (https). Default true
   DOCS_ENABLED              /docs and /openapi.json (login required). false = switched off. Default true
-  TRUSTED_PROXIES           proxy IPs or networks whose X-Forwarded-For is believed. Default: none
+  TRUSTED_PROXIES           proxy IPs or networks whose X-Forwarded-For and X-Forwarded-Host are
+                            believed. Default: none
   MIR_DB_PATH               report database the API reads (default: DATABASE_URL, else mir.db)
   MIR_AUTH_DB_PATH          login database (default: data/auth.db)
   MIR_WEB_DIST              production mode: folder of the built front end (web/dist). The API then also
@@ -21,8 +22,9 @@ mode: without an account the API does not start.
                             filters then take the Chinese topic names from it and never read the keyword
                             workbook. Relative = from the project root. A missing or wrong file stops the API.
                             Default empty: names come from the keyword workbook in data/
-  ALLOWED_ORIGINS           extra origins allowed to send writes. Only needed behind a proxy that
-                            changes the Host header. Default: none (Origin must match Host)
+  MIR_ALLOWED_ORIGINS       extra origins allowed to log in, log out and save changes. Only needed
+                            behind a proxy that changes the Host header and sends no trusted
+                            X-Forwarded-Host. Default: none (the Origin header must match the host)
 """
 
 from __future__ import annotations
@@ -78,7 +80,7 @@ def host_port(netloc: str, scheme: str) -> str:
     return netloc.removesuffix(f":{port}") if port else netloc
 
 
-def parse_origins(raw: str, name: str = "ALLOWED_ORIGINS") -> tuple[str, ...]:
+def parse_origins(raw: str, name: str = "MIR_ALLOWED_ORIGINS") -> tuple[str, ...]:
     """Comma separated origins (scheme://host[:port]). No wildcard, path, query or user name."""
     origins = []
     for part in (p.strip() for p in raw.split(",")):
@@ -159,7 +161,7 @@ class ApiSettings:
     topic_names_path: Path | None = None     # None = topic names come from the keyword workbook
 
     # write API (s21)
-    allowed_origins: tuple[str, ...] = ()    # extra origins allowed to send writes (proxy that rewrites Host)
+    allowed_origins: tuple[str, ...] = ()    # extra origins for login, logout and writes (proxy that rewrites Host)
     write_busy_seconds: float = 5.0          # wait this long for mir.db's write lock, then 503
     export_max_reports: int = MAX_REPORTS    # export zip limits (413 above them); tests lower them
     export_max_bytes: int = MAX_BYTES        # all files together, before compression
@@ -223,7 +225,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         cookie_secure=parse_bool(env, "COOKIE_SECURE", True),
         docs_enabled=parse_bool(env, "DOCS_ENABLED", True),
         trusted_proxies=parse_networks(get("TRUSTED_PROXIES")),
-        allowed_origins=parse_origins(get("ALLOWED_ORIGINS")),
+        allowed_origins=parse_origins(get("MIR_ALLOWED_ORIGINS")),
         db_path=Path(raw_db).expanduser().resolve() if raw_db else None,
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
         web_dist=parse_project_path(get("MIR_WEB_DIST")),
