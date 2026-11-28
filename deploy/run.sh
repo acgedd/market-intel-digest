@@ -1,7 +1,8 @@
 #!/bin/sh
 # Start the MIR server (dashboard + API) in the foreground. Output is appended to ~/mir/server.log.
 # Running it again while the server is up does nothing. post-restart.sh runs it in the background.
-#   Stop the server:  kill "$(cat ~/mir/server.pid)"
+#   To stop the server use the "stop the server" block of the deployment steps (section 6): it kills
+#   the process in server.pid only when its command line shows it is this server.
 # One worker. "python -m mir api" starts uvicorn with proxy_headers=False: only TRUSTED_PROXIES in .env
 # decides when X-Forwarded-For is believed.
 #
