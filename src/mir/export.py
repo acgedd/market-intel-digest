@@ -395,6 +395,15 @@ def clip_quote(quote: str, value: str, *, always_cut: bool = False) -> str:
     return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
 
 
+def clip_head(text: str, limit: int) -> str:
+    """The first `limit` characters at most, then "…". Like clip_quote it never shows part of a
+    number, so it needs the whole text, not an already cut piece. For display only."""
+    if len(text) <= limit:
+        return text
+    numbers, halos = _number_phrases(text)
+    return text[:_safe_cut(text, limit, -1, 0, numbers, halos)] + "…"
+
+
 def csv_cell(value: object) -> str:
     """A spreadsheet runs a cell that starts with = + - @ (a tab or new line can hide it), so
     such a cell gets a leading apostrophe."""

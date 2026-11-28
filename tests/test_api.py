@@ -1088,6 +1088,89 @@ def test_cited_number_that_is_not_in_the_text_is_not_found(authed, app, number):
     assert evidence["found"] is False and evidence["source_sentence"] is None and evidence["omitted"] is False
 
 
+# --- summary_check_note repeats the first 80 characters of each quote that failed the check ---
+
+NOTE_PREFIX = "引用句不在原文中：「"
+LEFT_OUT = "（內容省略）"
+
+
+def stored_note(quotes: list[str]) -> str:
+    """The note exactly as summarize.py stores it, for quotes that are not in the source."""
+    from types import SimpleNamespace
+    from mir.summarize import check_numbers
+    output = SimpleNamespace(summary="", key_points=[], readers=[],
+                             cited_numbers=[SimpleNamespace(number="1", quote=q) for q in quotes])
+    return "；".join(check_numbers(output, "no such text"))
+
+
+def noted_report(app, quotes: list[str], article: str = "", note: str | None = None, rid: int = 1) -> None:
+    add_report(app.state.engine, rid, extracted_text=article or "述" * 7000, status="summarized",
+               summary="摘要", summary_basis="full_text", summary_check="needs_review",
+               cited_numbers=_json([{"number": "1", "quote": q} for q in quotes]),
+               summary_check_note=stored_note(quotes) if note is None else note)
+
+
+@pytest.mark.parametrize("phrase", ["1,500億美元", "USD 1,500.25 million", "新台幣 3 500 萬元", "12.5%至20%"])
+def test_note_never_ends_inside_a_number_at_the_80_character_edge(authed, app, phrase):
+    for rid, inside in enumerate(range(-1, len(phrase) + 2), 1):
+        lead = 80 - inside                                     # the 80th character falls at `inside`
+        quote = "營收如下，" + "前" * (lead - 5) + phrase + "，其後的說明文字。" + "後" * 40
+        noted_report(app, [quote], rid=rid)
+        note = authed.get(f"/api/reports/{rid}").json()["summary_check_note"]
+        assert note.startswith(NOTE_PREFIX) and note.endswith("」"), note
+        shown = note[len(NOTE_PREFIX):-1]
+        body = shown.removesuffix("…")
+        assert quote.startswith(body) and len(shown) <= 81, (inside, shown)
+        assert phrase in body or not any(ch.isdigit() for ch in body), (inside, shown)
+        assert shown.endswith("…")                             # the quote goes on after what is shown
+
+
+def test_note_keeps_a_short_quote_and_the_other_messages(authed, app):
+    short = "原文沒有的「引用」；營收 1,500 億元。"             # has the note's own punctuation in it
+    note = stored_note([short]) + "；數字「9」不在原文中；讀者沒有評分：PM"
+    noted_report(app, [short], note=note)
+    assert authed.get("/api/reports/1").json()["summary_check_note"] == note
+
+
+def test_note_without_quotes_is_unchanged(authed, app):
+    noted_report(app, [], note="數字 3 在原文找不到")
+    assert authed.get("/api/reports/1").json()["summary_check_note"] == "數字 3 在原文找不到"
+
+
+def test_note_fragment_without_its_stored_quote_is_left_out(authed, app):
+    """Where it was cut cannot be known without the whole quote."""
+    note = NOTE_PREFIX + "某段對不上的原文 1,5」；摘要有 400 字，超過 300 字；" + NOTE_PREFIX + "沒有結尾 12"
+    noted_report(app, ["另一句引用。"], note=note)
+    shown = authed.get("/api/reports/1").json()["summary_check_note"]
+    assert shown == NOTE_PREFIX + LEFT_OUT + "」；摘要有 400 字，超過 300 字；" + NOTE_PREFIX + LEFT_OUT + "」"
+
+
+@pytest.mark.parametrize("in_article", [True, False], ids=["from the article", "invented"])
+def test_note_fragments_share_the_limit(authed, app, in_article):
+    """60 failed quotes: every message stays, the quoted text stays within the limit."""
+    import re
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 120) for i in range(60)]
+    article = "".join(parts) if in_article else "述" * 7200
+    noted_report(app, parts, article)
+    body = authed.get("/api/reports/1").json()
+    note = body["summary_check_note"]
+    assert note.count(NOTE_PREFIX) == 60 and LEFT_OUT in note
+    fragments = {f for f in re.findall(NOTE_PREFIX + "(.*?)」", note) if f != LEFT_OUT}
+    assert sum(map(len, set(quote_strings(body)) | fragments)) <= 2000
+    assert len(note) < 2000 + 60 * 25
+
+
+def test_note_fragments_are_filled_after_everything_else(authed, app):
+    wanted = chinese_sentence("公司營收達1,250億元", 60)
+    article = wanted + "述" * 139 + "。"                                       # 200 characters: 60 allowed
+    invented = "原文沒有的引用" * 4
+    article_report(app, article, "營收 1,250 億元", summary_check_note=stored_note([invented]),
+                   cited_numbers=_json([{"number": "1,250", "quote": wanted}]))
+    body = authed.get("/api/reports/1").json()
+    assert body["number_evidence"][0]["source_sentence"] == body["cited_numbers"][0]["quote"] == wanted
+    assert body["summary_check_note"] == NOTE_PREFIX + LEFT_OUT + "」"
+
+
 def test_english_sentence_split_is_unchanged():
     """A full stop, ! or ? still only ends an English sentence when a space or line follows."""
     from mir.review import find_source_sentence
