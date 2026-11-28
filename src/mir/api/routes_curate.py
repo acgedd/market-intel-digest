@@ -13,7 +13,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.orm import Session, defer
@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, defer
 from mir import curation, export
 from mir.api.database import write_session
 from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, CategoryName, ReaderName,
-                                    RelevanceLevel, filter_conditions, json_list, list_item,
+                                    RelevanceLevel, ReportId, filter_conditions, json_list, list_item,
                                     visible_condition)
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
@@ -36,7 +36,6 @@ STEP_CLASSIFY = "curate_classify"
 STEP_EXPORT = "export"
 NOTHING_TO_EXPORT = "還沒有採用任何報告，沒有東西可以匯出"
 
-ReportId = Annotated[int, Path(ge=1, le=2 ** 63 - 1)]       # larger numbers do not fit SQLite
 LibraryName = Literal[LIBRARIES]
 
 

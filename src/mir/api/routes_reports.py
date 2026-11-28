@@ -14,7 +14,7 @@ import sys
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
@@ -38,6 +38,12 @@ DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
 RelevanceLevel = Literal["高", "中", "低", "無關"]
 ReaderName = Literal["業務", "研發", "PM", "主管"]
 CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"]
+
+# Every report id in an API path uses one of these two, so a number SQLite cannot hold
+# (it would raise an error: 500) is answered with 422.
+MAX_ID = 2 ** 63 - 1
+BoundedId = Annotated[int, Path(le=MAX_ID)]            # below 1 is the route's business
+ReportId = Annotated[int, Path(ge=1, le=MAX_ID)]
 
 
 # ---------- helpers ----------
@@ -279,10 +285,11 @@ def report_filters(request: Request) -> dict:
             "warning": warning}
 
 
-def report_detail(report_id: int, request: Request) -> dict:
+def report_detail(report_id: BoundedId, request: Request) -> dict:
     """Everything about one report except its full text; number_evidence pairs each number with its source sentence."""
     with Session(request.app.state.engine) as session:
-        r = session.get(Report, report_id)
+        # below 1 there is no report; not asking also keeps huge negative numbers away from SQLite
+        r = session.get(Report, report_id) if report_id >= 1 else None
         if r is None:
             raise HTTPException(status_code=404, detail="找不到這篇報告")
         return detail_item(r)
