@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
-from mir import curation, db
+from mir import curation, db, export
 from mir.api import database, routes_curate
 from mir.api.app import create_app
 from mir.api.cli import migrate_command
@@ -685,6 +686,116 @@ def test_existing_read_api_unchanged_by_curation(client):
     for url, a, b in zip(urls, before, after, strict=True):
         a.pop("warning", None), b.pop("warning", None)
         assert a == b, url
+
+
+# ---------- S5: export building blocks ----------
+
+FORBIDDEN_IN_NAMES = set('<>:"/\\|?*')
+
+
+@pytest.mark.parametrize("title, expected", [
+    ("../../etc/passwd", "etc passwd"),
+    ("..\\..\\windows\\system32", "windows system32"),
+    ("/etc/passwd", "etc passwd"),
+    ("C:\\x", "C x"),
+    ("a\x00b", "ab"),
+    ("a\x07\x1bb\x7f", "ab"),
+    ("a\nb\tc\r\nd", "a b c d"),
+    ("abc\u202egpj.exe", "abcgpj.exe"),                 # right-to-left override
+    ("zero\u200bwidth\ufeff", "zerowidth"),
+    ("lone\ud800surrogate", "lonesurrogate"),
+    ("CON", "_CON"),
+    ("con.txt", "_con.txt"),
+    ("aux", "_aux"),
+    ("Nul .log", "_Nul .log"),
+    ("COM1", "_COM1"),
+    ("COM\u00b9", "_COM\u00b9"),
+    ("LPT9.report", "_LPT9.report"),
+    ("CONSOLE", "CONSOLE"),
+    (".hidden", "hidden"),
+    ("name. . .", "name"),
+    ('a<b>c:d"e|f?g*h', "a b c d e f g h"),
+    ("a" * 300, "a" * 80),
+    ("長" * 300, "長" * 40),                              # 3 bytes each: the 120-byte limit
+    ("\U0001F600" * 100, "\U0001F600" * 30),             # 4 bytes each
+    ("a" * 79 + ". tail", "a" * 79),                     # no trailing dot or space after the cut
+    ("e\u0301cole", "\u00e9cole"),                       # NFC
+    ("", "report"),
+    ("... ", "report"),
+    (None, "report"),
+    ("工業乙太網路交換器市場報告 2026（日本語・全角：版）", "工業乙太網路交換器市場報告 2026（日本語・全角：版）"),
+])
+def test_safe_filename(title, expected):
+    """39."""
+    name = export.safe_title(title)
+    assert name == expected
+    assert not FORBIDDEN_IN_NAMES & set(name)
+    assert all(unicodedata.category(ch)[0] != "C" for ch in name)
+    assert name == name.strip(". ") and len(name) <= 80 and len(name.encode("utf-8")) <= 120
+    assert export.safe_filename(7, title) == f"0007_{expected}.md"
+
+
+def test_safe_filename_keeps_long_reserved_name_within_limits():
+    name = export.safe_title("CON." + "x" * 200)
+    assert name.startswith("_CON.") and len(name) == 80
+    assert export.safe_filename(123456, "a") == "123456_a.md"
+
+
+@pytest.mark.parametrize("segment", ["", ".", "..", "a/b", "a\\b", "a\x00b"])
+def test_unsafe_zip_segment_is_refused(segment):
+    with pytest.raises(export.ExportError):
+        export.check_segment(segment)
+
+
+@pytest.mark.parametrize("url", [
+    None, "", "javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,x", "file:///etc/passwd",
+    "ftp://example.com/a", "//example.com/a", "example.com/a", "http://", "https://exa mple.com/",
+    "https://example.com/a\nb", "https://example.com/\u202ea", "http://[broken",
+])
+def test_unsafe_url_is_dropped(url):
+    assert export.safe_url(url) is None
+
+
+def test_safe_url_keeps_web_links():
+    assert export.safe_url(" https://Example.com/a?b=1&c=2#d ") == "https://Example.com/a?b=1&c=2#d"
+    assert export.safe_url('http://example.com/<x>"y`') == "http://example.com/%3Cx%3E%22y%60"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("=1+1", "'=1+1"), ("+1", "'+1"), ("-1", "'-1"), ("@x", "'@x"), ("\tx", "'\tx"), ("\nx", "'\nx"),
+    ("\rx", "'\rx"), ("  =1", "'  =1"), ("\u3000=1", "'\u3000=1"), (" \t text", "' \t text"),
+    ("normal = text", "normal = text"), ("", ""), ("  spaced", "  spaced"), (7, "7"), (None, ""),
+])
+def test_csv_cell(value, expected):
+    assert export.csv_cell(value) == expected
+
+
+def test_markdown_escaping():
+    assert export.escape_line("a <script>x</script> [y](z) &lt;\nnext") == (
+        "a &lt;script&gt;x&lt;/script&gt; &#91;y&#93;(z) &amp;lt; next")
+    assert export.escape_block("# heading\n  - item\n===\n```\n~~~\ntext # not a heading\n\n> quote") == (
+        "\\# heading\n\\- item\n\\===\n\\```\n\\~~~\ntext # not a heading\n\n&gt; quote")
+
+
+def test_clip_quote_keeps_the_number_in_view():
+    short = "Revenue was US$1.2 billion."
+    assert export.clip_quote(short, "US$1.2 billion") == short
+    long = "x" * 900 + " reached US$5 million in 2025 " + "y" * 900
+    clipped = export.clip_quote(long, "US$5 million")
+    assert "US$5 million" in clipped and len(clipped) == 602 and clipped[0] == clipped[-1] == "…"
+    reworded = export.clip_quote("z" * 900 + " 營收 1,250 億元 " + "w" * 900, "NT$ 1,250 億元")
+    assert "1,250" in reworded                          # value not written the same way: find its digits
+
+
+@pytest.mark.parametrize("library, category, expected", [
+    ("Public source", "Competitors", ("Public source", "Competitors")),
+    ("Internal Insight", None, ("Internal Insight", "未分類")),
+    (None, "Technology", ("未分類", "Technology")),
+    ("../..", "..\\..", ("未分類", "未分類")),
+    ("public source", "Sales", ("未分類", "未分類")),
+])
+def test_export_folders_come_only_from_fixed_lists(library, category, expected):
+    assert export.folder_names(library, category) == expected
 
 
 # ---------- S2: audit, activity log, busy database ----------
