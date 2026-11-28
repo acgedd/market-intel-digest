@@ -2,8 +2,9 @@
 
   .venv\\Scripts\\python.exe scripts\\verify_deploy_bundle.py              (add --browser for the CSP check)
 
-1. Seeds a temporary report database and a random account (tests/e2e_seed.py), and a keyword workbook
-   full of marker strings (tests/marker_workbook.py).
+1. Seeds a temporary report database and a random account (tests/e2e_seed.py), takes the s21 tables
+   out of it (an old database: the bundle's copy must come out upgraded, this one unchanged), and makes
+   a keyword workbook full of marker strings (tests/marker_workbook.py).
 2. Runs make_deploy_bundle.ps1 (also checks that it fails loudly on bad input, that a wrong -OutPath
    deletes nothing, and that it never changes the database it is given). The "uncommitted change"
    cases run in a temporary clone: no file of this project is edited. At the end it also builds an
@@ -40,6 +41,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -49,6 +51,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests"), str(ROOT / "src")]
 import bundle_tools  # noqa: E402
 import e2e_seed  # noqa: E402
 from marker_workbook import make_marker_workbook  # noqa: E402
+from mir.api import database as bundle_database  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8100
 VERIFY_TOPICS = {"MT-08": "驗證主題甲", "MT-01": "驗證主題乙", "TE-01": "驗證主題丙"}
@@ -77,11 +80,12 @@ def say(text: str) -> None:
     print(text, flush=True)
 
 
-def request(method: str, path: str, *, cookie: str | None = None, body: dict | None = None):
+def request(method: str, path: str, *, cookie: str | None = None, body: dict | None = None,
+            extra: dict | None = None):
     """The path goes on the wire exactly as written."""
     conn = http.client.HTTPConnection(HOST, PORT, timeout=15)
     try:
-        headers = {"Cookie": cookie} if cookie else {}
+        headers = ({"Cookie": cookie} if cookie else {}) | (extra or {})
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode("utf-8"), "application/json"
@@ -186,6 +190,13 @@ def check_script_fails_loudly(work: Path, seed: dict) -> None:
     must_fail("不是 mir 的資料庫", ("-DbPath", str(not_mir), *words), "打包失敗")
     must_fail("關鍵字清單不存在", (*database, "-KeywordsPath", str(work / "nope.xlsx")), "打包失敗")
     must_fail("關鍵字清單是壞檔", (*database, "-KeywordsPath", str(broken)), "打包失敗")
+    stuck = Path(shutil.copy2(seed["db"], work / "cannot-upgrade.db"))
+    with closing(sqlite3.connect(stuck)) as con, con:
+        con.execute("CREATE INDEX report_curation ON reports(url)")      # the new table cannot be created
+    before = fingerprint(stuck)
+    must_fail("資料庫複本升級失敗（migrate）", ("-DbPath", str(stuck), *words), "升級失敗")
+    ok(fingerprint(stuck) == before and not list(work.glob("*.before-migrate-*")),
+       "升級失敗時改到了 -DbPath 或它的資料夾")
     # PowerShell itself refuses these three, before the script runs
     must_fail("沒給 -KeywordsPath", database, "KeywordsPath")
     must_fail("沒給 -DbPath 也沒給 -CodeOnly", words, "DbPath")
@@ -196,6 +207,23 @@ def check_script_fails_loudly(work: Path, seed: dict) -> None:
 
 def fingerprint(path: Path) -> tuple[str, int]:
     return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
+
+
+CURATION_TABLES = ("curation_history", "report_curation")
+
+
+def curation_tables(database: Path) -> list[str]:
+    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as con:
+        names = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return sorted(names & set(CURATION_TABLES))
+
+
+def make_old_schema(database: Path) -> None:
+    """The structure from before s21: without the two curation tables."""
+    with closing(sqlite3.connect(database)) as con, con:
+        for table in CURATION_TABLES:
+            con.execute(f"DROP TABLE {table}")
+    ok(curation_tables(database) == [], "假資料庫沒有變成舊結構")
 
 
 def build_bundle(out: Path, *arguments: str) -> None:
@@ -362,8 +390,13 @@ def scan_bundle(bundle: Path, work: Path, seed: dict, *, code_only: bool = False
     ok(dist.items >= 3, "web/dist 沒有掃到")
     areas = [(f"解壓後的全部檔案（{everything.items} 個）", everything)]
     without_literals = [dist]
+    ok(not any("before-migrate" in n for n in names), "打包檔裡有升級前的備份檔")
     if not code_only:
         database = unpacked / "data" / "mir.db"
+        ok(curation_tables(database) == list(CURATION_TABLES), "打包檔的資料庫沒有升級")
+        ok(bundle_database.pending_changes(database) == [], "打包檔的資料庫結構還不是最新的")
+        say("  打包檔的 data/mir.db 已升級（有 report_curation、curation_history，沒有待升級項目）；"
+            "沒有任何 *.before-migrate-*.db")
         raw = bundle_tools.Scan()
         raw.add("data/mir.db（原始位元組）", database.read_bytes())
         values, tables = bundle_tools.scan_database(database)
@@ -390,7 +423,7 @@ def scan_bundle(bundle: Path, work: Path, seed: dict, *, code_only: bool = False
 def server_env(app_dir: Path) -> dict[str, str]:
     """Nothing from this computer's settings or keys reaches the test server."""
     drop = ("MIR_", "ANTHROPIC", "TAVILY", "COOKIE_SECURE", "DOCS_ENABLED", "TRUSTED_PROXIES",
-            "DATABASE_URL", "PYTHONPATH", "VIRTUAL_ENV")
+            "ALLOWED_ORIGINS", "DATABASE_URL", "PYTHONPATH", "VIRTUAL_ENV")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(drop)}
     return env | {"PYTHONPATH": str(app_dir / "src"), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
 
@@ -522,6 +555,35 @@ def check_filters(cookie: str, seed: dict) -> None:
     say(f"  篩選選項：{len(named)} 個主題顯示中文名稱（來自 data/topic_names.json，沒有 Excel），沒有警告")
 
 
+def check_curation(cookie: str) -> None:
+    """Adopt, download the export, reject, undo: the write routes on the packed (upgraded) database."""
+    status, body, _h = request("GET", "/api/curation/reports?summarized=true", cookie=cookie)
+    ok(status == 200 and json.loads(body)["items"], f"挑選清單：{status}")
+    report_id = json.loads(body)["items"][0]["id"]
+    path = f"/api/reports/{report_id}/decision"
+    browser_like = {"X-MIR-Request": "1", "Origin": f"http://{HOST}:{PORT}"}
+    status, _b, _h = request("PUT", path, cookie=cookie, body={"decision": "adopted"},
+                             extra={"Origin": browser_like["Origin"]})
+    ok(status == 403, f"沒有 X-MIR-Request 的寫入應該 403，得到 {status}")
+    status, _b, _h = request("PUT", path, cookie=cookie, body={"decision": "adopted"},
+                             extra=browser_like | {"Origin": "https://other.example.com"})
+    ok(status == 403, f"別的來源的寫入應該 403，得到 {status}")
+
+    def decide(decision: str) -> None:
+        status, body, _h = request("PUT", path, cookie=cookie, body={"decision": decision}, extra=browser_like)
+        ok(status == 200 and json.loads(body)["curation"]["decision"] == decision, f"{decision}：{status} {body!r}")
+
+    decide("adopted")
+    status, body, headers = request("GET", "/api/curation/export", cookie=cookie)
+    ok(status == 200 and headers["content-type"] == "application/zip" and body.startswith(b"PK"),
+       f"匯出：{status}")
+    ok(zipfile.ZipFile(io.BytesIO(body)).testzip() is None, "匯出的 zip 壞掉")
+    decide("rejected")
+    decide("undecided")
+    say(f"  挑選 API（#{report_id}）：沒有安全標頭或別的來源 403；採用 200；匯出 zip {len(body)} bytes、"
+        "完整；不採用、改回未決定 200")
+
+
 def check_login_flow(seed: dict, app_dir: Path, python: Path) -> int:
     for path in ("/api/reports", "/api/reports/1", "/api/activity", "/api/activity/stream", "/api/auth/me"):
         ok(request("GET", path)[0] == 401, f"未登入 {path} 應該 401")
@@ -544,6 +606,7 @@ def check_login_flow(seed: dict, app_dir: Path, python: Path) -> int:
     ok(status == 200 and detail["id"] == report_id and "extracted_text" not in detail, "報告詳細")
     say(f"  報告清單：200，{listing['total']} 篇；報告詳細 #{report_id}：200，沒有全文欄位")
     check_filters(cookie, seed)
+    check_curation(cookie)
     row_id = read_one_event(cookie, app_dir, python)
     say(f"  即時動態（SSE）：另一個程序用 log_activity() 寫入第 {row_id} 筆，串流收到同一筆")
     check_blocked(cookie)
@@ -613,6 +676,31 @@ def rename_folder(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+def migrate_server_database(app_dir: Path, python: Path) -> None:
+    """The document's command, run in the server folder with its own .env (MIR_DB_PATH=~/mir/...)."""
+    database = app_dir / "data" / "mir.db"
+    rows_before = activity_ids(database)
+
+    def run() -> str:
+        done = subprocess.run([str(python), "-m", "mir.api", "migrate"], cwd=app_dir,
+                              env=server_env(app_dir) | home_env(app_dir), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=300)
+        ok(done.returncode == 0 and f"資料庫：{database.resolve()}" in done.stdout,
+           f"伺服器上的 migrate：{done.returncode}\n{done.stdout}\n{done.stderr}")
+        return done.stdout
+
+    first = run()
+    ok("已新增：" in first and all(table in first for table in CURATION_TABLES), first)
+    ok(curation_tables(database) == list(CURATION_TABLES) and activity_ids(database) == rows_before,
+       "升級後少了資料表或紀錄")
+    backups = sorted(database.parent.glob("mir.before-migrate-*.db"))
+    ok(len(backups) == 1 and curation_tables(backups[0]) == [], f"升級前的備份：{backups}")
+    ok("不需要升級" in run() and sorted(database.parent.glob("mir.before-migrate-*.db")) == backups,
+       "第二次 migrate 應該什麼都不做")
+    say("  更新後在伺服器執行 python -m mir.api migrate：第一次先備份、補上兩個表，原本紀錄還在；"
+        "第二次顯示不需要升級、沒有多做備份")
+
+
 def check_update(work: Path, seed: dict, app_dir: Path, python: Path, server_row: int) -> None:
     update = work / "mir-update.tar.gz"
     build_bundle(update, "-CodeOnly", "-KeywordsPath", seed["keywords"])
@@ -620,6 +708,8 @@ def check_update(work: Path, seed: dict, app_dir: Path, python: Path, server_row
 
     # the row written during the live-activity check exists only in the server's database
     ok(activity_ids(app_dir / "data" / "mir.db") == [server_row], "伺服器資料庫裡應該有只有伺服器才有的紀錄")
+    make_old_schema(app_dir / "data" / "mir.db")
+    say("  模擬舊版伺服器：把伺服器資料庫的兩個挑選表拿掉（之後要靠更新步驟的 migrate 補回來）")
     saved = work / "server" / "mir-db-backup.db"
     subprocess.run([str(python), "scripts/bundle_tools.py", "copy-db", "data/mir.db", str(saved)], cwd=app_dir,
                    env=server_env(app_dir), check=True, capture_output=True, timeout=120)
@@ -649,6 +739,7 @@ def check_update(work: Path, seed: dict, app_dir: Path, python: Path, server_row
         shutil.copy2(old / name, app_dir / name)
     ok(server_state(app_dir) == before, "複製回來的資料庫和 .env 不一樣")
     old_python = old / python.relative_to(app_dir)       # same requirements.txt: reuse that environment
+    migrate_server_database(app_dir, old_python)
     with running_server(app_dir, old_python, seed):
         cookie = sign_in(seed)
         status, body, _h = request("GET", "/api/activity?limit=200", cookie=cookie)
@@ -667,7 +758,10 @@ def verify(work: Path, seed: dict, browser: bool) -> None:
     bundle = work / "mir-bundle.tar.gz"
     build_bundle(bundle, "-DbPath", seed["db"], "-KeywordsPath", seed["keywords"])
     ok(fingerprint(source) == before, "打包改到了 -DbPath 的資料庫")
-    say("  -DbPath 的資料庫打包前後 SHA-256 和修改時間都一樣（腳本只讀它，複本做在暫存資料夾）")
+    ok(curation_tables(source) == [] and not list(source.parent.glob("*.before-migrate-*")),
+       "-DbPath 的資料庫被升級了，或它旁邊多了升級備份")
+    say("  -DbPath 是舊結構的假資料庫（沒有兩個挑選表）。打包前後 SHA-256 和修改時間都一樣，仍是舊結構，"
+        "旁邊沒有升級備份（腳本只讀它，升級的是暫存資料夾裡的複本）")
     say("[3] 解壓後掃描，檢查權限和換行")
     scan_bundle(bundle, work, seed)
 
@@ -734,6 +828,7 @@ def main() -> int:
     code = 0
     try:
         seed = e2e_seed.create()
+        make_old_schema(Path(seed["db"]))           # the bundle script must upgrade its copy of this
         seed["marker"] = "MK" + secrets.token_hex(8).upper()
         seed["keywords"] = str(make_marker_workbook(work / "MIR_報告關鍵字清單_假資料.xlsx", seed["marker"],
                                                     VERIFY_TOPICS))

@@ -22,9 +22,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine
 
 from mir import db
 from mir.api.config import ApiConfigError, load_api_settings
+from mir.api.database import pending_changes
 from mir.api.passwords import hash_password, new_pepper
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +116,149 @@ def test_copy_db_fails_when_integrity_check_is_not_ok(tmp_path, monkeypatch):
     with pytest.raises(bundle_tools.BundleError, match="integrity_check"):
         bundle_tools.copy_db(source, tmp_path / "out.db")
     assert not (tmp_path / "out.db").exists()
+
+
+# ---------- the bundle's database is upgraded (python -m mir.api migrate), the input never ----------
+
+CURATION_TABLES = {"report_curation", "curation_history"}
+
+
+def make_old_db(path: Path, *, wal: bool = False) -> Path:
+    """A database from before s21: reports and activity_log only, with one report."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{path.as_posix()}")
+    db.Base.metadata.create_all(engine, tables=[db.Report.__table__, db.ActivityLog.__table__])
+    engine.dispose()
+    with closing(sqlite3.connect(path)) as con:
+        if wal:
+            con.execute("PRAGMA journal_mode=WAL")
+        with con:
+            con.execute("INSERT INTO reports (url, status, internal_only, created_at, updated_at) "
+                        "VALUES ('https://example.com/old', 'new', 0, '2026-11-01', '2026-11-01')")
+    return path
+
+
+def tables_of(path: Path) -> set[str]:
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as con:
+        return {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def state_of(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file of a folder except SQLite's helper files, with content and modification time."""
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()
+            if not p.name.endswith(("-wal", "-shm"))}
+
+
+@pytest.mark.parametrize("wal", [False, True])
+def test_copy_migrated_db_upgrades_only_the_copy(wal, tmp_path):
+    source = make_old_db(tmp_path / "real" / "mir.db", wal=wal)
+    os.utime(source, ns=(1_700_000_000_000_000_000,) * 2)
+    before = state_of(source.parent)
+    target = tmp_path / "out" / "mir.db"
+    counts = bundle_tools.copy_migrated_db(source, target)
+    assert CURATION_TABLES <= tables_of(target) and pending_changes(target) == []
+    assert counts["reports"] == 1
+    assert counts["activity_log"] == 1                      # the db_migrate row, on the copy only
+    assert state_of(source.parent) == before                # no table, no row, no backup file next to it
+    assert not CURATION_TABLES & tables_of(source)
+    assert [p.name for p in target.parent.iterdir()] == ["mir.db"]     # the migrate backup stays out
+    with closing(sqlite3.connect(target)) as con:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert con.execute("SELECT url FROM reports").fetchall() == [("https://example.com/old",)]
+
+
+def test_copy_migrated_db_accepts_a_current_database(tmp_path):
+    (tmp_path / "real").mkdir()
+    source = make_mir_db(tmp_path / "real" / "mir.db")
+    db.get_engine(f"sqlite:///{source.as_posix()}").dispose()
+    counts = bundle_tools.copy_migrated_db(source, tmp_path / "out" / "mir.db")
+    assert counts == {"reports": 0, "activity_log": 1}      # nothing to upgrade, no new row
+    assert pending_changes(tmp_path / "out" / "mir.db") == []
+
+
+def test_migrate_on_the_copy_ignores_settings_that_name_other_databases(tmp_path, monkeypatch):
+    """MIR_DB_PATH or DATABASE_URL on this computer must not send the upgrade anywhere else."""
+    named = make_old_db(tmp_path / "named" / "other.db")
+    default = make_old_db(tmp_path / "default" / "other.db")
+    monkeypatch.setenv("MIR_DB_PATH", str(named))
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{default.as_posix()}")
+    before = (state_of(named.parent), state_of(default.parent))
+    source = make_old_db(tmp_path / "real" / "mir.db")
+    bundle_tools.copy_migrated_db(source, tmp_path / "out" / "mir.db")
+    assert (state_of(named.parent), state_of(default.parent)) == before
+    assert pending_changes(tmp_path / "out" / "mir.db") == []
+
+
+def test_migrate_copy_gives_the_child_no_way_to_another_database(tmp_path, monkeypatch):
+    copy = make_old_db(tmp_path / "mir.db")
+    seen = {}
+
+    def fake_run(command, **options):
+        seen.update(command=command, env=options["env"])
+        return subprocess.CompletedProcess(command, 0, stdout=f"資料庫：{copy.resolve()}\n完成。\n", stderr="")
+
+    monkeypatch.setattr(bundle_tools.subprocess, "run", fake_run)
+    bundle_tools.migrate_copy(copy)
+    assert seen["command"][1:] == ["-m", "mir.api", "migrate"]
+    assert seen["env"]["MIR_DB_PATH"] == str(copy.resolve())
+    assert seen["env"]["DATABASE_URL"] == f"sqlite:///{copy.resolve().as_posix()}"
+    assert seen["env"]["PYTHONPATH"] == str(ROOT / "src")
+
+
+def test_migrate_copy_fails_if_the_output_names_another_database(tmp_path, monkeypatch):
+    copy = make_old_db(tmp_path / "mir.db")
+    monkeypatch.setattr(bundle_tools.subprocess, "run", lambda command, **_options: subprocess.CompletedProcess(
+        command, 0, stdout="資料庫：C:/somewhere/else.db\n完成。\n", stderr=""))
+    with pytest.raises(bundle_tools.BundleError, match="複本"):
+        bundle_tools.migrate_copy(copy)
+
+
+@pytest.mark.parametrize("relative", ["mir.db", "data/mir.db", "data/backups/snapshot.db"])
+def test_migrate_copy_refuses_every_database_in_the_project_folder(relative, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    inside = make_old_db(project / relative)
+    monkeypatch.setattr(bundle_tools, "PROJECT_ROOT", project)
+    before = state_of(inside.parent)
+    with pytest.raises(bundle_tools.BundleError, match="專案資料夾"):
+        bundle_tools.migrate_copy(inside)
+    assert state_of(inside.parent) == before
+
+
+def test_copy_migrated_db_fails_loudly_when_migrate_fails(tmp_path, capsys):
+    """An index that has a new table's name: creating that table fails."""
+    source = make_old_db(tmp_path / "real" / "mir.db")
+    with closing(sqlite3.connect(source)) as con, con:
+        con.execute("CREATE INDEX report_curation ON reports(url)")
+    before = state_of(source.parent)
+    with pytest.raises(bundle_tools.BundleError, match="升級失敗"):
+        bundle_tools.copy_migrated_db(source, tmp_path / "out" / "mir.db")
+    assert not (tmp_path / "out" / "mir.db").exists() and state_of(source.parent) == before
+    assert "report_curation" in capsys.readouterr().out     # migrate's own message is shown
+
+
+def test_copy_migrated_db_fails_if_the_copy_is_still_old(tmp_path, monkeypatch):
+    source = make_old_db(tmp_path / "real" / "mir.db")
+    monkeypatch.setattr(bundle_tools, "migrate_copy", lambda _path: None)      # "migrated", but was not
+    with pytest.raises(bundle_tools.BundleError, match="report_curation"):
+        bundle_tools.copy_migrated_db(source, tmp_path / "out" / "mir.db")
+    assert not (tmp_path / "out" / "mir.db").exists()
+
+
+@pytest.mark.parametrize("migrate", [True, False])
+def test_copy_db_command_upgrades_only_when_asked(migrate, tmp_path):
+    """Without --migrate it is the server's backup command: the copy must keep the old structure."""
+    source = make_old_db(tmp_path / "real" / "mir.db")
+    target = tmp_path / "out" / "mir.db"
+    arguments = ["copy-db", str(source), str(target)] + (["--migrate"] if migrate else [])
+    assert bundle_tools.main(arguments) == 0
+    assert (CURATION_TABLES <= tables_of(target)) is migrate
+    assert not CURATION_TABLES & tables_of(source)
+
+
+def test_the_script_upgrades_the_copy_and_never_calls_migrate_on_its_own():
+    text = (ROOT / "scripts" / "make_deploy_bundle.ps1").read_text(encoding="utf-8-sig")
+    assert ("@($tools, 'copy-db', $DbPath, (Join-Path $staging 'files\\data\\mir.db'), '--migrate')") in text
+    assert "'mir.api'" not in text                          # only bundle_tools.py runs migrate, on the copy
 
 
 # ---------- packing ----------
