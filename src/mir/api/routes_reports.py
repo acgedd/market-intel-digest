@@ -180,6 +180,10 @@ def number_evidence(r: Report, cited: list,
     for c in valid:
         number, quote = str(c["number"]), str(c.get("quote") or "")
         sentence = source_sentence(quote, source) if source and quote else None
+        if sentence is None and source:
+            # The AI copied its quote wrong, or gave none. found=false is shown as "the number is
+            # not in the source", so look for the number itself.
+            sentence = find_source_sentence(number, source, r.title)
         out.append(_evidence(number, True, quote or None, sentence, fields))
         sentences.append(sentence)
     for number in uncited_numbers(fields, valid):
