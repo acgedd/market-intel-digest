@@ -331,6 +331,23 @@ def test_write_needs_login(make_client, mir_db, url, body):
 
 
 @pytest.mark.parametrize("url, body", WRITE_CASES)
+@pytest.mark.parametrize("headers", [
+    {},                                                      # no CSRF header
+    {"Origin": "https://evil.example"},
+    {**CSRF, "Origin": "https://evil.example"},
+    {**CSRF, "Referer": "https://evil.example/page"},
+])
+def test_write_login_is_checked_before_cross_site_checks(make_client, mir_db, url, body, headers):
+    """6. Someone not logged in learns nothing but "log in": 401, never 403."""
+    client = make_client(log_in=False)
+    add_report(client, 1)
+    before = snapshot(mir_db)
+    r = client.put(url, json=body, headers=headers)
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert snapshot(mir_db) == before
+
+
+@pytest.mark.parametrize("url, body", WRITE_CASES)
 @pytest.mark.parametrize("headers", [{}, {"X-MIR-Request": "0"}, {"X-MIR-Request": "true"}])
 def test_write_without_custom_header_rejected(client, mir_db, url, body, headers, capsys):
     """7."""
