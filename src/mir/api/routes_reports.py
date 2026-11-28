@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
+from mir.api.config import read_topic_names
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
@@ -247,12 +248,15 @@ def report_filters(request: Request) -> dict:
     """Options for the dashboard drop-downs."""
     warning = None
     names: dict[str, str | None] = {}
-    try:
-        config: KeywordConfig = request.app.state.keyword_loader()
-        names = {t.id: t.topic_zh for t in config.topics}
-    except Exception as exc:
-        print(f"[api] 讀不到關鍵字清單：{type(exc).__name__}: {exc}", file=sys.stderr)
-        warning = "讀不到關鍵字清單（data/ 的 Excel），主題只列出 ID、沒有中文名稱"
+    if request.app.state.topic_names is not None:       # MIR_TOPIC_NAMES: the workbook is not read
+        names = dict(request.app.state.topic_names)
+    else:
+        try:
+            config: KeywordConfig = request.app.state.keyword_loader()
+            names = {t.id: t.topic_zh for t in config.topics}
+        except Exception as exc:
+            print(f"[api] 讀不到關鍵字清單：{type(exc).__name__}: {exc}", file=sys.stderr)
+            warning = "讀不到關鍵字清單（data/ 的 Excel），主題只列出 ID、沒有中文名稱"
     with Session(request.app.state.engine) as session:
         ids = set()
         for kw, topic_ids in session.execute(select(Report.keyword_id, Report.topic_ids).distinct()):
@@ -295,6 +299,8 @@ def default_keyword_loader(path=None):
 
 def register(app: FastAPI) -> None:
     app.state.keyword_loader = default_keyword_loader(app.state.settings.keywords_path)
+    names_file = app.state.settings.topic_names_path       # read once, at start: a wrong file stops the app
+    app.state.topic_names = None if names_file is None else read_topic_names(names_file)
     login = [Depends(require_session)]
     app.add_api_route("/api/reports", list_reports, methods=["GET"], tags=["reports"], dependencies=login)
     app.add_api_route("/api/reports/filters", report_filters, methods=["GET"], tags=["reports"],

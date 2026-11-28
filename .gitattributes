@@ -1,0 +1,3 @@
+# Files that run on the Linux server keep LF line endings, also on Windows with core.autocrlf=true.
+*.sh text eol=lf
+deploy/.env.server.example text eol=lf
