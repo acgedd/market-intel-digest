@@ -124,9 +124,18 @@ EVIDENCE_MAX_CHARS = 2000
 EVIDENCE_OMITTED = "對照省略：請看原文連結"
 
 
+# A "number" the AI wrote (cited_numbers number, key_numbers value) is short. A longer one is text
+# that the limit on original text does not cover.
+MAX_VALUE_CHARS = 50
+
+
+def _short_value(item: dict, key: str) -> bool:
+    return len(str(item.get(key, ""))) <= MAX_VALUE_CHARS
+
+
 def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
     """cited_numbers / key_numbers with each quote clipped like a source sentence."""
-    readable = [x for x in items if isinstance(x, dict)]
+    readable = [x for x in items if isinstance(x, dict) and _short_value(x, value_key)]
     if len(readable) != len(items):                    # text that cannot be limited is not returned
         warnings.append(f"{field} 有無法讀取的項目，沒有顯示")
     out = []
@@ -220,7 +229,7 @@ def number_evidence(r: Report, cited: list,
     """Every data number in the checked fields with its source sentence, and those sentences as
     they are in the article. The caller applies _limit_original_text before returning them."""
     source = r.extracted_text or r.snippet or ""
-    valid = [c for c in cited if isinstance(c, dict) and "number" in c]
+    valid = [c for c in cited if isinstance(c, dict) and "number" in c and _short_value(c, "number")]
     out, sentences = [], []
     for c in valid:
         number, quote = str(c["number"]), str(c.get("quote") or "")
@@ -248,6 +257,9 @@ def detail_item(r: Report) -> dict:
     keys_shown = _quote_items(json_list(r.key_numbers, "key_numbers", warnings), "key_numbers", "value",
                               warnings)
     note_texts, note_quotes = _note_parts(r.summary_check_note or "", cited)
+    for c in cited:                                    # the note repeats numbers too
+        if isinstance(c, dict) and not _short_value(c, "number"):
+            note_texts = [t.replace(f"數字「{c['number']}」", f"數字「{NOTE_LEFT_OUT}」") for t in note_texts]
     _limit_original_text(r, evidence, sentences, cited_shown + keys_shown + note_quotes)
     item = list_item(r)
     item.update({
