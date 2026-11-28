@@ -1,0 +1,416 @@
+# 部署到 Agent37 的步驟
+
+這份文件從「在自己電腦打包」一直寫到「在伺服器驗收」。
+
+幾個名詞：
+
+- 打包檔（bundle）：一個壓縮檔 `mir-bundle.tar.gz`，伺服器需要的東西都在裡面。
+- 虛擬環境：Python 專用的套件資料夾（`.venv`），不影響伺服器上的其他程式。
+- HTTPS：加密的網址（`https://` 開頭）。登入密碼只能走 HTTPS。
+- 反向代理：擋在伺服器前面、代收網路連線再轉進來的程式。雲端平台常常有。
+
+標「部署時確認」的地方，是 Agent37 的做法目前不知道。到時候看平台說明，不要用猜的。
+
+標「待使用者決定」的地方，要先決定再做。
+
+## 0. 部署時要先確認的事
+
+建立伺服器前後，把下面的答案記下來：
+
+| 要確認的事 | 為什麼 | 狀態 |
+| --- | --- | --- |
+| 怎麼建立執行個體（instance，就是雲端上的一台機器） | 第 2 節 | 部署時確認 |
+| 作業系統是不是 Linux、Python 版本 | 套件版本是在 Python 3.14 測的 | 部署時確認 |
+| 檔案怎麼上傳（網頁上傳、`scp` 或其他） | 第 3 節 | 部署時確認 |
+| 公開網址怎麼設定、要開哪個連接埠（本系統用 8000） | 第 8 節 | 部署時確認 |
+| 公開網址是不是自動有 HTTPS | 沒有 HTTPS 就不能上線 | 部署時確認 |
+| 任何人拿到網址都能連到，還是平台另外有存取限制 | 沒有的話，只靠本系統的登入保護 | 部署時確認 |
+| 開機時怎麼自動執行指令 | 第 7 節 | 部署時確認 |
+| 沙盒閒置時會不會休眠或清掉檔案 | 資料庫存在 `~/mir/data/` | 部署時確認 |
+| 平台會不會切斷長時間的連線，或把回應先存起來才送出 | 會影響「即時動態」 | 部署時確認 |
+
+## 1. 在自己的 Windows 電腦打包
+
+打包前：
+
+1. 程式的變更都已經 commit。有沒 commit 的變更時，打包腳本會停下來。
+2. 關掉正在跑的前端開發伺服器（`npm run dev`）。打包會重裝前端套件，檔案被占用會失敗。
+3. `web/` 資料夾裡不能有 `.env` 開頭的檔案。
+
+在專案根目錄開 PowerShell，執行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath .\mir.db
+```
+
+注意：電腦上真正的資料庫是**專案根目錄的 `mir.db`**，不是 `data\mir.db`。
+`-DbPath` 沒有預設值，一定要自己指定。打包腳本會複製一份放進打包檔，名字改成 `data/mir.db`，
+並檢查複本沒有損壞。原本的 `mir.db` 不會被修改。
+
+成功時最後會印出「完成」和檔案位置，預設是 `dist\mir-bundle.tar.gz`。
+失敗時會印出「打包失敗」和原因，而且不會留下打包檔。
+
+打包檔裡有什麼：
+
+- 有：Git 裡目前版本的程式和文件、剛建置好的網頁（`web/dist/`）、資料庫複本（`data/mir.db`）、
+  `run.sh`、`post-restart.sh`、`.env.server.example`、`BUNDLE_INFO.txt`（版本和打包時間）。
+- 沒有：`.env`、登入資料庫、其他資料庫、關鍵字清單 Excel、`uploads/`、`output/`、`data/backups/`、
+  客戶和主辦單位的原始文件、測試程式（`tests/`）、工作紀錄（`docs/memory/`）。
+
+打包檔裡有報告資料庫。只上傳到自己的伺服器，不要寄給別人，不要放上 GitHub。
+
+想先確認打包流程是好的，可以執行下面的指令。它只用假資料，會下載 Python 套件，最後自己清掉暫存檔：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py
+```
+
+## 2. 建立執行個體
+
+怎麼建立：部署時確認。
+
+建好後，在伺服器的終端機（輸入指令的視窗）執行：
+
+```sh
+uname -a            # 應該看到 Linux
+python3 --version   # 建議 3.14，和開發電腦一樣
+echo $HOME          # 家目錄，下面的 ~ 就是它
+df -h ~             # 磁碟剩餘空間
+```
+
+如果 Python 不是 3.14：套件版本只在 3.14 測過。能安裝 3.14 就裝（怎麼裝：部署時確認）。
+如果只能用其他版本，第 4 節安裝套件有任何錯誤就停下來回報，不要自己改版本號。
+
+## 3. 上傳並解壓到 ~/mir
+
+把 `mir-bundle.tar.gz` 上傳到伺服器的家目錄。上傳方式：部署時確認。
+如果平台支援 SSH，在 Windows PowerShell 的指令像這樣（帳號和主機換成平台給的）：
+
+```powershell
+scp dist\mir-bundle.tar.gz 帳號@主機:~/
+```
+
+第一次安裝時，`~/mir` 應該還不存在。已經有的話，改看第 11 節「更新版本」。
+
+```sh
+ls -d ~/mir                      # 第一次安裝應該顯示「找不到」
+mkdir -p ~/mir
+tar -xzf ~/mir-bundle.tar.gz -C ~/mir
+cd ~/mir
+cat BUNDLE_INFO.txt              # 看版本
+ls -l run.sh post-restart.sh     # 開頭應該是 -rwxr-xr-x
+ls -l data/                      # 應該只有 mir.db
+```
+
+## 4. 建立虛擬環境
+
+```sh
+cd ~/mir
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+安裝要幾分鐘。最後不能有 `ERROR`。
+
+如果第二行出現 `ensurepip is not available`，代表伺服器缺少建立虛擬環境的系統套件。
+怎麼安裝：部署時確認。
+
+## 5. 填寫 .env
+
+`.env` 是設定檔，裡面有登入資料。不要傳給別人，不要貼到聊天室。
+
+```sh
+cd ~/mir
+cp .env.server.example .env
+chmod 600 .env                   # 只有自己的帳號讀得到
+```
+
+### 5.1 產生登入帳號、密碼雜湊和 pepper
+
+密碼雜湊是把密碼算成一串無法還原的字。pepper 是一串隨機字，用來保護登入狀態。
+
+做法一（建議）：直接在伺服器上產生。
+
+```sh
+cd ~/mir
+PYTHONPATH=src .venv/bin/python -m mir.api hash-password
+```
+
+做法二：在自己的電腦產生（專案根目錄的 PowerShell）：
+
+```powershell
+$env:PYTHONPATH="src"
+.\.venv\Scripts\python.exe -m mir.api hash-password
+```
+
+照畫面輸入帳號和密碼（至少 12 個字元，輸入時畫面不會顯示）。
+伺服器請用新的密碼，不要和其他地方相同。它會印出三行：
+
+```text
+MIR_ADMIN_USERNAME=...
+MIR_ADMIN_PASSWORD_HASH=...
+MIR_SESSION_PEPPER=...
+```
+
+這個指令只把三行印在畫面上，不會改任何檔案。電腦上原本的 `.env` 不用動。
+
+### 5.2 編輯 .env
+
+```sh
+nano .env
+```
+
+沒有 `nano` 就用平台提供的檔案編輯器。要改的地方：
+
+1. 用剛剛印出的三行，取代檔案裡同名的三行。單引號要保留。
+2. `MIR_DB_PATH=data/mir.db`
+3. `MIR_WEB_DIST=web/dist`
+
+其他保持原樣：
+
+- `COOKIE_SECURE=true`：登入 cookie 只走 HTTPS。伺服器上不要改成 false。
+- `DOCS_ENABLED=false`：關掉 API 說明頁。
+- `MIR_AUTH_DB_PATH=`：留空，伺服器會自己建立 `data/auth.db`。
+- `TRUSTED_PROXIES=`：先留空，第 9 節再決定。
+
+伺服器的 `.env` **不需要**放 Claude 或 Tavily 的 API key。儀表板不呼叫 AI，也不做搜尋。
+
+## 6. 啟動並在伺服器上檢查
+
+```sh
+cd ~/mir
+sh post-restart.sh
+```
+
+成功時會印出「伺服器在執行」和 PID（程式編號）。
+失敗時會印出紀錄的最後 20 行。常見原因：
+
+| 訊息 | 怎麼處理 |
+| --- | --- |
+| `登入設定不完整` | 第 5.1 節的三行沒有貼好 |
+| `找不到資料庫檔案` | `MIR_DB_PATH` 要填 `data/mir.db` |
+| `MIR_WEB_DIST ...` | `MIR_WEB_DIST` 要填 `web/dist` |
+| `資料庫的 ... 表缺欄位` | 打包用的資料庫是舊結構，回電腦更新後重新打包 |
+| `address already in use` | 8000 連接埠被別的程式占用 |
+
+兩個腳本的分工：
+
+- `run.sh`：啟動伺服器本身。它會一直佔住終端機，輸出寫到 `~/mir/server.log`。
+- `post-restart.sh`：在背景執行 `run.sh`，幾秒後回報有沒有成功。平常用這個。
+- 伺服器已經在跑的時候，再執行任何一個都不會開第二個。
+
+在伺服器上檢查（右邊是應該看到的數字）：
+
+```sh
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/api/health    # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/              # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/.env          # 404
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/data/mir.db   # 404
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/docs          # 404
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/api/reports   # 401
+tail -n 30 ~/mir/server.log
+```
+
+停止伺服器：先確認那個編號真的是本系統，再停止。
+
+```sh
+ps -p "$(cat ~/mir/server.pid)" -o args=     # 應該看到 -m mir api
+kill "$(cat ~/mir/server.pid)"
+```
+
+第一行沒有出現 `-m mir api` 時，代表伺服器沒有在跑，不要執行第二行。
+
+## 7. 開機自動啟動
+
+要在開機時執行的指令只有一行：
+
+```sh
+sh ~/mir/post-restart.sh
+```
+
+怎麼讓 Agent37 開機時執行它：部署時確認。
+
+在設定好之前，每次伺服器重開都要手動執行一次。
+`run.sh` 不會在程式當掉後自動重開。發現網頁打不開時，看 `server.log`，再執行 `post-restart.sh`。
+`server.log` 會一直變長，不會自動清除。太大時，停止伺服器、把它改名、再啟動。
+
+重開機測試（設定好開機指令後做一次）：重開沙盒，不手動做任何事，等一下後打開公開網址。
+
+## 8. 公開網址和 HTTPS
+
+網址、HTTPS 憑證、連接埠的設定方式：部署時確認。
+
+一定要符合：
+
+- 使用者只用 `https://` 網址。
+- 不要在 `http://` 網址上輸入密碼。密碼會沒有加密就在網路上傳送。
+- 如果 8000 連接埠本身可以從外面用 `http://` 直接連到，要在平台上關掉直接連線。做法：部署時確認。
+
+如果輸入正確密碼後又回到登入頁，常見原因是用了 `http://` 網址。因為 `COOKIE_SECURE=true`，
+瀏覽器不會在 `http://` 上送出登入 cookie。
+
+## 9. TRUSTED_PROXIES
+
+為什麼重要：同一個 IP（網路位址）15 分鐘內登入失敗 5 次，會鎖 15 分鐘。
+如果前面有反向代理，伺服器看到的可能全是代理的 IP。
+這樣一個陌生人亂猜密碼，所有人（包括 client）都會一起被鎖。
+
+怎麼確認：
+
+1. 用公開網址登入一次。
+2. 打開「即時動態」頁，找步驟是 `auth` 的那一筆，看它的來源欄位。
+   也可以看 `tail -n 30 ~/mir/server.log` 裡的連線位址。
+3. 把它和你電腦的公開 IP 比較（在搜尋引擎查「我的 IP」）。
+
+結果：
+
+- 一樣：不用設定，`TRUSTED_PROXIES` 留空。
+- 不一樣，而且看起來是內部位址（例如 `10.`、`172.16.` 到 `172.31.`、`192.168.`、`127.` 開頭）
+  或平台的位址：那是代理。向平台確認代理的 IP 或網段，以及它會不會帶
+  `X-Forwarded-For`（記錄原始來源 IP 的欄位）。確認後填進 `TRUSTED_PROXIES`。部署時確認。
+
+填寫時只填代理自己的位址或網段，不要為了省事填很大的範圍（例如 `0.0.0.0/0`）。
+填太大的話，別人可以假造來源 IP，登入鎖定就沒有用了。
+
+改完 `.env` 要重新啟動（停止前的確認方法在第 6 節）：
+
+```sh
+kill "$(cat ~/mir/server.pid)"
+sleep 3
+sh ~/mir/post-restart.sh
+```
+
+再登入一次，確認來源欄位變成你電腦的公開 IP。
+
+## 10. 驗收清單
+
+用 Mac 的 Safari，打開公開的 `https://` 網址。
+
+- [ ] 看到登入頁，網址是 `https://` 開頭。
+- [ ] 還沒登入時打開「網址/reports」，會被帶到登入頁。
+- [ ] 還沒登入時打開「網址/api/reports」，只看到「請先登入」，沒有任何報告。
+- [ ] 打錯一次密碼，顯示「帳號或密碼錯誤」。（不要連續錯 5 次，會被鎖 15 分鐘。）
+- [ ] 輸入正確密碼可以登入。
+- [ ] 報告清單看得到報告，篩選可以用。
+- [ ] 點一篇報告，看得到摘要、數字和原文句子的表格；原文連結打得開。
+- [ ] 在報告詳細頁按重新整理，頁面一樣正常。
+- [ ] 「即時動態」頁顯示「已連線」。
+- [ ] 保持即時動態頁開著，在伺服器執行下面的指令，幾秒內畫面出現一筆 `deploy_check`。
+- [ ] 登出後回到登入頁；再打開「網址/reports」要重新登入。
+- [ ] 「網址/.env」顯示找不到（404）。
+- [ ] 「網址/data/mir.db」顯示找不到（404），沒有下載任何檔案。
+- [ ] 「網址/docs」顯示找不到（404）。
+- [ ] 第 9 節的來源 IP 已經確認。
+- [ ] 重開沙盒後網頁自己恢復（第 7 節）。
+
+即時動態測試指令（它會在伺服器的資料庫寫一筆測試紀錄）：
+
+```sh
+cd ~/mir
+PYTHONPATH=src .venv/bin/python -c "from mir import db; db.log_activity('deploy_check', reason='部署驗收測試', engine=db.get_engine('sqlite:///data/mir.db'))"
+```
+
+如果顯示「已連線」但新紀錄沒有出現，或畫面一直重新連線，記下情況回報。
+可能是平台的代理切斷或暫存了即時連線（部署時確認）。
+
+## 11. 更新版本
+
+先在電腦上重新打包（第 1 節），上傳新的 `mir-bundle.tar.gz` 到伺服器家目錄。
+
+更新前先決定要用哪一份資料庫（待使用者決定）：
+
+- 選項 A：用打包檔裡的資料庫。報告是電腦上的最新版。伺服器上資料庫的變更（例如登入紀錄）會不見。
+- 選項 B：保留伺服器上的資料庫。電腦上新蒐集的報告不會出現。
+
+重要：以後如果儀表板可以挑選或修改報告，那些選擇只存在伺服器的資料庫。
+到時候用選項 A 會把 client 的選擇蓋掉。
+
+### 11.1 停止舊版本，換上新版本
+
+```sh
+ps -p "$(cat ~/mir/server.pid)" -o args=       # 確認是 -m mir api
+kill "$(cat ~/mir/server.pid)"
+sleep 5
+ps -ef | grep "[m]ir api"                      # 應該沒有任何輸出
+
+# 上次更新留下的 ~/mir-old 先改名。沒有這個資料夾時，下一行什麼都不做。
+if [ -d ~/mir-old ]; then mv ~/mir-old ~/mir-old-$(date +%Y%m%d-%H%M%S); fi
+mv ~/mir ~/mir-old
+
+mkdir -p ~/mir
+tar -xzf ~/mir-bundle.tar.gz -C ~/mir
+cp -p ~/mir-old/.env ~/mir/.env
+cp -p ~/mir-old/data/auth.db* ~/mir/data/
+```
+
+如果關鍵字清單 Excel 之前有上傳（第 12 節），也要複製：
+
+```sh
+cp -p ~/mir-old/data/*.xlsx ~/mir/data/
+```
+
+### 11.2 只有選項 B 要做
+
+伺服器一定要先停止（上一步已停止）。先移掉新的資料庫，再把舊的整組複製過來。
+`mir.db` 旁邊如果有 `mir.db-wal`、`mir.db-shm`、`mir.db-journal`，要一起複製。
+不要讓這些附屬檔和另一份資料庫放在一起，資料會壞掉。
+
+```sh
+rm ~/mir/data/mir.db
+cp -p ~/mir-old/data/mir.db* ~/mir/data/
+ls -l ~/mir/data/
+```
+
+### 11.3 安裝套件並啟動
+
+```sh
+cd ~/mir
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+sh post-restart.sh
+```
+
+啟動後，照第 10 節再驗收一次。新版本確認沒問題之後，舊資料夾可以留著當備份。
+
+### 11.4 退回上一版
+
+新版本有問題時：
+
+```sh
+kill "$(cat ~/mir/server.pid)"                  # 新版本沒啟動成功的話，這行報錯可以忽略
+sleep 5
+ps -ef | grep "[m]ir api"                       # 應該沒有任何輸出
+if [ -d ~/mir-bad ]; then mv ~/mir-bad ~/mir-bad-$(date +%Y%m%d-%H%M%S); fi
+mv ~/mir ~/mir-bad
+mv ~/mir-old ~/mir
+sh ~/mir/post-restart.sh
+```
+
+舊資料夾改回 `~/mir` 這個名字後，它裡面的虛擬環境就可以直接用，不用重裝。
+退回後用的是舊版的資料庫。新版本執行期間寫入的資料留在 `~/mir-bad/data/`。
+
+## 12. 選做：上傳關鍵字清單 Excel（待使用者決定）
+
+打包檔沒有 `data/MIR_報告關鍵字清單_v1.xlsx`。沒有它，網頁照常使用，
+但主題只顯示編號（例如 `MT-01`），沒有中文名稱，畫面會提示讀不到關鍵字清單。
+
+要上傳之前先想一下：這個檔案是否可以放到雲端平台上。
+決定上傳的話，只傳這一個檔案到 `~/mir/data/`，檔名不要改。上傳方式：部署時確認。
+在 Windows PowerShell（平台支援 SSH 時）：
+
+```powershell
+scp "data\MIR_報告關鍵字清單_v1.xlsx" 帳號@主機:~/mir/data/
+```
+
+不用重新啟動，重新整理網頁就會讀到。
+
+## 13. 以後如果要在伺服器上跑蒐集流程
+
+目前伺服器只顯示資料，不蒐集、不呼叫 AI。
+以後如果要在伺服器上執行 `python -m mir run`，要先處理：
+
+- `.env` 加上 `DATABASE_URL=sqlite:///data/mir.db`。
+  不加的話，蒐集流程用的是預設的 `~/mir/mir.db`，儀表板讀的是 `data/mir.db`，兩邊對不起來。
+  指令要在 `~/mir` 資料夾裡執行。
+- 那時才需要放 AI 和搜尋的 API key。
+- 關鍵字清單 Excel 必須在 `~/mir/data/`。
