@@ -17,15 +17,18 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine
+from starlette.concurrency import run_in_threadpool
 
-from mir.api import routes_activity, routes_auth, routes_reports
+from mir.api import routes_activity, routes_auth, routes_curate, routes_reports
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
-from mir.api.database import open_report_db
+from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
 from mir.db import log_activity, redact
 
 INTERNAL_ERROR = "伺服器內部錯誤，已記錄。請稍後再試"
 BUSY = "系統忙碌，請稍後再試"
+NOT_SAVED_BUSY = "系統忙碌（資料正在更新，可能正在跑品質檢查），這次沒有儲存，請稍後再試"
+BUSY_RETRY_SECONDS = 60
 SECURITY_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer")]
 
@@ -58,14 +61,14 @@ def _validation_message(exc: RequestValidationError) -> str:
     return "參數錯誤：" + "；".join(parts)
 
 
-def log_api_error(app: FastAPI, where: str, exc: BaseException) -> None:
+def log_api_error(app: FastAPI, where: str, exc: BaseException, *, engine: Engine | None = None) -> None:
     """Never silent: print to the server log and write an activity_log row (if mir.db accepts it)."""
     message = redact(f"{type(exc).__name__}: {exc}")
     print(f"[api] {where} 失敗：{message}", file=sys.stderr)
     try:
-        log_activity("api_error", source=where, error=message, engine=app.state.engine)
+        log_activity("api_error", source=where, error=message, engine=engine or app.state.engine)
     except Exception:  # log_activity already printed why it failed
-        pass
+        print(f"[api] {where} 的錯誤寫不進動態紀錄，只留在這份日誌", file=sys.stderr)
 
 
 def create_app(settings: ApiSettings, *, engine: Engine | None = None,
@@ -81,6 +84,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.engine = engine
     # login events go to activity_log with a short lock wait, so a long pipeline write never stalls login
     app.state.auth_log_engine = create_engine(engine.url, connect_args={"timeout": 1})
+    app.state.write_engine = make_write_engine(engine, settings.write_busy_seconds)     # curation writes
     app.state.clock = clock
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
@@ -95,6 +99,14 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
         log_api_error(app, f"{request.method} {request.url.path}", exc)
         return JSONResponse(status_code=503, content={"detail": BUSY})
 
+    @app.exception_handler(ReportDbBusy)
+    async def _report_db_busy(request: Request, exc: ReportDbBusy):
+        # the lock is probably still held: wait only 1 s for the error row, off the event loop
+        await run_in_threadpool(log_api_error, app, f"{request.method} {request.url.path}", exc,
+                                engine=app.state.auth_log_engine)
+        return JSONResponse(status_code=503, content={"detail": NOT_SAVED_BUSY},
+                            headers={"Retry-After": str(BUSY_RETRY_SECONDS)})
+
     @app.exception_handler(Exception)
     async def _internal_error(request: Request, exc: Exception):
         log_api_error(app, f"{request.method} {request.url.path}", exc)
@@ -108,4 +120,5 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     routes_auth.register(app)
     routes_reports.register(app)
     routes_activity.register(app)
+    routes_curate.register(app)
     return app

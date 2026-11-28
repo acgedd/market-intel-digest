@@ -10,15 +10,16 @@ they are never written to.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, inspect
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from mir import db
 from mir.api.config import BACKUPS_DIR, ApiConfigError, ApiSettings
@@ -85,6 +86,45 @@ def open_report_db(settings: ApiSettings) -> tuple[Engine, Path]:
     engine = db.get_engine(f"sqlite:///{path.as_posix()}")
     check_schema(engine)
     return engine, path
+
+
+# ---------- writes (s21) ----------
+
+class ReportDbBusy(RuntimeError):
+    """The report database stayed locked longer than the busy timeout; nothing was saved."""
+
+
+def make_write_engine(engine: Engine, busy_seconds: float) -> Engine:
+    """A second engine on the same file for the write routes. Every transaction takes the write
+    lock first (BEGIN IMMEDIATE), waiting up to `busy_seconds`. A normal transaction that reads
+    and then writes can fail at once in WAL mode, and the audit row's old value could be stale."""
+    writer = create_engine(engine.url, connect_args={"timeout": busy_seconds})
+
+    @event.listens_for(writer, "connect")
+    def _on_connect(dbapi_conn, _record):
+        dbapi_conn.isolation_level = None          # sqlite3 must not send its own BEGIN
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    @event.listens_for(writer, "begin")
+    def _on_begin(conn):
+        conn.exec_driver_sql("BEGIN IMMEDIATE")    # constant SQL, no input
+
+    return writer
+
+
+@contextmanager
+def write_session(writer: Engine) -> Iterator[Session]:
+    """One all-or-nothing transaction. A locked database becomes ReportDbBusy."""
+    try:
+        with Session(writer, expire_on_commit=False) as session, session.begin():
+            yield session
+    except OperationalError as exc:
+        message = str(exc.orig)
+        if "locked" in message or "busy" in message:
+            raise ReportDbBusy(f"mir.db 忙碌：{message}") from exc
+        raise
 
 
 # ---------- upgrade (python -m mir.api migrate) ----------
