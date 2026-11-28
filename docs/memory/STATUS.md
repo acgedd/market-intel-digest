@@ -10,7 +10,7 @@
 - 最終 main 測試：pytest 1393 通過；Vitest 93；build 成功；e2e 9 通過、1 略過（設計上只在 Chromium 跑）；部署包驗證 389 項全過。正式 `mir.db`（2026-11-25 18:57）、`data/auth.db`（2026-11-27 21:55）修改時間沒變。
 - 首次上線部署包（2026-11-28 晚上）：`dist/mir-bundle.tar.gz`（不進 Git），6,934,675 bytes，sha256 `a6dfbea82b006241fa6504149dcb5206de01bebfd077329bbc061230fdc542df`，commit `fe8708f`。資料庫來源：正式 `mir.db` 用 backup API 複製到暫存、對副本 migrate，副本上把 18 篇 tavily.com 全文的 Tavily 範例佔位字串（`tvly-` 接 `YOUR_API_KEY`）改成「（API key 範例已移除）」再 VACUUM（逐欄比對只改這 18 篇的這個字串，詳細頁結果不變）。打包檢查：141 個檔案、像 key 的字串 0（含資料庫各欄位）、開頭字樣只在 `db.py:93-94`；資料庫含 s21 兩個表、1029 篇、integrity ok。`verify_deploy_bundle.py --browser`（假資料、全新 venv、隨機帳密）389 項全過。main 測試：pytest 1393、Vitest 93、build、e2e 9+1 skip。正式 `mir.db`、`auth.db` 修改時間沒變。
 - 下一步（使用者）：照 `docs/planning/deploy_agent37.md` 首次上線（只設 client 一個帳號，`hash-password` 在自己的 PowerShell 跑）；第 10 節驗收清單在 Mac Safari 逐項做，有問題截圖回報。
-- 待使用者決定：密碼怎麼交給 client（文件目前寫：驗收全過後親口告訴）。
+- 已決定：密碼在驗收全過後由使用者親口告訴 client；GitHub 儲存庫使用者已確認是 Private（2026-11-28）。
 - 待辦：ROADMAP「上線前加固」s17 篩選時間差（V2 前）；資安待辦各列（DNS rebinding 跟 s20、client_ip、AI 文字不計上限、單位比對等）；s21 前端未排。
 - 桌面工具：`start-backend.ps1` 啟動前對 `%TEMP%\mir-dev.db` 跑 migrate，`使用步驟.md` 已補說明（不進 Git）。
 
