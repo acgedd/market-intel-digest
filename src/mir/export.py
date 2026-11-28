@@ -48,6 +48,7 @@ _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
 _UNSAFE_IN_NAMES = str.maketrans({c: " " for c in '<>:"/\\|?*'})
 _BIDI_CONTROLS = set(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
 _MARKDOWN_BLOCK_STARTS = "#=-+*~`|"
+_NUMBER_GROUP = re.compile(r"\d(?:[\d,.]*\d)?")
 _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None, "_": None, "`": None,
                        **{dash: "-" for dash in "‐‑‒–—−"}})
 
@@ -187,36 +188,43 @@ def _folded(text: str) -> tuple[str, list[int]]:
     return "".join(out), positions
 
 
-def _search_whole(token: str, text: str) -> int:
-    """Position of `token` in `text`, never inside a longer number ("5" is not in "1.5" or "2025")."""
-    if not token:
-        return -1
+def _find_whole(token: str, text: str) -> list[tuple[int, int]]:
+    """Every place `token` is in `text`, never inside a longer number ("5" is not in "1.5" or "2025")."""
     before = r"(?<!\d)(?<!\d[,.])" if token[0].isdigit() else ""
     after = r"(?![,.]?\d)" if token[-1].isdigit() else ""
-    found = re.search(before + re.escape(token) + after, text)
-    return found.start() if found else -1
+    return [m.span() for m in re.finditer(before + re.escape(token) + after, text)]
 
 
-def _find_number(quote: str, value: str) -> int:
-    """Where the value starts in the original quote, or -1."""
+def _find_number(quote: str, value: str) -> tuple[int, int] | None:
+    """The part of the original quote (start, end) that must stay in view, or None if unsure.
+    Sure means: the whole value is there, or each of its numbers is there exactly once."""
     text, positions = _folded(quote)
     wanted = _folded(value)[0].strip()
-    at = _search_whole(wanted, text)
-    if at < 0:                                   # the value was rewritten: look for its digits
-        digits = re.search(r"\d[\d,.]*", wanted)
-        at = _search_whole(digits.group().rstrip(",."), text) if digits else -1
-    return positions[at] if at >= 0 else -1
+    spans: list[tuple[int, int]] = []
+    if wanted and not _NUMBER_GROUP.fullmatch(wanted):    # a bare number must pass the stricter test
+        spans = _find_whole(wanted, text)[:1]
+    if not spans:                                         # the value is not written the same way
+        for number in _NUMBER_GROUP.findall(wanted):
+            found = _find_whole(number, text)
+            if len(found) != 1:
+                return None                               # missing, or could be either place
+            spans += found
+    if not spans:
+        return None
+    return positions[min(s for s, _ in spans)], positions[max(e for _, e in spans) - 1] + 1
 
 
 def clip_quote(quote: str, value: str) -> str:
-    """At most MAX_QUOTE_CHARS of the quote, keeping the number in view. If the number cannot be
-    found, the quote is not cut: cutting could remove the very number it supports."""
+    """At most MAX_QUOTE_CHARS of the quote, keeping the value's numbers in view. If it is not
+    certain where they are, or they do not fit, the quote is not cut: cutting could remove the
+    very number it supports."""
     if len(quote) <= MAX_QUOTE_CHARS:
         return quote
-    at = _find_number(quote, value)
-    if at < 0:
+    span = _find_number(quote, value)
+    if span is None or span[1] - span[0] > MAX_QUOTE_CHARS:
         return quote
-    start = max(0, at - MAX_QUOTE_CHARS // 2)
+    first, last = span
+    start = max(0, first - (MAX_QUOTE_CHARS - (last - first)) // 2)
     end = start + MAX_QUOTE_CHARS
     return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
 

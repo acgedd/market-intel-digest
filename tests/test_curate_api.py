@@ -920,6 +920,35 @@ def test_clip_quote_digits_do_not_match_inside_another_number():
     assert "rose by 5 percent" in export.clip_quote(quote, "5%")
 
 
+@pytest.mark.parametrize("value, quote", [
+    # the first "5" is not the number the value is about
+    ("US$5 billion", "Phase 5 of the plan. " + "x" * 900 + " worth 5 billion dollars " + "y" * 900),
+    # the year is early; the percentage that matters is far away
+    ("2025年 12%", "Since 2025, " + "x" * 900 + " the share reached 12 percent " + "y" * 900),
+    # both numbers are unmistakable but cannot both fit
+    ("12% to 15%", "x" * 900 + " from 12 percent " + "y" * 700 + " up to 15 percent " + "z" * 900),
+    # one of the two numbers is not there at all
+    ("12% to 15%", "x" * 900 + " from 12 percent " + "y" * 900),
+    # a bare number that appears twice
+    ("5", "Phase 5. " + "x" * 900 + " about 5 of them " + "y" * 900),
+])
+def test_clip_quote_keeps_the_whole_quote_when_the_place_is_ambiguous(value, quote):
+    assert export.clip_quote(quote, value) == quote
+
+
+@pytest.mark.parametrize("gap", [0, 300, 520])
+def test_clip_quote_keeps_every_number_of_the_value_in_view(gap):
+    quote = "z" * 900 + " 由 12 個百分點" + "，" * gap + "升至 15 個百分點 " + "w" * 900
+    clipped = export.clip_quote(quote, "12% to 15%")
+    assert "12 個" in clipped and "15 個" in clipped and len(clipped) == 602
+
+
+def test_clip_quote_uses_the_full_value_even_when_it_appears_twice():
+    quote = "x" * 900 + " 成長 12% " + "y" * 900 + " 另一項 12% " + "z" * 900
+    clipped = export.clip_quote(quote, "12%")
+    assert "成長 12%" in clipped and len(clipped) == 602
+
+
 @pytest.mark.parametrize("value", ["12億元", "", "約十二億"])
 def test_clip_quote_keeps_the_whole_quote_when_the_number_cannot_be_found(value):
     quote = "甲" * 900 + "營收達十二億元" + "乙" * 900
