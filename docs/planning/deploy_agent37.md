@@ -212,6 +212,7 @@ nano .env
   - `MIR_WEB_DIST=~/mir/web/dist`：網頁。資料夾裡沒有 `index.html` 時，伺服器不會啟動。
   - `MIR_TOPIC_NAMES=~/mir/data/topic_names.json`：網頁上的主題中文名稱。
 - 開機指令（第 7 節）要用同一個帳號執行，否則 `~` 會指到別的資料夾。
+- `MIR_ALLOWED_ORIGINS=`：留空。只有第 10.2 節的情況才填。
 - `COOKIE_SECURE=true`：登入 cookie 只走 HTTPS。伺服器上不要改成 false。
 - `DOCS_ENABLED=false`：關掉 API 說明頁。
 - `TRUSTED_PROXIES=`：先留空，第 9 節再決定。
@@ -364,22 +365,23 @@ sh ~/mir/post-restart.sh
 
 再登入一次，確認來源欄位變成你電腦的公開 IP。
 
-### 9.1 ALLOWED_ORIGINS（通常留空）
+### 9.1 MIR_ALLOWED_ORIGINS（通常留空）
 
-做「採用」、「不採用」、改分類這些會存檔的動作時，伺服器會比對兩件事：瀏覽器說自己在哪個網址
-（`Origin`），和請求送到的主機名稱（`Host`）。兩個不同就拒絕，防止別的網站借用你的登入。
+登入、登出，以及「採用」等會存檔的動作，伺服器會比對兩件事：瀏覽器說自己在哪個網址（`Origin`），
+和這個請求要送到哪個主機名稱。對不上就拒絕，回應是 403 `請求來源不符`，防止別的網站借用你的登入。
 
-有些代理會把 `Host` 改成內部名稱。這時登入和看報告都正常，只有存檔被拒絕，回應是
-403 `請求來源不符，已拒絕`。第 10.1 節的指令會測到。
+主機名稱看 `Host`。有些代理會把 `Host` 改成內部名稱，另外用 `X-Forwarded-Host` 帶原本的名稱。
+伺服器只相信 `TRUSTED_PROXIES` 裡的代理帶來的 `X-Forwarded-Host`，所以先把第 9 節設定好。
 
-只有出現這個情況，才在 `~/mir/.env` 填公開網址，然後照上面的方法重新啟動：
+`MIR_ALLOWED_ORIGINS` 通常留空。只有登入或存檔被 403 `請求來源不符` 擋下，而且原因是平台的代理
+改掉了 `Host`、又沒有從信任的代理帶 `X-Forwarded-Host` 時，才填。寫完整的來源，多個用逗號分開：
 
 ```text
-ALLOWED_ORIGINS=https://你的公開網址
+MIR_ALLOWED_ORIGINS=https://xxx.agent37.example
 ```
 
-只寫 `https://` 加主機名稱（網址有特別的連接埠才加 `:連接埠`）。不能有路徑，不能用 `*`。
-有多個網址就用逗號分開。沒出現這個情況就留空。
+也就是 `https://` 加主機名稱（網址有特別的連接埠才加 `:連接埠`）。不能有路徑，不能用 `*`。
+怎麼判斷和處理看第 10.2 節。
 
 ## 10. 驗收清單
 
@@ -389,6 +391,7 @@ ALLOWED_ORIGINS=https://你的公開網址
 - [ ] 還沒登入時打開「網址/reports」，會被帶到登入頁。
 - [ ] 還沒登入時打開「網址/api/reports」，只看到「請先登入」，沒有任何報告。
 - [ ] 打錯一次密碼，顯示「帳號或密碼錯誤」。（不要連續錯 5 次，會被鎖 15 分鐘。）
+- [ ] 在 Agent37 上，用 Mac Safari 打開公開的 `https://` 網址登入，沒有被 403「請求來源不符」擋下。被擋下就照第 10.2 節處理，再試一次。
 - [ ] 輸入正確密碼可以登入。
 - [ ] 報告清單看得到報告，篩選可以用。
 - [ ] 主題的下拉選單顯示中文名稱，畫面沒有「讀不到關鍵字清單」的提示。
@@ -442,7 +445,8 @@ logged_in=""
 finish() {
     stty echo 2>/dev/null
     if [ -n "$logged_in" ]; then
-        curl -s -o /dev/null -b "$work/cookies" -H 'Content-Type: application/json' -d '{}' "$URL/api/auth/logout"
+        curl -s -o /dev/null -b "$work/cookies" -H 'Content-Type: application/json' \
+            -H 'X-MIR-Request: 1' -H "Origin: $URL" -d '{}' "$URL/api/auth/logout"
     fi
     rm -rf "$work"
 }
@@ -459,9 +463,9 @@ echo
 code=$(MIR_USER="$MIR_USER" MIR_PASS="$MIR_PASS" "$PY" -c 'import json, os, sys
 sys.stdout.write(json.dumps({"username": os.environ["MIR_USER"], "password": os.environ["MIR_PASS"]}))' |
     curl -sS -o "$work/answer" -w '%{http_code}' -c "$work/cookies" -H 'Content-Type: application/json' \
-        --data-binary @- "$URL/api/auth/login")
+        -H 'X-MIR-Request: 1' -H "Origin: $URL" --data-binary @- "$URL/api/auth/login")
 unset MIR_PASS
-[ "$code" = 204 ] || stop "登入失敗（$code）：$(cat "$work/answer" 2>/dev/null)。連續錯 5 次會鎖 15 分鐘。"
+[ "$code" = 204 ] || stop "登入失敗（$code）：$(cat "$work/answer" 2>/dev/null)。「請求來源不符」看 10.2 節。密碼打錯的話，連續錯 5 次會鎖 15 分鐘。"
 logged_in=yes
 
 code=$(curl -sS -o "$work/list" -w '%{http_code}' -b "$work/cookies" \
@@ -479,7 +483,7 @@ decide() {
 
 code=$(decide adopted)
 [ "$code" = 200 ] ||
-    stop "採用失敗（$code）：$(cat "$work/answer")。訊息是「請求來源不符」的話看 9.1 節的 ALLOWED_ORIGINS。"
+    stop "採用失敗（$code）：$(cat "$work/answer")。訊息是「請求來源不符」的話看 10.2 節。"
 echo "1. 採用報告 #$id：200"
 
 export_code=$(curl -sS -o "$work/export.zip" -w '%{http_code}' -b "$work/cookies" "$URL/api/curation/export")
@@ -501,6 +505,37 @@ echo "採用與匯出驗收通過。"
 ```
 
 匯出檔只放在暫存資料夾，跑完就刪掉。
+
+### 10.2 登入或存檔被 403「請求來源不符」擋下
+
+1. 看伺服器紀錄。在伺服器執行：
+
+   ```sh
+   tail -n 200 ~/mir/server.log | grep -E "請求來源不符| 403" | tail -n 20
+   ```
+
+   會看到兩種行：
+   - 有「請求來源不符」的行：後面的 `Origin=` 是瀏覽器說自己在的網址。
+   - 結尾是 `403 Forbidden` 的行：開頭的 IP 位址是連到伺服器的那一端，有代理時就是代理的位址。
+
+2. 確認 `Origin=` 和你瀏覽器網址列的 `https://` 加主機名稱**完全一樣**。
+   不一樣就不要把它加進任何設定，把那幾行回報（可能是別的網站送來的請求）。
+
+3. 先設定 `TRUSTED_PROXIES`。向平台確認代理的 IP 或網段（上面那個位址是線索，怎麼填看第 9 節），
+   以及代理會不會帶 `X-Forwarded-Host`。把代理填進 `~/mir/.env` 的 `TRUSTED_PROXIES`。
+
+4. 如果平台說代理改了 `Host`、又不帶 `X-Forwarded-Host`，或做完第 3 步重試還是被擋，
+   在 `~/mir/.env` 加上你自己的公開網址（格式看第 9.1 節）：
+
+   ```text
+   MIR_ALLOWED_ORIGINS=https://xxx.agent37.example
+   ```
+
+5. 重新啟動：照第 6 節「停止伺服器」貼那一段，看到「伺服器停好了」再執行 `sh ~/mir/post-restart.sh`。
+   `.env` 只在啟動時讀取，沒有重新啟動就不會生效。啟動失敗時看畫面上的訊息（例如來源寫錯格式）。
+
+6. 用公開網址再登入一次，然後重跑第 10.1 節的指令。還是被擋就把第 1 步的那幾行回報。
+   `server.log` 不會記密碼和登入 cookie；貼出來之前還是自己看過一次。
 
 ## 11. 更新版本
 

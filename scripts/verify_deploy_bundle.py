@@ -54,6 +54,8 @@ from marker_workbook import make_marker_workbook  # noqa: E402
 from mir.api import database as bundle_database  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8100
+# What the dashboard page sends with a request that changes something (the API's origin check).
+BROWSER_LIKE = {"X-MIR-Request": "1", "Origin": f"http://{HOST}:{PORT}"}
 VERIFY_TOPICS = {"MT-08": "驗證主題甲", "MT-01": "驗證主題乙", "TE-01": "驗證主題丙"}
 LONG_CACHE = "public, max-age=31536000, immutable"
 BLOCKED = [
@@ -540,7 +542,7 @@ def read_one_event(cookie: str, app_dir: Path, python: Path) -> int:
 
 
 def sign_in(seed: dict) -> str:
-    status, _b, headers = request("POST", "/api/auth/login",
+    status, _b, headers = request("POST", "/api/auth/login", extra=BROWSER_LIKE,
                                   body={"username": seed["username"], "password": seed["password"]})
     ok(status == 204, f"登入失敗 {status}")
     return headers["set-cookie"].split(";")[0]
@@ -561,16 +563,15 @@ def check_curation(cookie: str) -> None:
     ok(status == 200 and json.loads(body)["items"], f"挑選清單：{status}")
     report_id = json.loads(body)["items"][0]["id"]
     path = f"/api/reports/{report_id}/decision"
-    browser_like = {"X-MIR-Request": "1", "Origin": f"http://{HOST}:{PORT}"}
     status, _b, _h = request("PUT", path, cookie=cookie, body={"decision": "adopted"},
-                             extra={"Origin": browser_like["Origin"]})
+                             extra={"Origin": BROWSER_LIKE["Origin"]})
     ok(status == 403, f"沒有 X-MIR-Request 的寫入應該 403，得到 {status}")
     status, _b, _h = request("PUT", path, cookie=cookie, body={"decision": "adopted"},
-                             extra=browser_like | {"Origin": "https://other.example.com"})
+                             extra=BROWSER_LIKE | {"Origin": "https://other.example.com"})
     ok(status == 403, f"別的來源的寫入應該 403，得到 {status}")
 
     def decide(decision: str) -> None:
-        status, body, _h = request("PUT", path, cookie=cookie, body={"decision": decision}, extra=browser_like)
+        status, body, _h = request("PUT", path, cookie=cookie, body={"decision": decision}, extra=BROWSER_LIKE)
         ok(status == 200 and json.loads(body)["curation"]["decision"] == decision, f"{decision}：{status} {body!r}")
 
     decide("adopted")
@@ -589,9 +590,10 @@ def check_login_flow(seed: dict, app_dir: Path, python: Path) -> int:
         ok(request("GET", path)[0] == 401, f"未登入 {path} 應該 401")
     say("  未登入：資料 API 全部 401")
     credentials = {"username": seed["username"], "password": seed["password"]}
-    status, _b, _h = request("POST", "/api/auth/login", body=credentials | {"password": seed["password"] + "x"})
+    status, _b, _h = request("POST", "/api/auth/login", extra=BROWSER_LIKE,
+                             body=credentials | {"password": seed["password"] + "x"})
     ok(status == 401, "錯密碼應該 401")
-    status, _b, headers = request("POST", "/api/auth/login", body=credentials)
+    status, _b, headers = request("POST", "/api/auth/login", body=credentials, extra=BROWSER_LIKE)
     ok(status == 204, f"登入失敗 {status}")
     set_cookie = headers["set-cookie"].lower()
     ok("httponly" in set_cookie and "samesite=strict" in set_cookie, "cookie 屬性")
@@ -610,7 +612,7 @@ def check_login_flow(seed: dict, app_dir: Path, python: Path) -> int:
     row_id = read_one_event(cookie, app_dir, python)
     say(f"  即時動態（SSE）：另一個程序用 log_activity() 寫入第 {row_id} 筆，串流收到同一筆")
     check_blocked(cookie)
-    ok(request("POST", "/api/auth/logout", cookie=cookie, body={})[0] == 204, "登出")
+    ok(request("POST", "/api/auth/logout", cookie=cookie, body={}, extra=BROWSER_LIKE)[0] == 204, "登出")
     ok(request("GET", "/api/reports", cookie=cookie)[0] == 401, "登出後舊 cookie 應該 401")
     say("  登出：204；之後用舊 cookie 讀報告：401")
     return row_id

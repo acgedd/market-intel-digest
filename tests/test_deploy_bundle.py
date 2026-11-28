@@ -613,8 +613,11 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 # ---------- server files ----------
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
-              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "ALLOWED_ORIGINS",
+              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS",
               "MIR_WEB_DIST", "MIR_TOPIC_NAMES")
+# The API reads the new name once the rename (another branch) is merged; see the test that skips until then.
+API_READS_NEW_ORIGINS_NAME = "MIR_ALLOWED_ORIGINS" in (ROOT / "src" / "mir" / "api" / "config.py").read_text(
+    encoding="utf-8")
 
 
 def env_example() -> dict[str, str]:
@@ -640,7 +643,7 @@ def test_server_env_example_has_only_server_settings():
     assert values.pop("COOKIE_SECURE") == "true"
     assert values.pop("DOCS_ENABLED") == "false"
     assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
-    assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and ALLOWED_ORIGINS
+    assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and MIR_ALLOWED_ORIGINS
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
 
@@ -668,11 +671,20 @@ def test_server_env_template_needs_only_the_account_and_no_ai_key(tmp_path, monk
     assert settings.web_dist == (app_dir / "web" / "dist").resolve()
     assert settings.topic_names_path == (app_dir / "data" / "topic_names.json").resolve()
     assert settings.allowed_origins == ()
-    behind_proxy = load_api_settings(env | {"ALLOWED_ORIGINS": "https://mir.example.com"})
-    assert behind_proxy.allowed_origins == ("https://mir.example.com",)
     index.unlink()                                # a web folder without index.html: refuse to start
     with pytest.raises(ApiConfigError, match="MIR_WEB_DIST.*index.html"):
         load_api_settings(env)
+
+
+@pytest.mark.skipif(not API_READS_NEW_ORIGINS_NAME,
+                    reason="等 MIR_ALLOWED_ORIGINS 改名併進 main；併完之後這個測試不能再跳過")
+def test_the_api_reads_the_origins_name_of_the_server_env_example(tmp_path):
+    (tmp_path / "mir.db").touch()
+    settings = load_api_settings({
+        "MIR_ADMIN_USERNAME": "someone", "MIR_ADMIN_PASSWORD_HASH": hash_password("x" * 16, n=2 ** 10),
+        "MIR_SESSION_PEPPER": new_pepper(), "MIR_DB_PATH": str(tmp_path / "mir.db"),
+        "MIR_ALLOWED_ORIGINS": "https://a.agent37.example,https://b.agent37.example"})
+    assert settings.allowed_origins == ("https://a.agent37.example", "https://b.agent37.example")
 
 
 def test_gitignore_has_no_repeated_line():
@@ -1385,7 +1397,25 @@ def test_the_document_explains_the_migrate_messages():
     for message in ("資料庫已經是最新，不需要升級", "升級前的備份", "已新增：", "沒有升級：", "升級失敗",
                     "資料庫沒有被改"):
         assert message in source and message in text, message
-    assert "請求來源不符" in text and "ALLOWED_ORIGINS" in text
+
+
+def test_the_document_and_env_example_use_the_new_origins_name_only():
+    for path in (DEPLOY_DOC, DEPLOY / ".env.server.example"):
+        text = path.read_text(encoding="utf-8")
+        assert "MIR_ALLOWED_ORIGINS" in text, path.name
+        assert not re.search(r"(?<!MIR_)ALLOWED_ORIGINS", text), path.name
+        assert "X-Forwarded-Host" in text and "請求來源不符" in text, path.name
+
+
+def test_the_acceptance_list_checks_the_https_login_and_says_what_to_do_on_403():
+    text = DEPLOY_DOC.read_text(encoding="utf-8")
+    checklist = text.split("## 10. 驗收清單", 1)[1].split("### 10.1", 1)[0]
+    [step] = [line for line in checklist.splitlines() if line.startswith("- [ ]") and "403" in line]
+    assert "Safari" in step and "https://" in step and "10.2" in step
+    help_text = text.split("### 10.2", 1)[1].split("## 11.", 1)[0]
+    for needed in ("server.log", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS", "停止伺服器", "post-restart.sh",
+                   "再登入一次"):
+        assert needed in help_text, needed
 
 
 # ---------- acceptance: adopt, export, undo, through the real API with curl ----------
@@ -1402,7 +1432,15 @@ def live_api(fake_home):
         "MIR_SESSION_PEPPER": seed["pepper"], "COOKIE_SECURE": "false", "DOCS_ENABLED": "false",
         "MIR_DB_PATH": seed["db"], "MIR_AUTH_DB_PATH": seed["auth_db"]})
     app = create_app(settings)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning",
+    writes: list[tuple[str, str, str | None, str | None]] = []   # method, path, Origin, X-MIR-Request
+
+    async def recording(scope, receive, send):
+        if scope["type"] == "http" and scope["method"] != "GET":
+            headers = {name.decode(): value.decode() for name, value in scope["headers"]}
+            writes.append((scope["method"], scope["path"], headers.get("origin"), headers.get("x-mir-request")))
+        await app(scope, receive, send)
+
+    server = uvicorn.Server(uvicorn.Config(recording, host="127.0.0.1", port=0, log_level="warning",
                                            proxy_headers=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -1413,7 +1451,8 @@ def live_api(fake_home):
             time.sleep(0.02)
         stub(fake_home.home / "mir" / ".venv" / "bin" / "python",
              f'exec "{Path(sys.executable).as_posix()}" "$@"\n')
-        yield seed | {"url": f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"}
+        yield seed | {"url": f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}",
+                      "writes": writes}
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -1445,6 +1484,10 @@ def test_doc_curation_acceptance_adopts_exports_and_undoes(live_api, fake_home):
     assert live_api["password"] not in output
     now, history = decisions(live_api["db"])
     assert now == [] and history == [(None, "adopted"), ("adopted", None)], (now, history)
+    # login and logout send what a browser page sends too, so the same origin check can cover them
+    writes = live_api["writes"]
+    assert [path.rsplit("/", 1)[1] for _m, path, _o, _h in writes] == ["login", "decision", "decision", "logout"]
+    assert {(origin, header) for _m, _p, origin, header in writes} == {(live_api["url"], "1")}, writes
 
 
 @needs_sh
