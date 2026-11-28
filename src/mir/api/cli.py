@@ -79,12 +79,28 @@ def fake_activity_command(env: Mapping[str, str] | None = None, *, count: int = 
     return 0
 
 
+def _log_failed_upgrade(path: Path, backup: Path, error: str, busy_seconds: float) -> bool:
+    """A db_migrate activity row with the error. False if even that cannot be written."""
+    from sqlalchemy import create_engine
+
+    from mir.db import log_activity
+
+    engine = create_engine(f"sqlite:///{path.as_posix()}", connect_args={"timeout": busy_seconds})
+    try:
+        log_activity("db_migrate", source=path.name, reason=f"backup={backup.name}", error=error, engine=engine)
+        return True
+    except Exception:                           # log_activity already printed why
+        return False
+    finally:
+        engine.dispose()
+
+
 def migrate_command(env: Mapping[str, str] | None = None, *, out: Callable[[str], None] = print,
-                    backup: Callable[[Path, Path], None] | None = None) -> int:
+                    backup: Callable[[Path, Path], None] | None = None, busy_seconds: float = 5.0) -> int:
     """Upgrade the report database (same file the API would open). Backs it up first.
     Needs no login settings. Never prints a key or password."""
     from mir.api.config import ApiSettings
-    from mir.api.database import backup_database, migrate_report_db, report_db_path
+    from mir.api.database import UpgradeFailed, backup_database, migrate_report_db, report_db_path
     from mir.db import get_engine, log_activity, redact
 
     if env is None:
@@ -94,9 +110,19 @@ def migrate_command(env: Mapping[str, str] | None = None, *, out: Callable[[str]
     try:
         path = report_db_path(ApiSettings(db_path=Path(raw).expanduser().resolve() if raw else None))
         out(f"資料庫：{path}")
-        result = migrate_report_db(path, backup=backup or backup_database)
+        result = migrate_report_db(path, backup=backup or backup_database, busy_seconds=busy_seconds)
     except ApiConfigError as exc:
         out(f"沒有升級：{exc}")
+        return 2
+    except UpgradeFailed as exc:
+        cause = exc.__cause__
+        error = redact(f"{type(cause).__name__}: {cause}")
+        out(f"升級失敗：{error}")
+        out("資料庫沒有被改（升級只會全部成功或全部取消）。")
+        out(f"升級前的備份已經存好：{exc.backup}")
+        if not _log_failed_upgrade(path, exc.backup, error, busy_seconds):
+            out("注意：這次失敗的動態紀錄也寫不進去。")
+        out("資料庫忙碌的話（例如正在跑品質檢查），等它跑完再執行一次。")
         return 2
     except Exception as exc:                    # busy or broken database: say so, never fail silently
         out(f"升級失敗：{redact(f'{type(exc).__name__}: {exc}')}")

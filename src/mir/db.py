@@ -43,7 +43,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -282,23 +282,23 @@ def init_db(engine: Engine | None = None) -> Engine:
     """Create tables if they do not exist, and add columns added since. Safe to call many times."""
     engine = engine or get_engine()
     Base.metadata.create_all(engine)
-    _add_missing_columns(engine)
+    with engine.begin() as conn:
+        add_missing_columns(conn)
     return engine
 
 
-def _add_missing_columns(engine: Engine) -> None:
+def add_missing_columns(conn: Connection) -> None:
     """create_all() never alters existing tables; add new nullable columns by hand."""
-    insp = inspect(engine)
-    with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            existing = {c["name"] for c in insp.get_columns(table.name)}
-            for col in table.columns:
-                if col.name in existing:
-                    continue
-                if not col.nullable:
-                    raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
-                col_type = col.type.compile(engine.dialect)
-                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
+    insp = inspect(conn)
+    for table in Base.metadata.sorted_tables:
+        existing = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in existing:
+                continue
+            if not col.nullable:
+                raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
+            col_type = col.type.compile(conn.dialect)
+            conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
 
 
 def new_run_id() -> str:

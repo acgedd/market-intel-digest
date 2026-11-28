@@ -136,7 +136,7 @@ class Migration:
 
 
 def pending_changes(path: Path) -> list[str]:
-    """Tables and columns init_db() would add. Looks only: a plain engine, nothing is changed."""
+    """Tables and columns upgrade_schema() would add. Looks only: a plain engine, nothing is changed."""
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     try:
         insp = inspect(engine)
@@ -172,10 +172,32 @@ def _backup_path(path: Path, now: datetime) -> Path:
     return target
 
 
+class UpgradeFailed(RuntimeError):
+    """The upgrade failed after the backup was made. __cause__ says why; nothing was changed."""
+
+    def __init__(self, backup: Path):
+        super().__init__(f"upgrade failed; backup: {backup}")
+        self.backup = backup
+
+
+def upgrade_schema(path: Path, busy_seconds: float) -> None:
+    """Add missing tables and nullable columns in ONE transaction: all of it or none of it.
+    (db.init_db() cannot promise that: sqlite3 commits each CREATE or ALTER by itself.)"""
+    engine = create_engine(f"sqlite:///{path.as_posix()}")
+    writer = make_write_engine(engine, busy_seconds)
+    try:
+        with writer.begin() as conn:              # BEGIN IMMEDIATE ... COMMIT, or ROLLBACK
+            db.Base.metadata.create_all(conn)
+            db.add_missing_columns(conn)
+    finally:
+        writer.dispose()
+        engine.dispose()
+
+
 def migrate_report_db(path: Path, *, backup: Callable[[Path, Path], None] = backup_database,
-                      now: datetime | None = None) -> Migration:
-    """Back up, then add missing tables and nullable columns with db.init_db(). Old data is not touched.
-    No backup, no change."""
+                      now: datetime | None = None, busy_seconds: float = 5.0) -> Migration:
+    """Back up, then add missing tables and nullable columns (upgrade_schema). Old data is not
+    touched. No backup, no change."""
     _refuse_unusable(path)
     changes = pending_changes(path)
     if not changes:
@@ -186,5 +208,8 @@ def migrate_report_db(path: Path, *, backup: Callable[[Path, Path], None] = back
     except Exception as exc:
         target.unlink(missing_ok=True)          # a half-written copy is not a backup
         raise ApiConfigError(f"備份失敗，沒有升級：{type(exc).__name__}: {exc}") from exc
-    db.init_db(db.get_engine(f"sqlite:///{path.as_posix()}"))
+    try:
+        upgrade_schema(path, busy_seconds)
+    except Exception as exc:
+        raise UpgradeFailed(target) from exc
     return Migration(tuple(changes), target)

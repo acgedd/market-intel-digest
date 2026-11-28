@@ -160,6 +160,70 @@ def test_migrate_stops_when_backup_fails(tmp_path):
     assert backups_of(path) == []
 
 
+def migrate_rows(path: Path) -> list:
+    engine = create_engine(sqlite_url(path))
+    try:
+        with Session(engine) as session:
+            return [(r.status, r.error, r.reason) for r in
+                    session.query(db.ActivityLog).filter_by(step="db_migrate")]
+    finally:
+        engine.dispose()
+
+
+def test_migrate_locked_database_names_the_backup(tmp_path):
+    """The backup was made but the upgrade could not get the write lock."""
+    path = tmp_path / "old.db"
+    make_old_db(path)
+    lock = lock_database(path)
+    try:
+        code, out = run_migrate(path, busy_seconds=0.2)
+    finally:
+        lock.execute("ROLLBACK")
+        lock.close()
+    [backup] = backups_of(path)
+    assert code == 2 and "升級失敗" in out and "database is locked" in out
+    assert str(backup) in out and "資料庫沒有被改" in out
+    assert "動態紀錄也寫不進去" in out                      # the lock blocks the activity row too
+    assert not NEW_TABLES & table_names(path) and migrate_rows(path) == []
+    assert not NEW_TABLES & table_names(backup)
+    assert run_migrate(path)[0] == 0                       # works once the lock is gone
+
+
+@pytest.mark.parametrize("blocked", sorted(NEW_TABLES))
+def test_migrate_failure_leaves_nothing_half_done_and_is_logged(tmp_path, blocked):
+    """An index with a new table's name makes creating that table fail. Neither table, and no
+    other change, may be left behind."""
+    path = tmp_path / "old.db"
+    make_old_db(path)
+    con = sqlite3.connect(path)
+    con.execute(f"CREATE INDEX {blocked} ON reports(url)")
+    con.execute("ALTER TABLE reports DROP COLUMN category_note")     # an older shape: a column to add too
+    con.commit()
+    con.close()
+    code, out = run_migrate(path)
+    assert code == 2 and "升級失敗" in out
+    [backup] = backups_of(path)
+    assert str(backup) in out
+    assert not NEW_TABLES & table_names(path)
+    engine = create_engine(sqlite_url(path))
+    assert "category_note" not in {c["name"] for c in inspect(engine).get_columns("reports")}
+    engine.dispose()
+    [(status, error, reason)] = migrate_rows(path)
+    assert status == "error" and blocked in error and backup.name in reason
+
+
+def test_migrate_adds_missing_columns_and_tables_together(tmp_path):
+    path = tmp_path / "old.db"
+    make_old_db(path)
+    con = sqlite3.connect(path)
+    con.execute("ALTER TABLE reports DROP COLUMN category_note")
+    con.commit()
+    con.close()
+    code, out = run_migrate(path)
+    assert code == 0 and "reports.category_note" in out
+    open_report_db(ApiSettings(db_path=path))
+
+
 # ---------- shared fixtures for the API tests ----------
 
 CSRF = {"X-MIR-Request": "1"}
