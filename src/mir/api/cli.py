@@ -3,6 +3,7 @@
   python -m mir api                       serve on http://127.0.0.1:8000 (same as: python -m mir.api serve)
   python -m mir.api serve --port 8001
   python -m mir.api hash-password         ask for a login name and password, print the .env lines
+  python -m mir.api migrate               upgrade an older database (backs it up first)
   python -m mir.api fake-activity         development only: 10 fake activity rows, one per second,
                                           into the MIR_DB_PATH test copy (to watch the live stream)
 """
@@ -78,6 +79,45 @@ def fake_activity_command(env: Mapping[str, str] | None = None, *, count: int = 
     return 0
 
 
+def migrate_command(env: Mapping[str, str] | None = None, *, out: Callable[[str], None] = print,
+                    backup: Callable[[Path, Path], None] | None = None) -> int:
+    """Upgrade the report database (same file the API would open). Backs it up first.
+    Needs no login settings. Never prints a key or password."""
+    from mir.api.config import ApiSettings
+    from mir.api.database import backup_database, migrate_report_db, report_db_path
+    from mir.db import get_engine, log_activity, redact
+
+    if env is None:
+        load_dotenv(ENV_PATH)
+        env = os.environ
+    raw = (env.get("MIR_DB_PATH") or "").strip()
+    try:
+        path = report_db_path(ApiSettings(db_path=Path(raw).expanduser().resolve() if raw else None))
+        out(f"資料庫：{path}")
+        result = migrate_report_db(path, backup=backup or backup_database)
+    except ApiConfigError as exc:
+        out(f"沒有升級：{exc}")
+        return 2
+    except Exception as exc:                    # busy or broken database: say so, never fail silently
+        out(f"升級失敗：{redact(f'{type(exc).__name__}: {exc}')}")
+        out("資料庫忙碌的話（例如正在跑品質檢查），等它跑完再執行一次。")
+        return 2
+    if not result.changes:
+        out("資料庫已經是最新，不需要升級（沒有備份、沒有改任何東西）。")
+        return 0
+    changes = "、".join(result.changes)
+    out(f"升級前的備份：{result.backup}")
+    out(f"已新增：{changes}")
+    try:
+        log_activity("db_migrate", source=path.name, result_count=len(result.changes),
+                     reason=f"{changes} | backup={result.backup.name}",
+                     engine=get_engine(f"sqlite:///{path.as_posix()}"))
+    except Exception:                           # log_activity already printed why
+        out("注意：升級完成，但動態紀錄寫不進去。")
+    out("完成。")
+    return 0
+
+
 def hash_password_command(ask: Callable[[str], str] = input,
                           ask_secret: Callable[[str], str] = getpass.getpass,
                           out: Callable[[str], None] = print) -> int:
@@ -141,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default=LOCAL_HOST)
     serve.add_argument("--port", type=int, default=8000)
     sub.add_parser("hash-password", help="產生 .env 的帳號、密碼雜湊、pepper")
+    sub.add_parser("migrate", help="升級舊資料庫（先自動備份）")
     fake = sub.add_parser("fake-activity", help="開發用：往 MIR_DB_PATH 的測試資料庫寫假動態紀錄")
     fake.add_argument("--count", type=int, default=10)
     fake.add_argument("--interval", type=float, default=1.0)
@@ -152,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.command == "hash-password":
         return hash_password_command()
+    if args.command == "migrate":
+        return migrate_command()
     if args.command == "fake-activity":
         return fake_activity_command(count=args.count, interval=args.interval)
     parser.print_help()
