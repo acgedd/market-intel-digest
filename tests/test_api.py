@@ -811,7 +811,7 @@ def test_report_detail_cuts_long_sentences_like_the_export(authed, app):
     shown = evidence["source_sentence"]
     assert shown == export.clip_quote(sentence, "77777")
     assert "77777" in shown and set(shown.strip("…")) <= set("前中後7")
-    assert evidence["ai_quote"] == sentence
+    assert evidence["ai_quote"] == shown                       # the AI's quote is cut the same way
     with Session(app.state.engine) as s:
         assert s.get(db.Report, 1).extracted_text == sentence + PADDING
 
@@ -931,6 +931,129 @@ def test_number_that_is_not_in_the_text_is_not_called_omitted(authed, app):
     [evidence] = evidence_of(authed).values()
     assert evidence["found"] is False and evidence["source_sentence"] is None
     assert evidence["omitted"] is False and evidence["omitted_reason"] is None
+
+
+# --- the AI's quotes are original text too: same clipping, same limit ---
+
+def quote_strings(body: dict) -> list[str]:
+    """Every field of the detail that carries a quote or a source sentence."""
+    found = [e[key] for e in body["number_evidence"] for key in ("source_sentence", "ai_quote")]
+    found += [x["quote"] for key in ("cited_numbers", "key_numbers") for x in body[key]]
+    return [s for s in found if s]
+
+
+def strings_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(item)
+
+
+def copied_chars(body: dict, article: str) -> int:
+    """Whatever field it is in: the total of the distinct strings taken from the full text."""
+    return sum(len(s) for s in set(strings_in(body)) if len(s) >= 20 and s.strip("…") in article)
+
+
+def quoting_report(app, article: str, quotes: list[tuple[str, str]], **fields) -> None:
+    """The same quotes in cited_numbers and key_numbers, as summarize stores them."""
+    article_report(app, article, "營收",
+                   cited_numbers=_json([{"number": n, "quote": q} for n, q in quotes]),
+                   key_numbers=_json([{"type": "金額", "value": f"{n} 億元", "quote": q} for n, q in quotes]),
+                   **fields)
+
+
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 3000)], ids=["30 percent", "3000 characters"])
+@pytest.mark.parametrize("width", [1, 3, 12], ids=["one sentence", "3 sentences", "12 sentences"])
+def test_many_long_ai_quotes_cannot_pass_the_limit(authed, app, sentences, limit, width):
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
+    article = "".join(parts)
+    quotes = [(str(3000 + i), "".join(parts[i:i + width])) for i in range(60)]   # over the limit
+    quoting_report(app, article, quotes)
+    body = authed.get("/api/reports/1").json()
+    shown = quote_strings(body)
+    assert shown and sum(map(len, set(shown))) <= limit
+    assert copied_chars(body, article) <= limit
+    assert all(len(s) <= 602 for s in shown)
+    for item in body["cited_numbers"] + body["key_numbers"]:
+        assert {"quote", "omitted", "omitted_reason"} <= set(item)
+        assert item["omitted"] is (item["quote"] is None)
+        assert item["omitted_reason"] == (OMITTED if item["omitted"] else None)
+    assert any(item["omitted"] for item in body["cited_numbers"])
+    assert [x["number"] for x in body["cited_numbers"]] == [n for n, _q in quotes]   # nothing dropped
+    assert [x["value"] for x in body["key_numbers"]] == [f"{n} 億元" for n, _q in quotes]
+    assert all(e["omitted"] is True for e in body["number_evidence"]
+               if e["cited_by_ai"] and (e["ai_quote"] is None or e["source_sentence"] is None))
+
+
+def test_long_ai_quotes_are_clipped_like_source_sentences(authed, app):
+    import json
+    from sqlalchemy.orm import Session
+    from mir import export
+    sentence = "前" * 400 + "1,500億美元" + "中" * 292 + "77777" + "後" * 600
+    quoting_report(app, sentence + PADDING, [("77777", sentence)])
+    body = authed.get("/api/reports/1").json()
+    cut = export.clip_quote(sentence, "77777", always_cut=True)
+    assert len(cut) <= 602 and cut != sentence
+    [evidence] = [e for e in body["number_evidence"] if e["cited_by_ai"]]
+    assert evidence["ai_quote"] == evidence["source_sentence"] == cut
+    assert body["cited_numbers"] == [{"number": "77777", "quote": cut, "omitted": False, "omitted_reason": None}]
+    assert body["key_numbers"][0]["quote"] == export.clip_quote(sentence, "77777 億元", always_cut=True)
+    with Session(app.state.engine) as s:
+        report = s.get(db.Report, 1)
+        assert json.loads(report.cited_numbers)[0]["quote"] == sentence      # nothing stored changes
+        assert json.loads(report.key_numbers)[0]["quote"] == sentence
+
+
+def test_a_quote_shown_in_four_places_counts_once(authed, app):
+    wanted = chinese_sentence("項目營收為3001億元", 60)
+    article = wanted + "述" * 139 + "。"                                       # 200 characters: 60 allowed
+    quoting_report(app, article, [("3001", wanted)])
+    body = authed.get("/api/reports/1").json()
+    assert quote_strings(body) == [wanted] * 4 and copied_chars(body, article) == 60
+    assert not any(x["omitted"] for x in body["number_evidence"] + body["cited_numbers"] + body["key_numbers"])
+
+
+def test_source_sentences_come_before_other_quotes(authed, app):
+    """A quote that is not in the text is filled after every source sentence, even when its number
+    is listed first."""
+    wanted = chinese_sentence("毛利為3002億元", 100)
+    article = wanted + "述" * 299 + "。"                                       # 400 characters: 120 allowed
+    invented = chinese_sentence("原文沒有的引用3001億元", 100)
+    article_report(app, article, "3002 億元", cited_numbers=_json([{"number": "3001", "quote": invented}]))
+    body = authed.get("/api/reports/1").json()
+    evidence = {e["number"]: e for e in body["number_evidence"]}
+    assert evidence["3002"]["source_sentence"] == wanted and evidence["3002"]["omitted"] is False
+    first = evidence["3001"]
+    assert first["found"] is False and first["ai_quote"] is None
+    assert first["omitted"] is True and first["omitted_reason"] == OMITTED
+    assert body["cited_numbers"][0]["quote"] is None and body["cited_numbers"][0]["omitted"] is True
+    assert invented not in authed.get("/api/reports/1").text
+
+
+def test_snippet_only_quotes_have_the_3000_limit_only(authed, app):
+    short = "Market grows 9% by 2030."
+    add_report(app.state.engine, 1, snippet=short, status="summarized", summary="成長 9%",
+               summary_basis="snippet_only", cited_numbers=_json([{"number": "9%", "quote": short}]))
+    body = authed.get("/api/reports/1").json()
+    assert body["cited_numbers"][0]["quote"] == body["number_evidence"][0]["source_sentence"] == short
+    long_quotes = [{"number": str(i), "quote": f"{i} " + "x" * 500} for i in range(3000, 3012)]
+    add_report(app.state.engine, 2, snippet=short, status="summarized", summary="摘要",
+               summary_basis="snippet_only", cited_numbers=_json(long_quotes))
+    shown = set(quote_strings(authed.get("/api/reports/2").json()))
+    assert shown and sum(map(len, shown)) <= 3000
+
+
+@pytest.mark.parametrize("field", ["cited_numbers", "key_numbers"])
+def test_quote_lists_with_unreadable_items_say_so(authed, app, field):
+    """An item that is not an object cannot be limited, so it is not returned, with a warning."""
+    leak = "原文" * 400
+    article_report(app, leak + PADDING, "摘要", **{field: _json([leak, {"number": "1", "value": "1"}])})
+    r = authed.get("/api/reports/1")
+    body = r.json()
+    assert r.status_code == 200 and leak not in r.text
+    assert len(body[field]) == 1 and body[field][0]["quote"] is None and body[field][0]["omitted"] is False
+    assert any(field in w for w in body["warnings"])
 
 
 def test_english_sentence_split_is_unchanged():
