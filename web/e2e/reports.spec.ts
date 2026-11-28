@@ -37,8 +37,12 @@ test("login → report list → filters in the URL (kept on reload) → detail �
   // Change filters: only 中, category Technology. The URL follows.
   await page.getByLabel("相關度：高").click();
   await expect(page).toHaveURL(/relevance=%E4%B8%AD/);
+  // The URL changes before the page renders it. A second filter change in between would be built
+  // from the old filters and drop this one, so wait for the box to be unticked on screen.
+  await expect(page.getByLabel("相關度：高")).not.toBeChecked();
   await page.getByLabel("類別").selectOption("Technology");
   await expect(page).toHaveURL(/category=Technology/);
+  await expect(page).toHaveURL(/relevance=%E4%B8%AD/); // the first filter is still there
   await expect(total).toHaveText("共 1 篇，第 1 / 1 頁");
 
   // Reload: the filters are still there.
