@@ -109,4 +109,10 @@
 | 2026-11-25 | 報告詳細的 `number_evidence` 每句最多 600 字（太長時取數字前後），只回傳句子，不回傳全文 | 沒有標點的表格可能整段算一句，避免變相回傳全文 |
 | 2026-11-26 | s17 前端：報告清單預設相關度只勾高、中（`relevance=any` 為不限）；選單 6 項不加匯出（s21 做成挑選與歸類頁的按鈕）；部署由 FastAPI 用明確路由提供 `web/dist/`（s26 才做）；測試用 Vitest、Playwright（Chromium、WebKit）；即時動態畫面保留 500 筆 | 使用者決定，見 `docs/planning/stage2_frontend_plan.md`「已決定」 |
 | 2026-11-27 | 即時動態連線中每 20 秒打 `/api/health`，失敗就關掉 SSE 並從最後一筆重連；不用 `/api/auth/me` | 實測：經過 Vite 代理時後端停掉，瀏覽器收不到錯誤，畫面一直「已連線」並漏掉 5 筆；`/api/auth/me` 會延長登入閒置時間 |
+| 2026-11-28 | s21 後端計畫第 12 節 8 題全部照建議：只改文件庫與子資料夾（子題只顯示）；已採用的近似重複、內容不足、需人工確認、未摘要照樣匯出並標明；每篇匯出 `.md`，關鍵數據旁附原文句子；「最近的報告」維持自動分類；僅限內部文件不能移到 Public source；舊資料庫手動 `python -m mir.api migrate`（先自動備份） | 使用者決定，見 `docs/planning/s21_backend_plan.md` |
+| 2026-11-28 | 部署包的資料庫是備份副本，打包前先對副本跑 `migrate`（不碰正式 mir.db）；s21 merge 後補進 `make_deploy_bundle.ps1` 與 `deploy_agent37.md`；s21 merge 後 reviewer 再審寫入路由的登入、CSRF、zip 檔名 | 使用者補充 |
+| 2026-11-28 | 部署包：用 Python tarfile 打包；`tests/`、`docs/`、`CLAUDE.md` 由打包腳本的排除清單排除（不用 .gitattributes，避免影響 GitHub Download ZIP）；掃描規則為完整 key 樣式 0 筆、開頭字串只准出現在 `db.py` 兩行遮蔽規則，範圍含解壓後全部檔案、資料庫內容、`web/dist/` | `db.py` 需要開頭字串才能遮蔽 key；Windows tar 遇中文檔名會當掉 |
+| 2026-11-28 | 伺服器資料庫：第一次上線整包上傳；之後更新只換程式，伺服器的 `report_curation`、`curation_history` 不得被覆蓋。新資料進伺服器的方式在 s23 決定，須在 n2 之前 | 使用者決定 |
+| 2026-11-28 | 關鍵字 Excel 不上伺服器；打包時產生只含主題 ID、中文名稱兩欄的對照檔，API 用它顯示篩選選單中文名稱 | 使用者決定；Excel 是客戶內部檔案 |
+| 2026-11-28 | `/api/` 底下加斜線的網址一律回 404、不轉址；deploy 與 s21 都 merge 並通過全部測試後，另做一個只改斜線處理的 commit（不改任何回傳內容），有測試並在真的 uvicorn 驗證 | 在 HTTPS 代理後面，Starlette 的斜線轉址會轉到 `http://`（例如 `POST /api/auth/login/`），密碼可能明文傳送 |
 | 2026-11-27 | 前端受控勾選框用 `key` 帶入目前值並加 `autoComplete="off"` | Chromium 端到端測試發現畫面上的勾和網址篩選條件不一致、重新整理後還原舊值 |
