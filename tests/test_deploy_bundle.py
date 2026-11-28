@@ -22,12 +22,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import uvicorn
 from sqlalchemy import create_engine
 
 from mir import db
+from mir.api.app import create_app
 from mir.api.config import ApiConfigError, load_api_settings
 from mir.api.database import pending_changes
 from mir.api.passwords import hash_password, new_pepper
+from tests import e2e_seed
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
@@ -610,8 +613,8 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 # ---------- server files ----------
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
-              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_WEB_DIST",
-              "MIR_TOPIC_NAMES")
+              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "ALLOWED_ORIGINS",
+              "MIR_WEB_DIST", "MIR_TOPIC_NAMES")
 
 
 def env_example() -> dict[str, str]:
@@ -637,7 +640,7 @@ def test_server_env_example_has_only_server_settings():
     assert values.pop("COOKIE_SECURE") == "true"
     assert values.pop("DOCS_ENABLED") == "false"
     assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
-    assert set(values.values()) == {""}          # the three login lines and TRUSTED_PROXIES
+    assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and ALLOWED_ORIGINS
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
 
@@ -664,6 +667,9 @@ def test_server_env_template_needs_only_the_account_and_no_ai_key(tmp_path, monk
     assert settings.auth_db_path == (app_dir / "data" / "auth.db").resolve()
     assert settings.web_dist == (app_dir / "web" / "dist").resolve()
     assert settings.topic_names_path == (app_dir / "data" / "topic_names.json").resolve()
+    assert settings.allowed_origins == ()
+    behind_proxy = load_api_settings(env | {"ALLOWED_ORIGINS": "https://mir.example.com"})
+    assert behind_proxy.allowed_origins == ("https://mir.example.com",)
     index.unlink()                                # a web folder without index.html: refuse to start
     with pytest.raises(ApiConfigError, match="MIR_WEB_DIST.*index.html"):
         load_api_settings(env)
@@ -1044,6 +1050,15 @@ def doc_block(marker: str) -> str:
 
 FIRST_INSTALL, SWAP = "tar -xzf ~/mir-bundle.tar.gz", "tar -xzf ~/mir-update.tar.gz"
 HALF_DONE, ROLLBACK = "mir-half-", "mir-bad"
+STOP, FIRST_PIP, UPDATE_START = "伺服器停好了", "套件安裝完成", "-m mir.api migrate"
+ACCEPT_CURATION = "/api/curation/export"
+MARKER_FILE = ".venv/mir-installed"           # written only after pip install succeeded
+
+
+def stub(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
 
 
 class FakeHome:
@@ -1051,18 +1066,22 @@ class FakeHome:
         self.scripts = folder
         self.home = folder / "home"
         self.home.mkdir()
+        self.started: list[int] = []
 
-    def install(self, name: str = "mir", *, venv: bool = True, files: dict[str, bytes] = SERVER_DATA) -> None:
+    def install(self, name: str = "mir", *, venv: bool = True, installed: bool | None = None,
+                files: dict[str, bytes] = SERVER_DATA) -> None:
+        """installed: the marker written after pip succeeded. Default: there whenever the venv is.
+        venv=True with installed=False is a half-installed version (pip failed)."""
         app = self.home / name
         app.mkdir(exist_ok=True)
         for relative, content in files.items():
             (app / relative).parent.mkdir(parents=True, exist_ok=True)
             (app / relative).write_bytes(content)
         if venv:
-            python = app / ".venv" / "bin" / "python"
-            python.parent.mkdir(parents=True)
-            python.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
-            python.chmod(0o755)
+            stub(app / ".venv" / "bin" / "python", "")
+        if venv if installed is None else installed:
+            (app / MARKER_FILE).parent.mkdir(parents=True, exist_ok=True)
+            (app / MARKER_FILE).write_bytes(b"")
 
     def tarball(self, name: str, entries: dict[str, bytes]) -> None:
         make_tar(self.home / name, {key: (value, 0o644) for key, value in entries.items()})
@@ -1071,14 +1090,32 @@ class FakeHome:
         self.tarball("mir-update.tar.gz",
                      {"data/topic_names.json": b"new names", "src/new.py": b"new code"} | (extra or {}))
 
-    def run(self, marker: str) -> str:
+    def env(self, *path_first: Path) -> dict[str, str]:
+        folders = [str(folder) for folder in path_first] + [str(Path(SH).parent), os.environ.get("PATH", "")]
+        return os.environ | {"HOME": self.home.as_posix(), "PATH": os.pathsep.join(folders)}
+
+    def run(self, marker: str, *, text: str | None = None, typed: str = "", path_first: tuple = ()) -> str:
+        """The document's block as written. `text` replaces it (a placeholder filled in); `typed` is
+        what the person types when the block asks."""
         script = self.scripts / "block.sh"
-        script.write_text(doc_block(marker), encoding="utf-8", newline="\n")
-        env = os.environ | {"HOME": self.home.as_posix(),
-                            "PATH": str(Path(SH).parent) + os.pathsep + os.environ.get("PATH", "")}
-        done = subprocess.run([SH, script.as_posix()], env=env, capture_output=True, timeout=60,
-                              cwd=self.scripts)
+        script.write_text(text or doc_block(marker), encoding="utf-8", newline="\n")
+        done = subprocess.run([SH, script.as_posix()], env=self.env(*path_first), capture_output=True,
+                              input=typed.encode("utf-8"), timeout=120, cwd=self.scripts)
         return (done.stdout + done.stderr).decode("utf-8", "replace")
+
+    def start(self, *words: str) -> int:
+        """A process whose command line ends with `words`, left running. Returns its shell PID."""
+        pid_file = (self.home / "mir" / "server.pid")
+        pid_file.parent.mkdir(exist_ok=True)
+        command = ("sh -c 'while :; do sleep 1; done' x " + " ".join(words)
+                   + f' > /dev/null 2>&1 & echo $! > "{pid_file.as_posix()}"; sleep 1')
+        subprocess.run([SH, "-c", command], env=self.env(), check=True, timeout=30)
+        pid = int(pid_file.read_text())
+        self.started.append(pid)
+        return pid
+
+    def alive(self, pid: int) -> bool:
+        return subprocess.run([SH, "-c", f"kill -0 {pid} 2>/dev/null"], env=self.env(), timeout=30).returncode == 0
 
     def tree(self) -> dict[str, bytes]:
         return snapshot_files(self.home)
@@ -1090,7 +1127,10 @@ class FakeHome:
 
 @pytest.fixture
 def fake_home(tmp_path):
-    return FakeHome(tmp_path)
+    home = FakeHome(tmp_path)
+    yield home
+    for pid in home.started:
+        subprocess.run([SH, "-c", f"kill {pid} 2>/dev/null || true"], env=home.env(), timeout=30)
 
 
 @needs_sh
@@ -1130,11 +1170,12 @@ def test_doc_update_run_again_does_not_move_anything(fake_home):
 
 
 @needs_sh
-@pytest.mark.parametrize("state", ["no database", "no .env", "no venv", "no update file", "broken update file",
-                                   "update file with a database"])
+@pytest.mark.parametrize("state", ["no database", "no .env", "no venv", "pip failed", "no update file",
+                                   "broken update file", "update file with a database"])
 def test_doc_update_stops_before_moving_anything(state, fake_home):
     missing = {"no database": "data/mir.db", "no .env": ".env"}.get(state)
-    fake_home.install(venv=state != "no venv", files={k: v for k, v in SERVER_DATA.items() if k != missing})
+    fake_home.install(venv=state != "no venv", installed=state not in ("no venv", "pip failed"),
+                      files={k: v for k, v in SERVER_DATA.items() if k != missing})
     fake_home.install("mir-old", files={"data/mir.db": b"an older backup"})
     if state == "broken update file":
         (fake_home.home / "mir-update.tar.gz").write_bytes(b"cut off upload")
@@ -1182,13 +1223,26 @@ def test_doc_half_done_update_with_no_mir_folder_at_all(fake_home):
 
 
 @needs_sh
-@pytest.mark.parametrize("state", ["complete install", "old folder without a database", "no old folder"])
+def test_doc_half_installed_new_version_is_not_complete(fake_home):
+    """pip failed: the data and .venv/bin/python are there, the marker is not."""
+    fake_home.install("mir-old")
+    fake_home.install(venv=True, installed=False, files={k: b"copy " + v for k, v in SERVER_DATA.items()})
+    output = fake_home.run(HALF_DONE)
+    assert "放回" in output, output
+    assert fake_home.data_of("mir") == SERVER_DATA and (fake_home.home / "mir" / MARKER_FILE).is_file()
+
+
+@needs_sh
+@pytest.mark.parametrize("state", ["complete install", "old folder without a database",
+                                   "old folder where pip never finished", "no old folder"])
 def test_doc_half_done_recovery_refuses_other_states(state, fake_home):
     fake_home.install(venv=state == "complete install")
     if state == "complete install":
         fake_home.install("mir-old")
     elif state == "old folder without a database":
         fake_home.install("mir-old", files={".env": b"x"})
+    elif state == "old folder where pip never finished":
+        fake_home.install("mir-old", installed=False)
     before = fake_home.tree()
     assert "停止" in fake_home.run(HALF_DONE)
     assert fake_home.tree() == before
@@ -1205,12 +1259,206 @@ def test_doc_rollback_restores_the_old_folder(fake_home):
 
 
 @needs_sh
-@pytest.mark.parametrize("old_files", [None, {".env": b"x"}])
-def test_doc_rollback_refuses_without_a_complete_old_folder(old_files, fake_home):
-    """Rolling back twice, or after a half-done update, must not move the real database away."""
+@pytest.mark.parametrize("old", [None, {"files": {".env": b"x"}}, {"installed": False}])
+def test_doc_rollback_refuses_without_a_complete_old_folder(old, fake_home):
+    """Rolling back twice, after a half-done update, or to a version whose pip failed must not move
+    the real database away."""
     fake_home.install()
-    if old_files is not None:
-        fake_home.install("mir-old", files=old_files)
+    if old is not None:
+        fake_home.install("mir-old", **old)
     before = fake_home.tree()
     assert "停止" in fake_home.run(ROLLBACK)
     assert fake_home.tree() == before
+
+
+@needs_sh
+@pytest.mark.parametrize("block", [HALF_DONE, ROLLBACK])
+def test_doc_recovery_blocks_stop_while_the_server_runs(block, fake_home):
+    fake_home.install("mir-old")
+    fake_home.install(venv=block == ROLLBACK)
+    fake_home.start("-m", "mir", "api")
+    before = fake_home.tree()
+    output = fake_home.run(block)
+    assert "停止" in output and "還在執行" in output, output
+    assert fake_home.tree() == before
+
+
+# ---------- stopping the server: only a process that really is this server ----------
+
+@needs_sh
+def test_doc_stop_without_a_pid_file_stops_nothing(fake_home):
+    fake_home.install()
+    assert "伺服器停好了" in fake_home.run(STOP)
+
+
+@needs_sh
+def test_doc_stop_kills_the_server(fake_home):
+    fake_home.install()
+    pid = fake_home.start("-m", "mir", "api", "--port", "8000")
+    output = fake_home.run(STOP)
+    assert "伺服器停好了" in output, output
+    assert not fake_home.alive(pid) and not (fake_home.home / "mir" / "server.pid").exists()
+
+
+@needs_sh
+@pytest.mark.parametrize("words", [("some-other-program",), ("-m", "mir.api", "hash-password"),
+                                   ("/home/someone/mir/run.sh",)])
+def test_doc_stop_never_kills_a_process_that_is_not_the_server(words, fake_home):
+    """After a reboot server.pid may name any program. run.sh just before it becomes the server is
+    not killed either: the block says to try again."""
+    fake_home.install()
+    pid = fake_home.start(*words)
+    output = fake_home.run(STOP)
+    assert "停止：" in output and "伺服器停好了" not in output, output
+    assert fake_home.alive(pid) and (fake_home.home / "mir" / "server.pid").exists()
+
+
+def test_the_document_kills_only_inside_the_checked_stop_block():
+    blocks = re.findall(r"^```sh\n(.*?)^```", DEPLOY_DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    killing = [block for block in blocks if re.search(r"\bkill (?!-0)", block)]
+    assert killing == [doc_block(STOP)]
+    assert '*"-m mir api"*)' in doc_block(STOP)
+
+
+# ---------- installing packages, then (update) upgrading the database, then starting ----------
+
+LOGGING_PYTHON = """echo "python $* PYTHONPATH=${PYTHONPATH:-}" >> "$HOME/calls.log"
+case "$*" in
+    *"pip install"*) [ ! -f "$HOME/fail-pip" ] || exit 1 ;;
+    *"mir.api migrate"*) [ ! -f "$HOME/fail-migrate" ] || exit 2 ;;
+esac
+"""
+
+
+def fake_new_version(fake_home: FakeHome) -> Path:
+    """~/mir right after unpacking: no venv yet. "python3 -m venv" makes a fake one that logs calls."""
+    fake_home.install(venv=False)
+    stub(fake_home.home / "mir" / "post-restart.sh", 'echo "post-restart" >> "$HOME/calls.log"\n')
+    stub(fake_home.scripts / "fake-python", LOGGING_PYTHON)
+    stub(fake_home.scripts / "bin" / "python3",
+         'mkdir -p .venv/bin && cp "$HOME/../fake-python" .venv/bin/python && chmod +x .venv/bin/python\n')
+    return fake_home.scripts / "bin"
+
+
+def calls(fake_home: FakeHome) -> list[str]:
+    log = fake_home.home / "calls.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+
+@needs_sh
+@pytest.mark.parametrize("pip_fails", [False, True])
+def test_doc_first_install_writes_the_marker_only_after_pip_succeeds(pip_fails, fake_home):
+    tools = fake_new_version(fake_home)
+    if pip_fails:
+        (fake_home.home / "fail-pip").touch()
+        (fake_home.home / "mir" / ".venv").mkdir()
+        (fake_home.home / "mir" / MARKER_FILE).touch()               # left by an earlier try
+    output = fake_home.run(FIRST_PIP, path_first=(tools,))
+    assert (fake_home.home / "mir" / MARKER_FILE).is_file() is not pip_fails, output
+    assert ("套件安裝完成" in output) is not pip_fails, output
+
+
+@needs_sh
+def test_doc_update_installs_upgrades_the_database_then_starts(fake_home):
+    tools = fake_new_version(fake_home)
+    output = fake_home.run(UPDATE_START, path_first=(tools,))
+    assert [line.split(" PYTHONPATH=")[0] for line in calls(fake_home)] == [
+        "python -m pip install -r requirements.txt", "python -m mir.api migrate", "post-restart"], output
+    assert calls(fake_home)[1].endswith("PYTHONPATH=src")
+    assert (fake_home.home / "mir" / MARKER_FILE).is_file()
+
+
+@needs_sh
+@pytest.mark.parametrize("failure, called, marker", [("fail-pip", 1, False), ("fail-migrate", 2, True)])
+def test_doc_update_does_not_start_after_a_failure(failure, called, marker, fake_home):
+    tools = fake_new_version(fake_home)
+    (fake_home.home / failure).touch()
+    output = fake_home.run(UPDATE_START, path_first=(tools,))
+    assert "停止：" in output and "11.5" in output, output
+    assert len(calls(fake_home)) == called and "post-restart" not in calls(fake_home)
+    assert (fake_home.home / "mir" / MARKER_FILE).is_file() is marker
+
+
+def test_the_document_explains_the_migrate_messages():
+    from mir.api import cli
+    text, source = DEPLOY_DOC.read_text(encoding="utf-8"), Path(cli.__file__).read_text(encoding="utf-8")
+    for message in ("資料庫已經是最新，不需要升級", "升級前的備份", "已新增：", "沒有升級：", "升級失敗",
+                    "資料庫沒有被改"):
+        assert message in source and message in text, message
+    assert "請求來源不符" in text and "ALLOWED_ORIGINS" in text
+
+
+# ---------- acceptance: adopt, export, undo, through the real API with curl ----------
+
+URL_PLACEHOLDER = 'URL="https://把這裡換成公開網址"'
+
+
+@pytest.fixture
+def live_api(fake_home):
+    """A real server with seeded fake reports and a random account; ~/mir/.venv/bin/python is this Python."""
+    seed = e2e_seed.create()
+    settings = load_api_settings({
+        "MIR_ADMIN_USERNAME": seed["username"], "MIR_ADMIN_PASSWORD_HASH": seed["password_hash"],
+        "MIR_SESSION_PEPPER": seed["pepper"], "COOKIE_SECURE": "false", "DOCS_ENABLED": "false",
+        "MIR_DB_PATH": seed["db"], "MIR_AUTH_DB_PATH": seed["auth_db"]})
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning",
+                                           proxy_headers=False))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 20
+        while not server.started:
+            assert thread.is_alive() and time.monotonic() < deadline, "測試伺服器沒有啟動"
+            time.sleep(0.02)
+        stub(fake_home.home / "mir" / ".venv" / "bin" / "python",
+             f'exec "{Path(sys.executable).as_posix()}" "$@"\n')
+        yield seed | {"url": f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"}
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        for engine in (app.state.engine, app.state.auth_log_engine, app.state.write_engine):
+            engine.dispose()                       # Windows cannot delete a database that is still open
+        shutil.rmtree(seed["dir"])                 # a leftover folder is a test failure, not silence
+
+
+def decisions(path: str) -> tuple[list, list]:
+    """(decision now of every report that has one, the history of decisions in order)."""
+    with closing(sqlite3.connect(f"{Path(path).as_uri()}?mode=ro", uri=True)) as con:
+        now = con.execute("SELECT report_id, decision FROM report_curation WHERE decision IS NOT NULL").fetchall()
+        history = con.execute("SELECT old_value, new_value FROM curation_history ORDER BY id").fetchall()
+    return now, history
+
+
+def acceptance_block(url: str) -> str:
+    block = doc_block(ACCEPT_CURATION)
+    assert URL_PLACEHOLDER in block
+    return block.replace(URL_PLACEHOLDER, f'URL="{url}"')
+
+
+@needs_sh
+@pytest.mark.skipif(shutil.which("curl") is None, reason="沒有 curl")
+def test_doc_curation_acceptance_adopts_exports_and_undoes(live_api, fake_home):
+    output = fake_home.run(ACCEPT_CURATION, text=acceptance_block(live_api["url"] + "/"),
+                           typed=f"{live_api['username']}\n{live_api['password']}\n")
+    assert "採用與匯出驗收通過" in output, output
+    assert live_api["password"] not in output
+    now, history = decisions(live_api["db"])
+    assert now == [] and history == [(None, "adopted"), ("adopted", None)], (now, history)
+
+
+@needs_sh
+@pytest.mark.skipif(shutil.which("curl") is None, reason="沒有 curl")
+def test_doc_curation_acceptance_stops_on_a_wrong_password(live_api, fake_home):
+    output = fake_home.run(ACCEPT_CURATION, text=acceptance_block(live_api["url"]),
+                           typed=f"{live_api['username']}\nnot-the-password\n")
+    assert "停止：登入失敗（401）" in output and "驗收通過" not in output, output
+    assert decisions(live_api["db"]) == ([], [])
+
+
+@needs_sh
+@pytest.mark.parametrize("url", [None, "http://mir.example.com"])
+def test_doc_curation_acceptance_never_sends_the_password_without_https(url, fake_home):
+    text = doc_block(ACCEPT_CURATION) if url is None else acceptance_block(url)
+    output = fake_home.run(ACCEPT_CURATION, text=text, typed="someone\nsomething\n")
+    assert "停止：" in output and "帳號：" not in output, output

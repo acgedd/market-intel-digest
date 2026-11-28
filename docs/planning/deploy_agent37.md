@@ -56,6 +56,10 @@ powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath 
 - 資料庫：打包腳本只讀 `mir.db`，用 SQLite 的備份功能做一份複本放進打包檔（名字是 `data/mir.db`），
   並檢查複本沒有損壞。`mir.db` 的內容和修改時間不會變。讀取時 SQLite 可能在旁邊建立
   `mir.db-wal`、`mir.db-shm` 兩個輔助檔，這是正常的，不用管。
+- 資料庫升級：打包腳本會把**複本**升級到目前程式需要的結構（執行 `python -m mir.api migrate`）。
+  所以第一次上線的打包檔裡，資料庫已經是升級好的，伺服器上不用再升級。`mir.db` 本身不會被升級。
+  打包時畫面會印出升級訊息，裡面的「資料庫」和「升級前的備份」都在暫存資料夾，打包完就刪掉，
+  不會進打包檔。升級失敗時打包失敗。
 - 關鍵字清單：Excel **不會**放到伺服器。打包腳本只從裡面取出啟用主題的編號和中文名稱，
   寫成 `data/topic_names.json`。其他內容（關鍵字、排除詞、優先級、備註等）都不會進打包檔。
   啟用的主題沒有中文名稱時，打包會失敗並列出編號。
@@ -139,10 +143,14 @@ ls -l data/                      # 應該有 mir.db 和 topic_names.json
 ```sh
 cd ~/mir
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+rm -f .venv/mir-installed
+.venv/bin/python -m pip install -r requirements.txt && touch .venv/mir-installed && echo "套件安裝完成"
 ```
 
-安裝要幾分鐘。最後不能有 `ERROR`。
+安裝要幾分鐘。看到最後一行「套件安裝完成」才繼續；有 `ERROR` 時不會出現這行。
+
+`.venv/mir-installed` 是一個空檔案，意思是「套件裝完了」。更新和退回時（第 11 節）靠它分辨
+裝到一半的版本，所以安裝套件請用上面整段指令，不要只打 `pip install`，也不要自己建這個檔案。
 
 如果第二行出現 `ensurepip is not available`，代表伺服器缺少建立虛擬環境的系統套件。
 怎麼安裝：部署時確認。
@@ -227,7 +235,7 @@ sh post-restart.sh
 | `找不到資料庫檔案` | `~/mir/data/mir.db` 不在。檢查是不是解壓到別的資料夾，或 `MIR_DB_PATH` 被改過 |
 | `MIR_WEB_DIST ...` | 保持 `~/mir/web/dist`。資料夾裡缺檔案就重新上傳打包檔 |
 | `MIR_TOPIC_NAMES ...` | 保持 `~/mir/data/topic_names.json`。檔案壞掉就重新打包 |
-| `資料庫的 ... 表缺欄位` | 打包用的資料庫是舊結構，回電腦更新後重新打包 |
+| `資料庫沒有 ... 表` 或 `資料庫的 ... 表缺欄位` | 資料庫是舊結構。更新版本時照 11.4 升級。第一次上線不應該出現（打包時已經升級好），出現的話回報 |
 | `address already in use` 或「連接埠被別的程式占用」 | 8000 連接埠被別的程式占用 |
 | 「沒有回應：等了 20 秒」 | 程式可能還在啟動。過一分鐘再執行一次 `sh post-restart.sh`；還是一樣就看 `server.log` 並回報 |
 | 「一直沒有放開 ... server.lock.d」 | 伺服器沒有 `flock` 工具時才會出現。用 `ps -ef \| grep "[r]un.sh"` 確認沒有其他啟動在跑，再刪掉這個資料夾 |
@@ -252,14 +260,49 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/api/reports   # 4
 tail -n 30 ~/mir/server.log
 ```
 
-停止伺服器：先確認那個編號真的是本系統，再停止。
+#### 停止伺服器
+
+要停止伺服器時，一律把下面這一段**整段**貼上（第 9、11 節也用它）。
+它先看 `server.pid` 記的編號是不是本系統：指令裡有 `-m mir api` 才停止它，別的程式不會被停掉。
 
 ```sh
-ps -p "$(cat ~/mir/server.pid)" -o args=     # 應該看到 -m mir api
-kill "$(cat ~/mir/server.pid)"
+(
+pid=$(cat ~/mir/server.pid 2>/dev/null)
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") || cmd=$(ps -p "$pid" -o args=)
+    case "$cmd" in
+        *"-m mir api"*)
+            kill "$pid"
+            n=0
+            while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+            if kill -0 "$pid" 2>/dev/null; then echo "停止：等了 10 秒，伺服器還在跑。先回報。"; exit 1; fi
+            ;;
+        *"/mir/run.sh"*)
+            echo "停止：伺服器正在啟動中，沒有停止任何程式。過 10 秒再貼一次。"
+            exit 1
+            ;;
+        *)
+            echo "停止：編號 $pid 不是本系統，沒有停止任何程式。它的指令是：$cmd"
+            exit 1
+            ;;
+    esac
+fi
+left=$(ps -ef | grep "[m]ir api")
+if [ -n "$left" ]; then
+    echo "停止：還有本系統的程式在跑（不是 server.pid 記的那個）。先回報："
+    echo "$left"
+    exit 1
+fi
+rm -f ~/mir/server.pid
+echo "伺服器停好了（現在沒有在跑）。"
+)
 ```
 
-第一行沒有出現 `-m mir api` 時，代表伺服器沒有在跑，不要執行第二行。
+看到「伺服器停好了」才算停好。伺服器本來就沒在跑時，也會看到這句。
+
+如果出現「不是本系統」，通常是機器重開過，`server.pid` 是舊的，那個編號現在是別的程式。
+先執行 `ps -ef | grep "[m]ir api"`；沒有任何輸出就刪掉舊檔案 `rm ~/mir/server.pid`，再貼一次上面那段。
+有輸出就回報。
 
 ## 7. 開機自動啟動
 
@@ -313,15 +356,30 @@ sh ~/mir/post-restart.sh
 填寫時只填代理自己的位址或網段，不要為了省事填很大的範圍（例如 `0.0.0.0/0`）。
 填太大的話，別人可以假造來源 IP，登入鎖定就沒有用了。
 
-改完 `.env` 要重新啟動（停止前的確認方法在第 6 節）：
+改完 `.env` 要重新啟動：先照第 6 節「停止伺服器」貼那一段，看到「伺服器停好了」再執行：
 
 ```sh
-kill "$(cat ~/mir/server.pid)"
-sleep 3
 sh ~/mir/post-restart.sh
 ```
 
 再登入一次，確認來源欄位變成你電腦的公開 IP。
+
+### 9.1 ALLOWED_ORIGINS（通常留空）
+
+做「採用」、「不採用」、改分類這些會存檔的動作時，伺服器會比對兩件事：瀏覽器說自己在哪個網址
+（`Origin`），和請求送到的主機名稱（`Host`）。兩個不同就拒絕，防止別的網站借用你的登入。
+
+有些代理會把 `Host` 改成內部名稱。這時登入和看報告都正常，只有存檔被拒絕，回應是
+403 `請求來源不符，已拒絕`。第 10.1 節的指令會測到。
+
+只有出現這個情況，才在 `~/mir/.env` 填公開網址，然後照上面的方法重新啟動：
+
+```text
+ALLOWED_ORIGINS=https://你的公開網址
+```
+
+只寫 `https://` 加主機名稱（網址有特別的連接埠才加 `:連接埠`）。不能有路徑，不能用 `*`。
+有多個網址就用逗號分開。沒出現這個情況就留空。
 
 ## 10. 驗收清單
 
@@ -343,6 +401,7 @@ sh ~/mir/post-restart.sh
 - [ ] 「網址/data/mir.db」顯示找不到（404），沒有下載任何檔案。
 - [ ] 「網址/docs」顯示找不到（404）。
 - [ ] 第 9 節的來源 IP 已經確認。
+- [ ] 第 10.1 節的指令看到「採用與匯出驗收通過」。
 - [ ] 重開沙盒後網頁自己恢復（第 7 節）。
 
 即時動態測試指令（它會在伺服器的資料庫寫一筆測試紀錄）：
@@ -354,6 +413,94 @@ PYTHONPATH=src .venv/bin/python -c "from mir import db; db.log_activity('deploy_
 
 如果顯示「已連線」但新紀錄沒有出現，或畫面一直重新連線，記下情況回報。
 可能是平台的代理切斷或暫存了即時連線（部署時確認）。
+
+### 10.1 採用與匯出（用指令測）
+
+網頁的「挑選與歸類」頁（s21 前端）還沒做，先用指令走同一組 API。頁面做好後，改在網頁上點。
+
+它會做這些事：登入、挑一篇**已摘要、還沒決定**的報告按「採用」、下載匯出檔並確認打得開、
+把那篇改回「未決定」、登出。client 已經決定過的報告不會被動到。
+這篇報告的修改歷史和動態紀錄會多出「採用」和「改回」兩筆，這是正常的。
+
+在伺服器上執行。先把整段複製到記事本，把第二行的 `URL` 換成公開網址（要 `https://` 開頭），
+再整段貼上。它會問帳號和密碼；密碼輸入時畫面不顯示，也不會留在指令紀錄裡。
+
+```sh
+(
+URL="https://把這裡換成公開網址"
+URL=${URL%/}
+PY="$HOME/mir/.venv/bin/python"
+stop() { echo "停止：$1"; exit 1; }
+case "$URL" in
+    *公開網址*) stop "先把 URL 換成你的公開網址。" ;;
+    https://* | http://127.0.0.1:*) ;;
+    *) stop "網址要用 https:// 開頭，不然密碼會沒有加密就傳出去。" ;;
+esac
+
+work=$(mktemp -d) || stop "建不了暫存資料夾。"
+logged_in=""
+finish() {
+    stty echo 2>/dev/null
+    if [ -n "$logged_in" ]; then
+        curl -s -o /dev/null -b "$work/cookies" -H 'Content-Type: application/json' -d '{}' "$URL/api/auth/logout"
+    fi
+    rm -rf "$work"
+}
+trap finish EXIT
+
+printf '帳號：'
+IFS= read -r MIR_USER
+printf '密碼（輸入時畫面不顯示）：'
+stty -echo 2>/dev/null
+IFS= read -r MIR_PASS
+stty echo 2>/dev/null
+echo
+
+code=$(MIR_USER="$MIR_USER" MIR_PASS="$MIR_PASS" "$PY" -c 'import json, os, sys
+sys.stdout.write(json.dumps({"username": os.environ["MIR_USER"], "password": os.environ["MIR_PASS"]}))' |
+    curl -sS -o "$work/answer" -w '%{http_code}' -c "$work/cookies" -H 'Content-Type: application/json' \
+        --data-binary @- "$URL/api/auth/login")
+unset MIR_PASS
+[ "$code" = 204 ] || stop "登入失敗（$code）：$(cat "$work/answer" 2>/dev/null)。連續錯 5 次會鎖 15 分鐘。"
+logged_in=yes
+
+code=$(curl -sS -o "$work/list" -w '%{http_code}' -b "$work/cookies" \
+    "$URL/api/curation/reports?decision=undecided&summarized=true&page_size=1")
+[ "$code" = 200 ] || stop "讀不到挑選清單（$code）。"
+id=$("$PY" -c 'import json, sys
+items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+sys.stdout.write(str(items[0]["id"]) if items else "")' "$work/list")
+[ -n "$id" ] || stop "沒有「已摘要、還沒決定」的報告可以拿來測。什麼都沒有改。"
+
+decide() {
+    curl -sS -o "$work/answer" -w '%{http_code}' -b "$work/cookies" -X PUT -H 'Content-Type: application/json' \
+        -H 'X-MIR-Request: 1' -H "Origin: $URL" -d "{\"decision\": \"$1\"}" "$URL/api/reports/$id/decision"
+}
+
+code=$(decide adopted)
+[ "$code" = 200 ] ||
+    stop "採用失敗（$code）：$(cat "$work/answer")。訊息是「請求來源不符」的話看 9.1 節的 ALLOWED_ORIGINS。"
+echo "1. 採用報告 #$id：200"
+
+export_code=$(curl -sS -o "$work/export.zip" -w '%{http_code}' -b "$work/cookies" "$URL/api/curation/export")
+files=""
+if [ "$export_code" = 200 ]; then
+    files=$("$PY" -c 'import sys, zipfile
+archive = zipfile.ZipFile(sys.argv[1])
+assert archive.testzip() is None
+sys.stdout.write(str(len(archive.namelist())))' "$work/export.zip")
+fi
+
+code=$(decide undecided)
+[ "$code" = 200 ] || stop "報告 #$id 改不回「未決定」（$code），它現在還是「採用」。回報。"
+[ -n "$files" ] || stop "匯出失敗（$export_code）。報告 #$id 已經改回「未決定」。回報。"
+echo "2. 下載匯出檔：zip 打得開，裡面有 $files 個檔案"
+echo "3. 報告 #$id 改回「未決定」：200"
+echo "採用與匯出驗收通過。"
+)
+```
+
+匯出檔只放在暫存資料夾，跑完就刪掉。
 
 ## 11. 更新版本
 
@@ -380,12 +527,9 @@ tar -tzf ~/mir-update.tar.gz | grep -x "data/mir.db"      # 不能有任何輸�
 
 ### 11.2 停止伺服器，先備份伺服器的資料庫
 
-```sh
-ps -p "$(cat ~/mir/server.pid)" -o args=       # 確認是 -m mir api
-kill "$(cat ~/mir/server.pid)"
-sleep 5
-ps -ef | grep "[m]ir api"                      # 應該沒有任何輸出
+先照第 6 節「停止伺服器」貼那一段。看到「伺服器停好了」，再備份：
 
+```sh
 mkdir -p ~/mir-db-backups
 cd ~/mir
 .venv/bin/python scripts/bundle_tools.py copy-db data/mir.db ~/mir-db-backups/mir-$(date +%Y%m%d-%H%M%S).db
@@ -406,8 +550,9 @@ cd ~
 set -eu
 stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
 
-# 現在的 ~/mir 要是完整的安裝。上次更新做到一半時，這裡會停下來，真正的資料庫不會被搬走。
-for f in mir/data/mir.db mir/.env mir/.venv/bin/python; do
+# 現在的 ~/mir 要是完整的安裝。上次更新做到一半（包含套件沒裝完）時，這裡會停下來，
+# 真正的資料庫和完整的舊版不會被搬走。
+for f in mir/data/mir.db mir/.env mir/.venv/bin/python mir/.venv/mir-installed; do
     [ -f "$HOME/$f" ] || stop "找不到 ~/$f（上次更新可能做到一半，看下面「更新做到一半」）。"
 done
 if [ -f ~/mir/server.pid ] && kill -0 "$(cat ~/mir/server.pid)" 2>/dev/null; then
@@ -443,18 +588,21 @@ echo "換好了。接著做 11.4。"
 
 #### 更新做到一半
 
-情況：上面那段開始搬資料夾了，但沒有看到「換好了」（例如磁碟滿了、連線斷了）。
-這時真正的資料庫在 `~/mir-old/data/`。**不要**刪任何資料夾，也不要做 11.4。
-把下面整段貼上，它會把舊版放回 `~/mir`：
+情況：上面那段開始搬資料夾了，但沒有看到「換好了」（例如磁碟滿了、連線斷了），
+或 11.4 的套件沒有裝完。這時舊版和原本的資料庫在 `~/mir-old/`。**不要**刪任何資料夾。
+先照第 6 節「停止伺服器」貼那一段，再把下面整段貼上，它會把舊版放回 `~/mir`：
 
 ```sh
 (
 set -eu
 stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
 
-[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] ||
-    stop "~/mir-old 不是完整的舊版（要有資料庫和虛擬環境）。先回報。"
-if [ -f ~/mir/data/mir.db ] && [ -f ~/mir/.venv/bin/python ]; then
+if [ -f ~/mir/server.pid ] && kill -0 "$(cat ~/mir/server.pid)" 2>/dev/null; then
+    stop "~/mir/server.pid 記的程式還在執行，先照第 6 節停止伺服器。"
+fi
+[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] && [ -f ~/mir-old/.venv/mir-installed ] ||
+    stop "~/mir-old 不是完整的舊版（要有資料庫和裝完套件的虛擬環境）。先回報。"
+if [ -f ~/mir/data/mir.db ] && [ -f ~/mir/.venv/mir-installed ]; then
     stop "~/mir 是完整的安裝，不是做到一半的狀態。要退回上一版請看 11.5。"
 fi
 if [ -e ~/mir ]; then mv ~/mir ~/mir-half-$(date +%Y%m%d-%H%M%S); fi
@@ -463,39 +611,61 @@ echo "舊版放回 ~/mir 了。解決原因後，從 11.2 重新做。"
 )
 ```
 
-### 11.4 安裝套件並啟動
+### 11.4 安裝套件、升級資料庫、啟動
+
+把下面這一段**整段**貼上。它照順序做三件事：安裝套件、把伺服器的資料庫升級到新版需要的結構、啟動。
+前一步失敗就停下來，不會做下一步。
 
 ```sh
+(
+set -eu
+stop() { echo "停止：$1"; exit 1; }
 cd ~/mir
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+rm -f .venv/mir-installed
+.venv/bin/python -m pip install -r requirements.txt ||
+    stop "套件沒有裝完，資料庫沒有動，伺服器沒有啟動。看上面的 ERROR；解決不了就照 11.5 退回上一版並回報。"
+touch .venv/mir-installed
+PYTHONPATH=src .venv/bin/python -m mir.api migrate ||
+    stop "資料庫沒有升級成功，伺服器沒有啟動。看上面的訊息；照下面的說明處理，或照 11.5 退回上一版並回報。"
 sh post-restart.sh
+)
 ```
+
+升級指令（`python -m mir.api migrate`）的訊息。第一行「資料庫：」後面要是你的 `~/mir/data/mir.db`
+（會寫成完整路徑），不是的話停下來回報。
+
+| 訊息 | 意思和做法 |
+| --- | --- |
+| `資料庫已經是最新，不需要升級（沒有備份、沒有改任何東西）。` | 正常。這次的新版不用改資料庫 |
+| `升級前的備份：...`、`已新增：...`、`完成。` | 正常。備份檔 `mir.before-migrate-日期.db` 在 `~/mir/data/`，不要刪 |
+| `沒有升級：...` | 它拒絕升級（例如找不到資料庫），什麼都沒有改。照 11.5 退回上一版並回報 |
+| `升級失敗：...` 和「資料庫沒有被改」 | 升級只會全部成功或全部取消，所以資料庫和升級前一樣。訊息有 `database is locked` 時，代表有程式還開著資料庫：照第 6 節停止伺服器，再貼一次 11.4。其他情況照 11.5 退回上一版並回報 |
+
+升級只會改 `~/mir/data/mir.db`，它是 11.3 複製過來的一份。`~/mir-old/data/mir.db` 沒有被升級，
+所以照 11.5 退回時，舊版用的是原本沒改過的資料庫。
+
+**不要**用打包檔的資料庫蓋掉伺服器的資料庫來解決升級問題。
 
 啟動後，照第 10 節再驗收一次。新版本確認沒問題之後，舊資料夾可以留著當備份。
 
-如果啟動時出現「資料庫的 ... 表缺欄位」，代表新程式需要新的資料庫結構。照 11.5 退回上一版並回報。
-**不要**用打包檔的資料庫蓋掉伺服器的資料庫來解決。
-
 ### 11.5 退回上一版
 
-新版本有問題時，先停止伺服器：
+新版本有問題時，先照第 6 節「停止伺服器」貼那一段。新版本沒啟動成功也要貼，看到「伺服器停好了」再繼續。
 
-```sh
-kill "$(cat ~/mir/server.pid)"                  # 新版本沒啟動成功的話，這行報錯可以忽略
-sleep 5
-ps -ef | grep "[m]ir api"                       # 應該沒有任何輸出
-```
-
-再把下面整段貼上。`~/mir-old` 沒有完整的舊版時（例如已經退回過一次），它會停下來，不搬任何東西。
+再把下面整段貼上。伺服器還在跑，或 `~/mir-old` 沒有完整的舊版時（例如已經退回過一次），
+它會停下來，不搬任何東西。
 
 ```sh
 (
 set -eu
 stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
 
-[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] ||
-    stop "~/mir-old 沒有完整的舊版（要有資料庫和虛擬環境）。不要再搬任何資料夾，先回報。"
+if [ -f ~/mir/server.pid ] && kill -0 "$(cat ~/mir/server.pid)" 2>/dev/null; then
+    stop "~/mir/server.pid 記的程式還在執行，先照第 6 節停止伺服器。"
+fi
+[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] && [ -f ~/mir-old/.venv/mir-installed ] ||
+    stop "~/mir-old 沒有完整的舊版（要有資料庫和裝完套件的虛擬環境）。不要再搬任何資料夾，先回報。"
 if [ -d ~/mir-bad ]; then mv ~/mir-bad ~/mir-bad-$(date +%Y%m%d-%H%M%S); fi
 if [ -e ~/mir ]; then mv ~/mir ~/mir-bad; fi
 mv ~/mir-old ~/mir
