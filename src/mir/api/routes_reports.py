@@ -42,7 +42,7 @@ CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"
 
 # ---------- helpers ----------
 
-def _json_list(value: str | None, field: str, warnings: list[str]) -> list:
+def json_list(value: str | None, field: str, warnings: list[str]) -> list:
     if not value:
         return []
     try:
@@ -141,15 +141,15 @@ def number_evidence(r: Report, cited: list, fields: list[tuple[str, str]]) -> li
 
 def detail_item(r: Report) -> dict:
     warnings: list[str] = []
-    cited = _json_list(r.cited_numbers, "cited_numbers", warnings)
-    key_points = _json_list(r.key_points, "key_points", warnings)
-    readers = _json_list(r.readers, "readers", warnings)
+    cited = json_list(r.cited_numbers, "cited_numbers", warnings)
+    key_points = json_list(r.key_points, "key_points", warnings)
+    readers = json_list(r.readers, "readers", warnings)
     item = list_item(r)
     item.update({
         "publisher": r.publisher,
         "summary": r.summary,
         "key_points": key_points,
-        "key_numbers": _json_list(r.key_numbers, "key_numbers", warnings),
+        "key_numbers": json_list(r.key_numbers, "key_numbers", warnings),
         "cited_numbers": cited,
         "readers": readers,
         "reader_reason_flag": r.reader_reason_flag,
@@ -180,6 +180,44 @@ def visible_condition():
                 or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
 
 
+def filter_conditions(*, topic: str | None, source: str | None, relevance: list[str] | None,
+                      primary_reader: str | None, date_from: str | None, date_to: str | None,
+                      date_field: str, summarized: bool | None) -> list:
+    """The filters both report lists share. Visibility and category are added by each list,
+    because the curation list compares the effective category."""
+    d_from, d_to = _parse_date(date_from, "date_from"), _parse_date(date_to, "date_to")
+    if d_from and d_to and d_from > d_to:
+        raise HTTPException(status_code=422, detail="參數錯誤：date_from 不能晚於 date_to")
+
+    conds = []
+    if topic:
+        padded = literal(",") + func.replace(func.coalesce(Report.topic_ids, ""), " ", "") + literal(",")
+        conds.append(or_(Report.keyword_id == topic, padded.like(f"%,{topic},%")))
+    if source:
+        domain = source.lower().removeprefix("www.")
+        col = func.lower(Report.source_domain)
+        conds.append(or_(col == domain, col == "www." + domain, col.like("%." + domain)))
+    if relevance:
+        conds.append(Report.relevance_level.in_(relevance))
+    if primary_reader:
+        conds.append(Report.primary_reader == primary_reader)
+    if date_field == "published":
+        if d_from:
+            conds.append(Report.published_at >= d_from)
+        if d_to:
+            conds.append(Report.published_at <= d_to)
+    else:                                          # found: UTC days, both ends included
+        if d_from:
+            conds.append(Report.created_at >= datetime.combine(d_from, time.min))
+        if d_to:
+            conds.append(Report.created_at < datetime.combine(d_to + timedelta(days=1), time.min))
+    if summarized is True:
+        conds.append(Report.summary.is_not(None))
+    elif summarized is False:
+        conds.append(Report.summary.is_(None))
+    return conds
+
+
 # ---------- routes ----------
 
 def list_reports(
@@ -198,40 +236,13 @@ def list_reports(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
     """Newest found first. Hidden by default: excluded, near duplicates, 內容不足 (include_hidden=true shows them)."""
-    d_from, d_to = _parse_date(date_from, "date_from"), _parse_date(date_to, "date_to")
-    if d_from and d_to and d_from > d_to:
-        raise HTTPException(status_code=422, detail="參數錯誤：date_from 不能晚於 date_to")
-
-    conds = []
+    conds = filter_conditions(topic=topic, source=source, relevance=relevance, primary_reader=primary_reader,
+                              date_from=date_from, date_to=date_to, date_field=date_field,
+                              summarized=summarized)
     if not include_hidden:
         conds.append(visible_condition())
-    if topic:
-        padded = literal(",") + func.replace(func.coalesce(Report.topic_ids, ""), " ", "") + literal(",")
-        conds.append(or_(Report.keyword_id == topic, padded.like(f"%,{topic},%")))
-    if source:
-        domain = source.lower().removeprefix("www.")
-        col = func.lower(Report.source_domain)
-        conds.append(or_(col == domain, col == "www." + domain, col.like("%." + domain)))
-    if relevance:
-        conds.append(Report.relevance_level.in_(relevance))
-    if primary_reader:
-        conds.append(Report.primary_reader == primary_reader)
     if category:
         conds.append(Report.category == category)
-    if date_field == "published":
-        if d_from:
-            conds.append(Report.published_at >= d_from)
-        if d_to:
-            conds.append(Report.published_at <= d_to)
-    else:                                          # found: UTC days, both ends included
-        if d_from:
-            conds.append(Report.created_at >= datetime.combine(d_from, time.min))
-        if d_to:
-            conds.append(Report.created_at < datetime.combine(d_to + timedelta(days=1), time.min))
-    if summarized is True:
-        conds.append(Report.summary.is_not(None))
-    elif summarized is False:
-        conds.append(Report.summary.is_(None))
 
     where = and_(*conds) if conds else true()
     with Session(request.app.state.engine) as session:
