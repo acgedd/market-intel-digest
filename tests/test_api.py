@@ -1171,6 +1171,47 @@ def test_note_fragments_are_filled_after_everything_else(authed, app):
     assert body["summary_check_note"] == NOTE_PREFIX + LEFT_OUT + "」"
 
 
+# --- a "number" the AI wrote is short; a long one is text in disguise ---
+
+def valued_report(app, number: str, quote: str, article: str) -> None:
+    """One good item and one whose number value is `number`, stored as summarize does."""
+    from types import SimpleNamespace
+    from mir.summarize import check_numbers
+    cited = [{"number": "1,250", "quote": quote}, {"number": number, "quote": quote}]
+    note = "；".join(check_numbers(SimpleNamespace(summary="", key_points=[], readers=[],
+                                                  cited_numbers=[SimpleNamespace(**c) for c in cited]), article))
+    article_report(app, article, "營收 1,250 億元", summary_check_note=note or None, cited_numbers=_json(cited),
+                   key_numbers=_json([{"type": "金額", "value": c["number"], "quote": quote} for c in cited]))
+
+
+def test_a_long_number_value_is_not_returned(authed, app):
+    quote = "公司營收達1,250億元。"
+    leak = "".join(chinese_sentence(f"分區營收為{5000 + i}億元", 60) for i in range(25))     # 1500 characters
+    article = quote + leak + "述" * 1000 + "。"
+    valued_report(app, leak, quote, article)
+    r = authed.get("/api/reports/1")
+    body = r.json()
+    assert r.status_code == 200 and leak[:60] not in r.text
+    assert [x["number"] for x in body["cited_numbers"]] == ["1,250"]
+    assert [x["value"] for x in body["key_numbers"]] == ["1,250"]
+    assert [e["number"] for e in body["number_evidence"]] == ["1,250"]
+    assert body["warnings"] == ["cited_numbers 有無法讀取的項目，沒有顯示", "key_numbers 有無法讀取的項目，沒有顯示"]
+    assert body["summary_check_note"] == f"數字「{LEFT_OUT}」不在它的引用句裡"      # the message stays
+    assert copied_chars(body, article) <= 2000
+
+
+@pytest.mark.parametrize("length, kept", [(50, True), (51, False)])
+def test_number_value_limit_is_50_characters(authed, app, length, kept):
+    number = "9" + "元" * (length - 1)
+    quote = "公司營收達1,250億元。"
+    valued_report(app, number, quote, quote + "述" * 1000 + "。")
+    body = authed.get("/api/reports/1").json()
+    for field, key in (("cited_numbers", "number"), ("key_numbers", "value"), ("number_evidence", "number")):
+        assert (number in [x[key] for x in body[field]]) is kept, field
+    assert bool(body["warnings"]) is not kept
+    assert (number in (body["summary_check_note"] or "")) is kept
+
+
 def test_english_sentence_split_is_unchanged():
     """A full stop, ! or ? still only ends an English sentence when a space or line follows."""
     from mir.review import find_source_sentence
