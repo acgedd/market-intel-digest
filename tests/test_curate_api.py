@@ -13,6 +13,8 @@ import hashlib
 import io
 import ipaddress
 import json
+import random
+import re
 import secrets
 import sqlite3
 import threading
@@ -1065,28 +1067,138 @@ def test_clip_quote_keeps_the_whole_quote_when_the_number_cannot_be_found(value)
 
 CUT_TOKENS = ["1,500億美元", "3.5%", "v2-4", "12.5億美元", "１，５００億美元", "３．５％", "US$ 1.2 billion",
               "NT$1,500", "-3.5%", "1兆2,000億美元", "3.5個百分點", "10%~20%", "百分之3.5", "2030年", "3成",
-              "5 million美元", "10GbE", "3.5 percentage points", "25 basis points"]
+              "5 million美元", "10GbE", "3.5 percentage points", "25 basis points",
+              # review of d763aa3: each of these was shown in part
+              "USD 5.2 Billion", "USD 15.6 Billion", "3 Million", "2 BILLION", "12 Percent", "4 Trillion", "6 Bn",
+              "1.5 B", "3 billions", "1,500多億美元", "1,500餘億元", "1,500余亿元", "20幾億元", "20几亿元",
+              "$.5 million", ".5%", "USD 500 crore", "Rs. 500 crore", "1 500 000", "1'500'000", "(3.5)%",
+              "USD (500) million", "百分之3.5", "成長百分之12", "新台幣1,500億元", "台幣 5億", "人民幣5億",
+              "美金5億", "美元 5億", "歐元5億", "日圓5億", "10%至20%", "10% - 20%", "10到20%", "5 to 10 million",
+              "US$ 5 billion to US$ 10 billion", "NT$ 1,500", "2025年3月15日", "約5百億元"]
 
 
 @pytest.mark.parametrize("token", CUT_TOKENS)
 def test_clip_quote_never_shows_part_of_a_number(token):
-    """The cut lands on every position around the number, at the start and at the end of the
-    600 characters kept around 77777. The number is then there in full or not at all."""
-    def check(quote: str, shown: bool, where: str) -> None:
+    """The cut lands on every position in and around the number, at the start and at the end of
+    the 600 characters kept around 77777. The number is then there in full or not at all, and
+    it is there when the cut is well clear of it."""
+    def check(quote: str, shown: bool | None, where: str) -> None:
         clipped = export.clip_quote(quote, "77777")
         body = clipped.strip("…")
         assert clipped == f"…{body}…" and body in quote and len(body) <= 600, where
         assert "77777" in body, where
-        if shown:
-            assert token in body, where
-        else:
+        if token not in body:
+            assert shown is not True, where
             assert set(body) <= set("前中後7"), f"{where}: part of {token} is shown: {body.strip('前中後')}"
+        else:
+            assert shown is not False, where
 
-    for k in range(-1, len(token) + 2):
+    for k in [-30, *range(-8, len(token) + 9), len(token) + 30]:
         # the window starts k characters after the first character of the token
-        check("前" * 400 + token + "中" * (297 + k - len(token)) + "77777" + "後" * 600, k <= 0, f"start+{k}")
+        check("前" * 400 + token + "中" * (297 + k - len(token)) + "77777" + "後" * 600,
+              True if k == -30 else False if k > 0 else None, f"start+{k}")
         # the window ends k characters after the first character of the token
-        check("前" * 900 + "77777" + "中" * (298 - k) + token + "後" * 600, k >= len(token), f"end+{k}")
+        check("前" * 900 + "77777" + "中" * (298 - k) + token + "後" * 600,
+              True if k == len(token) + 30 else False if k < len(token) else None, f"end+{k}")
+
+
+@pytest.mark.parametrize("before, token", [
+    ("the market reached ", "USD 5.2 Billion"), ("worth ", "1.5 bazillion"), ("about Fr ", "500"),
+    ("approx. ", "500 crore"), ("營收為", "500盧比"), ("約合", "1,500泰銖"),
+])
+def test_clip_quote_takes_the_neighbouring_word_along(before, token):
+    """A safety net for units and currencies the rule does not know: a cut right next to a
+    number, or inside the word next to it, does not leave the number with half its meaning."""
+    phrase = before + token
+    digits = re.search(r"\d(?:[\d,. ]*\d)?", token).group()
+    for k in range(len(phrase) + 1):
+        for quote, side in (("前" * 400 + "，" + phrase + "。" + "中" * (297 + k - len(phrase) - 1) + "77777"
+                             + "後" * 600, "start"),
+                            ("前" * 900 + "77777" + "中" * (298 - k - 1) + "。" + phrase + "，" + "後" * 600, "end")):
+            body = export.clip_quote(quote, "77777").strip("…")
+            assert digits not in body or token in body, f"{side}+{k}: {body.strip('前中後')}"
+
+
+NUMBER_PARTS = {
+    "en_before": ["", "$", "US$", "US$ ", "USD ", "usd ", "NT$ ", "€", "£", "₹ ", "Rs. ", "INR ", "-", "+",
+                  "USD (", "~"],
+    "number": ["5", "15.6", "1,500", "3.5", ".5", "1 500 000", "1'500'000", "12,500.75", "2030"],
+    "en_after": ["", "%", "%", " percent", " Percent", " PERCENT", " billion", " Billion", " BILLION",
+                 " billions", " Million", " Trillion", " Bn", " B", " M", "M", " crore", " Crore", " lakh",
+                 " USD", " dollars", " Percentage Points", " basis points", "GbE", "x"],
+    "zh_before": ["", "新台幣", "台幣 ", "人民幣", "美金", "美元 ", "歐元", "日圓", "約", "近", "百分之",
+                  "超過新台幣", "新臺幣約 "],
+    "zh_after": ["", "億", "多億美元", "餘億元", "余亿元", "幾億元", "几亿", "萬元", "%", "個百分點", "億多元",
+                 "兆2,000億元", "成", "年", "百萬美元", "百億", "億美金", " 億元", "倍"],
+    "joiner": ["至", "到", " 至 ", "~", " ~ ", "-", " - ", " to ", "–", "～"],
+}
+
+
+def random_number_phrase(rng) -> str:
+    pick = lambda key: rng.choice(NUMBER_PARTS[key])  # noqa: E731
+
+    def one(language: str) -> str:
+        before, number, after = pick(language + "_before"), pick("number"), pick(language + "_after")
+        if before == "百分之":
+            after = ""
+        if "(" in before:
+            after = ")" + after
+        elif rng.random() < 0.08:
+            return before + "(" + number + ")" + after
+        return before + number + after
+
+    language = rng.choice(["en", "zh"])
+    phrase = one(language)
+    return phrase + pick("joiner") + one(language) if rng.random() < 0.25 else phrase
+
+
+def test_clip_quote_property_no_part_of_a_number_at_either_edge():
+    """Random sentences made of numeric phrases and Chinese or English text; the edges of the
+    window land at random places. No phrase is ever cut in two."""
+    rng = random.Random(20261128)
+    fillers = ["市場", "營收", "預計", "出貨量", "達到", "成長", "the market ", "revenue of ", " reached ",
+               " units", "，", "。", "、", "；", "（", "）", ", ", ". ", " ", "\n"]
+    failures = []
+    for run in range(3000):
+        dense = rng.random() < 0.5
+        sides = []
+        for _ in range(2):
+            pieces, size = [], 0
+            while size < 520:
+                text = "".join(rng.choice(fillers) for _ in range(rng.randint(1, 3 if dense else 12)))
+                phrase = random_number_phrase(rng)
+                gap = rng.choice(["", " ", "，", " of ", "為"])
+                last = (text + gap)[-1]
+                if last.isascii() and last.isalpha() and phrase[0].isascii() and phrase[0].isalpha():
+                    gap += " "                              # real text has no "unitsUSD"
+                pieces +=[(text + gap, False), (phrase, True), (rng.choice([" ", "，", "。", "的", " in "]), False)]
+                size += len(text) + len(gap) + len(phrase) + 2
+            sides.append(pieces)
+        quote, spans = "", []
+        for text, is_phrase in [*sides[0], ("。營收 ", False), ("77777", False), (" 元。", False), *sides[1]]:
+            if is_phrase:
+                spans.append((len(quote), len(quote) + len(text)))
+            quote += text
+        clipped = export.clip_quote(quote, "77777", always_cut=bool(run % 2))
+        body = clipped.removeprefix("…").removesuffix("…")
+        assert len(body) <= 600 and "77777" in body and body in quote, (run, clipped)
+        assert len(body) >= 300, (run, len(body))          # the safety net does not eat the window
+        start = quote.index("77777") - body.index("77777")
+        end = start + len(body)
+        for a, b in spans:
+            if a < start < b or a < end < b:
+                failures.append((run, quote[a:b], quote[max(a, start):min(b, end)]))
+    assert not failures, f"{len(failures)} cut phrases, first ones: {failures[:8]}"
+
+
+@pytest.mark.parametrize("quote", [
+    "100 200 300 400 500 600 700 800 900 " * 60 + "營收 77777 元 " + "2024 2025 2026 " * 100,
+    "5% 6% 7% 8% 9% " * 100 + "營收 77777 元 " + "1,000 2,000 " * 100,
+])
+def test_clip_quote_still_shows_text_around_the_number_in_a_table(quote):
+    """Numbers next to each other must not make the safety net drop the whole window."""
+    body = export.clip_quote(quote, "77777").strip("…")
+    assert 350 <= len(body) <= 600 and "營收 77777 元" in body
 
 
 @pytest.mark.parametrize("gap, cut", [(589, True), (591, False)])
