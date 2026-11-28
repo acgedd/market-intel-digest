@@ -11,7 +11,7 @@
 
 標「部署時確認」的地方，是 Agent37 的做法目前不知道。到時候看平台說明，不要用猜的。
 
-標「待使用者決定」的地方，要先決定再做。
+標「s23 決定」的地方，到 s23 才決定，這份文件先不處理。
 
 ## 0. 部署時要先確認的事
 
@@ -37,27 +37,40 @@
 2. 關掉正在跑的前端開發伺服器（`npm run dev`）。打包會重裝前端套件，檔案被占用會失敗。
 3. `web/` 資料夾裡不能有 `.env` 開頭的檔案。
 
-在專案根目錄開 PowerShell，執行：
+打包檔有兩種：
+
+| 用途 | 指令多給什麼 | 產生的檔案 | 裡面有沒有資料庫 |
+| --- | --- | --- | --- |
+| 第一次上線（這一節到第 10 節） | `-DbPath` | `dist\mir-bundle.tar.gz` | 有，完整的資料庫 |
+| 之後更新版本（第 11 節） | `-CodeOnly` | `dist\mir-update.tar.gz` | 沒有 |
+
+第一次上線：在專案根目錄開 PowerShell，執行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath .\mir.db
+powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath .\mir.db -KeywordsPath "data\MIR_報告關鍵字清單_v1.xlsx"
 ```
 
 注意：電腦上真正的資料庫是**專案根目錄的 `mir.db`**，不是 `data\mir.db`。
-`-DbPath` 沒有預設值，一定要自己指定。打包腳本會複製一份放進打包檔，名字改成 `data/mir.db`，
-並檢查複本沒有損壞。原本的 `mir.db` 不會被修改。
+`-DbPath` 和 `-KeywordsPath` 沒有預設值，一定要自己指定。
 
-成功時最後會印出「完成」和檔案位置，預設是 `dist\mir-bundle.tar.gz`。
+- 資料庫：打包腳本只讀 `mir.db`，用 SQLite 的備份功能做一份複本放進打包檔（名字是 `data/mir.db`），
+  並檢查複本沒有損壞。`mir.db` 的內容和修改時間不會變。讀取時 SQLite 可能在旁邊建立
+  `mir.db-wal`、`mir.db-shm` 兩個輔助檔，這是正常的，不用管。
+- 關鍵字清單：Excel **不會**放到伺服器。打包腳本只從裡面取出啟用主題的編號和中文名稱，
+  寫成 `data/topic_names.json`。其他內容（關鍵字、排除詞、優先級、備註等）都不會進打包檔。
+  啟用的主題沒有中文名稱時，打包會失敗並列出編號。
+
+成功時最後會印出「完成」和檔案位置。
 失敗時會印出「打包失敗」和原因，而且不會留下打包檔。
 
 打包檔裡有什麼：
 
 - 有：Git 裡目前版本的程式（含 `README.md`、`.env.example`）、剛建置好的網頁（`web/dist/`）、
-  資料庫複本（`data/mir.db`）、`run.sh`、`post-restart.sh`、`.env.server.example`、
-  `BUNDLE_INFO.txt`（版本和打包時間）。
+  主題名稱（`data/topic_names.json`）、資料庫複本（`data/mir.db`，只有第一次上線的打包檔有）、
+  `run.sh`、`post-restart.sh`、`.env.server.example`、`BUNDLE_INFO.txt`（版本和打包時間）。
 - 沒有：`.env`、登入資料庫、其他資料庫、關鍵字清單 Excel、`uploads/`、`output/`、`data/backups/`、
   整個 `docs/` 資料夾（包含這份部署文件，請在電腦上看）、測試程式（`tests/`）、`CLAUDE.md`。
-  伺服器用不到它們。
+  伺服器用不到它們。要排除哪些 Git 檔案，寫在 `scripts\make_deploy_bundle.ps1` 的 `$ExcludeFromBundle`。
 
 打包最後會掃描有沒有像 API key 的字串，包含資料庫裡的每一個文字欄位。
 掃到就打包失敗，畫面只寫出位置，不會印出內容。如果位置在資料庫裡（例如某篇文章剛好有類似的字串），
@@ -65,7 +78,8 @@ powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath 
 
 打包檔裡有報告資料庫。只上傳到自己的伺服器，不要寄給別人，不要放上 GitHub。
 
-想先確認打包流程是好的，可以執行下面的指令。它只用假資料，會下載 Python 套件，最後自己清掉暫存檔：
+想先確認打包流程是好的，可以執行下面的指令。它只用假資料，會下載 Python 套件，最後自己清掉暫存檔。
+執行前要先 commit：它會暫時改一下 `README.md` 來測「有沒 commit 的變更要停下來」，測完改回原樣。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py
@@ -105,7 +119,7 @@ tar -xzf ~/mir-bundle.tar.gz -C ~/mir
 cd ~/mir
 cat BUNDLE_INFO.txt              # 看版本
 ls -l run.sh post-restart.sh     # 開頭應該是 -rwxr-xr-x
-ls -l data/                      # 應該只有 mir.db
+ls -l data/                      # 應該有 mir.db 和 topic_names.json
 ```
 
 ## 4. 建立虛擬環境
@@ -171,6 +185,7 @@ nano .env
 1. 用剛剛印出的三行，取代檔案裡同名的三行。單引號要保留。
 2. `MIR_DB_PATH=data/mir.db`
 3. `MIR_WEB_DIST=web/dist`
+4. `MIR_TOPIC_NAMES=data/topic_names.json`（網頁上的主題中文名稱）
 
 其他保持原樣：
 
@@ -196,6 +211,7 @@ sh post-restart.sh
 | `登入設定不完整` | 第 5.1 節的三行沒有貼好 |
 | `找不到資料庫檔案` | `MIR_DB_PATH` 要填 `data/mir.db` |
 | `MIR_WEB_DIST ...` | `MIR_WEB_DIST` 要填 `web/dist` |
+| `MIR_TOPIC_NAMES ...` | `MIR_TOPIC_NAMES` 要填 `data/topic_names.json`；檔案壞掉就重新打包 |
 | `資料庫的 ... 表缺欄位` | 打包用的資料庫是舊結構，回電腦更新後重新打包 |
 | `address already in use` | 8000 連接埠被別的程式占用 |
 
@@ -298,6 +314,7 @@ sh ~/mir/post-restart.sh
 - [ ] 打錯一次密碼，顯示「帳號或密碼錯誤」。（不要連續錯 5 次，會被鎖 15 分鐘。）
 - [ ] 輸入正確密碼可以登入。
 - [ ] 報告清單看得到報告，篩選可以用。
+- [ ] 主題的下拉選單顯示中文名稱，畫面沒有「讀不到關鍵字清單」的提示。
 - [ ] 點一篇報告，看得到摘要、數字和原文句子的表格；原文連結打得開。
 - [ ] 在報告詳細頁按重新整理，頁面一樣正常。
 - [ ] 「即時動態」頁顯示「已連線」。
@@ -321,17 +338,28 @@ PYTHONPATH=src .venv/bin/python -c "from mir import db; db.log_activity('deploy_
 
 ## 11. 更新版本
 
-先在電腦上重新打包（第 1 節），上傳新的 `mir-bundle.tar.gz` 到伺服器家目錄。
+原則（使用者 2026-11-28 決定）：
 
-更新前先決定要用哪一份資料庫（待使用者決定）：
+- **更新只換程式，伺服器上的資料庫一定要保留。** 伺服器資料庫裡有 client 在網頁上做的事和伺服器自己的紀錄。
+- 打包檔裡的 `data/mir.db` **只給第一次上線用**。更新時絕對不能用它蓋掉伺服器的資料庫。
+- 所以更新一律用 `-CodeOnly` 打包。`mir-update.tar.gz` 裡面沒有任何資料庫，解壓時蓋不到。
+- 電腦上新蒐集的資料怎麼送到伺服器：**s23 決定**。這份文件不處理。
 
-- 選項 A：用打包檔裡的資料庫。報告是電腦上的最新版。伺服器上資料庫的變更（例如登入紀錄）會不見。
-- 選項 B：保留伺服器上的資料庫。電腦上新蒐集的報告不會出現。
+### 11.1 在電腦上打包並上傳
 
-重要：以後如果儀表板可以挑選或修改報告，那些選擇只存在伺服器的資料庫。
-到時候用選項 A 會把 client 的選擇蓋掉。
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -CodeOnly -KeywordsPath "data\MIR_報告關鍵字清單_v1.xlsx"
+```
 
-### 11.1 停止舊版本，換上新版本
+把 `dist\mir-update.tar.gz` 上傳到伺服器家目錄。然後在伺服器確認它沒有資料庫：
+
+```sh
+tar -tzf ~/mir-update.tar.gz | grep -x "data/mir.db"      # 不能有任何輸出
+```
+
+如果印出 `data/mir.db`，代表拿錯檔案了，停下來，不要解壓。
+
+### 11.2 停止伺服器，先備份伺服器的資料庫
 
 ```sh
 ps -p "$(cat ~/mir/server.pid)" -o args=       # 確認是 -m mir api
@@ -339,35 +367,41 @@ kill "$(cat ~/mir/server.pid)"
 sleep 5
 ps -ef | grep "[m]ir api"                      # 應該沒有任何輸出
 
+mkdir -p ~/mir-db-backups
+cd ~/mir
+.venv/bin/python scripts/bundle_tools.py copy-db data/mir.db ~/mir-db-backups/mir-$(date +%Y%m%d-%H%M%S).db
+ls -l ~/mir-db-backups/
+cd ~
+```
+
+一定要看到「資料庫複製完成，integrity_check = ok」才能繼續。失敗就停下來回報。
+備份不會自動清除。
+
+### 11.3 換上新程式，把伺服器的設定和資料庫放回去
+
+下面一行一行執行。有任何一行出錯就停下來。
+
+```sh
 # 上次更新留下的 ~/mir-old 先改名。沒有這個資料夾時，下一行什麼都不做。
 if [ -d ~/mir-old ]; then mv ~/mir-old ~/mir-old-$(date +%Y%m%d-%H%M%S); fi
 mv ~/mir ~/mir-old
 
 mkdir -p ~/mir
-tar -xzf ~/mir-bundle.tar.gz -C ~/mir
+tar -xzf ~/mir-update.tar.gz -C ~/mir
+ls ~/mir/data/                     # 這時只能看到 topic_names.json
+
 cp -p ~/mir-old/.env ~/mir/.env
-cp -p ~/mir-old/data/auth.db* ~/mir/data/
-```
-
-如果關鍵字清單 Excel 之前有上傳（第 12 節），也要複製：
-
-```sh
-cp -p ~/mir-old/data/*.xlsx ~/mir/data/
-```
-
-### 11.2 只有選項 B 要做
-
-伺服器一定要先停止（上一步已停止）。先移掉新的資料庫，再把舊的整組複製過來。
-`mir.db` 旁邊如果有 `mir.db-wal`、`mir.db-shm`、`mir.db-journal`，要一起複製。
-不要讓這些附屬檔和另一份資料庫放在一起，資料會壞掉。
-
-```sh
-rm ~/mir/data/mir.db
 cp -p ~/mir-old/data/mir.db* ~/mir/data/
-ls -l ~/mir/data/
+cp -p ~/mir-old/data/auth.db* ~/mir/data/
+ls -l ~/mir/data/                  # 要看到 mir.db、auth.db、topic_names.json
 ```
 
-### 11.3 安裝套件並啟動
+`mir.db*` 的星號會一起複製 `mir.db-wal`、`mir.db-shm`、`mir.db-journal`（有的話）。
+這些輔助檔一定要和同一份 `mir.db` 放在一起，而且要在伺服器停止時複製。
+
+如果新版本的 `.env.server.example` 比你的 `.env` 多了欄位，把新欄位補進 `~/mir/.env`。
+
+### 11.4 安裝套件並啟動
 
 ```sh
 cd ~/mir
@@ -378,7 +412,10 @@ sh post-restart.sh
 
 啟動後，照第 10 節再驗收一次。新版本確認沒問題之後，舊資料夾可以留著當備份。
 
-### 11.4 退回上一版
+如果啟動時出現「資料庫的 ... 表缺欄位」，代表新程式需要新的資料庫結構。照 11.5 退回上一版並回報。
+**不要**用打包檔的資料庫蓋掉伺服器的資料庫來解決。
+
+### 11.5 退回上一版
 
 新版本有問題時：
 
@@ -393,24 +430,10 @@ sh ~/mir/post-restart.sh
 ```
 
 舊資料夾改回 `~/mir` 這個名字後，它裡面的虛擬環境就可以直接用，不用重裝。
-退回後用的是舊版的資料庫。新版本執行期間寫入的資料留在 `~/mir-bad/data/`。
+退回後用的資料庫，是更新那一刻的伺服器資料庫。新版本執行期間寫入的資料留在 `~/mir-bad/data/`，
+更新前的備份在 `~/mir-db-backups/`。這些都不要刪。
 
-## 12. 選做：上傳關鍵字清單 Excel（待使用者決定）
-
-打包檔沒有 `data/MIR_報告關鍵字清單_v1.xlsx`。沒有它，網頁照常使用，
-但主題只顯示編號（例如 `MT-01`），沒有中文名稱，畫面會提示讀不到關鍵字清單。
-
-要上傳之前先想一下：這個檔案是否可以放到雲端平台上。
-決定上傳的話，只傳這一個檔案到 `~/mir/data/`，檔名不要改。上傳方式：部署時確認。
-在 Windows PowerShell（平台支援 SSH 時）：
-
-```powershell
-scp "data\MIR_報告關鍵字清單_v1.xlsx" 帳號@主機:~/mir/data/
-```
-
-不用重新啟動，重新整理網頁就會讀到。
-
-## 13. 以後如果要在伺服器上跑蒐集流程
+## 12. 以後如果要在伺服器上跑蒐集流程
 
 目前伺服器只顯示資料，不蒐集、不呼叫 AI。
 以後如果要在伺服器上執行 `python -m mir run`，要先處理：
@@ -419,4 +442,5 @@ scp "data\MIR_報告關鍵字清單_v1.xlsx" 帳號@主機:~/mir/data/
   不加的話，蒐集流程用的是預設的 `~/mir/mir.db`，儀表板讀的是 `data/mir.db`，兩邊對不起來。
   指令要在 `~/mir` 資料夾裡執行。
 - 那時才需要放 AI 和搜尋的 API key。
-- 關鍵字清單 Excel 必須在 `~/mir/data/`。
+- 蒐集流程需要完整的關鍵字清單 Excel，但目前的決定是 Excel 不上伺服器。要在伺服器上蒐集，
+  得先重新決定這一點。資料怎麼到伺服器：**s23 決定**。
