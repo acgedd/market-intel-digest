@@ -1,0 +1,65 @@
+// Called by verify_deploy_bundle.py --browser: uses the built pages in headless Chromium against a
+// running server in web mode and fails on any Content-Security-Policy violation or console error.
+// The test account comes from VERIFY_USER / VERIFY_PASSWORD (random, made at run time).
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(new URL("../web/package.json", import.meta.url))("@playwright/test");
+const base = process.argv[2];
+const { VERIFY_USER: user, VERIFY_PASSWORD: password } = process.env;
+if (!base || !user || !password) {
+  console.error("usage: VERIFY_USER=.. VERIFY_PASSWORD=.. node verify_csp_browser.mjs http://127.0.0.1:8100");
+  process.exit(2);
+}
+
+const browser = await chromium.launch();
+const problems = [];
+try {
+  const page = await browser.newPage();
+  await page.exposeFunction("reportViolation", (text) => problems.push(`CSP: ${text}`));
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) =>
+      window.reportViolation(`${e.violatedDirective} ${e.blockedURI}`));
+  });
+  page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
+  // The 401 before login is expected (the app asks /api/auth/me); the browser logs it as a failed load.
+  page.on("console", (m) => {
+    if (m.type() === "error" && !m.text().includes("401")) problems.push(`console: ${m.text()}`);
+  });
+
+  await page.goto(`${base}/reports`);
+  await page.waitForURL(/\/login/);
+  await page.locator('input[autocomplete="username"]').fill(user);
+  await page.locator('input[autocomplete="current-password"]').fill(password);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForURL(`${base}/reports`);
+  await page.getByRole("link", { name: /E2E 01/ }).first().waitFor();
+  console.log("  登入頁可用，登入後看到報告清單");
+
+  await page.getByRole("link", { name: /E2E 01/ }).first().click();
+  await page.waitForURL(/\/reports\/1$/);
+  await page.getByText("12.5 億美元", { exact: false }).first().waitFor();
+  await page.reload();
+  await page.getByText("12.5 億美元", { exact: false }).first().waitFor();
+  console.log("  報告詳細可用；直接重新整理 /reports/1 也可用");
+
+  const styled = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  if (styled === "rgba(0, 0, 0, 0)") problems.push("樣式沒有套用（CSS 被擋或沒載入）");
+
+  await page.goto(`${base}/activity`);
+  await page.getByText("已連線", { exact: false }).first().waitFor();
+  console.log("  即時動態顯示「已連線」");
+
+  await page.getByRole("button", { name: "登出" }).click();
+  await page.waitForURL(`${base}/login`);
+  console.log("  登出回到登入頁");
+} catch (error) {
+  problems.push(`${error.name}: ${error.message}`);
+} finally {
+  await browser.close();
+}
+
+if (problems.length > 0) {
+  console.error(problems.join("\n"));
+  process.exit(1);
+}
+console.log("  沒有 CSP 違規，主控台沒有錯誤（登入前預期的 401 除外）");

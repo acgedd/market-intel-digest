@@ -1,9 +1,10 @@
 """FastAPI application factory.
 
 Only routes written out under /api/ exist (plus the login-protected /docs and
-/openapi.json). Nothing serves files from disk, so .env, *.db, output/ and
-uploads/ can never be read through the API. No CORS: in development the Vite
-dev server forwards /api to this server, so the browser sees one origin.
+/openapi.json; with MIR_WEB_DIST set, also the front-end pages in routes_web.py).
+No route opens a file named by a request, so .env, *.db, output/ and uploads/ can
+never be read through the API. No CORS: in development the Vite dev server
+forwards /api to this server, so the browser sees one origin.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine
 
-from mir.api import routes_activity, routes_auth, routes_reports
+from mir.api import routes_activity, routes_auth, routes_reports, routes_web
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import open_report_db
@@ -84,6 +85,8 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.clock = clock
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
+    if settings.web_dist is not None:
+        app.add_middleware(routes_web.NoSlashRedirect)      # added first, so SecurityHeaders wraps it
     app.add_middleware(SecurityHeaders)
 
     @app.exception_handler(RequestValidationError)
@@ -108,4 +111,6 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     routes_auth.register(app)
     routes_reports.register(app)
     routes_activity.register(app)
+    if settings.web_dist is not None:
+        routes_web.register(app)           # production only: pages and assets on the same address
     return app

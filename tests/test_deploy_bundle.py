@@ -1,0 +1,1071 @@
+"""Tests for the deployment bundle tools (scripts/bundle_tools.py) and the server files in deploy/.
+
+Temporary files and fake data only: no real .env or mir.db is read, nothing goes to the internet.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from mir import db
+from mir.api.config import ApiConfigError, load_api_settings
+from mir.api.passwords import hash_password, new_pepper
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "deploy"
+SHELL_FILES = ("run.sh", "post-restart.sh")
+
+_spec = importlib.util.spec_from_file_location("bundle_tools", ROOT / "scripts" / "bundle_tools.py")
+bundle_tools = importlib.util.module_from_spec(_spec)
+sys.modules["bundle_tools"] = bundle_tools            # dataclass needs the module to be importable
+_spec.loader.exec_module(bundle_tools)
+
+
+# ---------- database copy ----------
+
+def make_mir_db(path: Path) -> Path:
+    engine = db.init_db(db.get_engine(f"sqlite:///{path.as_posix()}"))
+    db.log_activity("search_query", reason="假資料", engine=engine)
+    engine.dispose()
+    return path
+
+
+def test_copy_db_includes_rows_still_in_the_wal(tmp_path):
+    """The backup API copies committed rows even before they reach the main file."""
+    source = make_mir_db(tmp_path / "source.db")
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        with writer:
+            writer.execute("INSERT INTO reports (url, status, internal_only, created_at, updated_at) "
+                           "VALUES ('https://example.com/wal', 'new', 0, '2026-11-01', '2026-11-01')")
+        target = tmp_path / "out" / "mir.db"
+        counts = bundle_tools.copy_db(source, target)
+    assert counts == {"reports": 1, "activity_log": 1}
+    with closing(sqlite3.connect(target)) as con:
+        assert con.execute("SELECT url FROM reports").fetchall() == [("https://example.com/wal",)]
+        assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    assert [p.name for p in target.parent.iterdir()] == ["mir.db"]
+
+
+@pytest.mark.parametrize("journal_mode", ["wal", "delete"])
+def test_copy_db_leaves_the_source_database_as_it_was(journal_mode, tmp_path):
+    """-DbPath is only read: same bytes, same modification time. mir.db is in WAL mode; reading such a
+    database makes SQLite create its -wal/-shm helper files, which then hold no changes."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    source = make_mir_db(folder / "mir.db")
+    db.get_engine(f"sqlite:///{source.as_posix()}").dispose()
+    with closing(sqlite3.connect(source)) as con:
+        assert con.execute(f"PRAGMA journal_mode={journal_mode}").fetchone()[0] == journal_mode
+    os.utime(source, ns=(1_700_000_000_000_000_000,) * 2)
+    before = (source.read_bytes(), source.stat().st_mtime_ns)
+    bundle_tools.copy_db(source, tmp_path / "out" / "mir.db")
+    assert (source.read_bytes(), source.stat().st_mtime_ns) == before
+    others = {p.name for p in folder.iterdir()} - {"mir.db"}
+    assert others <= ({"mir.db-wal", "mir.db-shm"} if journal_mode == "wal" else set())
+    wal = folder / "mir.db-wal"
+    assert not wal.exists() or wal.stat().st_size == 0
+
+
+def test_copy_db_refuses_missing_source(tmp_path):
+    with pytest.raises(bundle_tools.BundleError, match="找不到"):
+        bundle_tools.copy_db(tmp_path / "nope.db", tmp_path / "out.db")
+    assert not (tmp_path / "nope.db").exists() and not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_refuses_a_database_that_is_not_mir(tmp_path):
+    other = tmp_path / "auth.db"
+    with closing(sqlite3.connect(other)) as con, con:
+        con.execute("CREATE TABLE sessions (token_hash TEXT)")
+    with pytest.raises(bundle_tools.BundleError, match="reports"):
+        bundle_tools.copy_db(other, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_refuses_a_broken_file(tmp_path):
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"this is not a database" * 200)
+    with pytest.raises(bundle_tools.BundleError):
+        bundle_tools.copy_db(broken, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_fails_when_integrity_check_is_not_ok(tmp_path, monkeypatch):
+    source = make_mir_db(tmp_path / "source.db")
+    monkeypatch.setattr(bundle_tools, "integrity_check", lambda _con: ["row 1 missing from index"])
+    with pytest.raises(bundle_tools.BundleError, match="integrity_check"):
+        bundle_tools.copy_db(source, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+# ---------- packing ----------
+
+CHINESE_NAME = "docs/planning/ROADMAP_市場情資.md"
+
+
+def test_pack_keeps_utf8_names_and_modes(tmp_path):
+    """git archive output with Chinese file names crashes the Windows tar, so Python writes the bundle."""
+    source = make_tar(tmp_path / "source.tar.gz", {CHINESE_NAME: (b"plan\n", 0o644)})
+    server = make_tar(tmp_path / "server.tar.gz", {"run.sh": (b"#!/bin/sh\n", 0o755)})
+    folder = tmp_path / "files"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "mir.db").write_bytes(b"db")
+    out = tmp_path / "bundle.tar.gz"
+    bundle_tools.pack(out, [source, server], folder)
+    with tarfile.open(out) as tar:
+        members = {m.name: m for m in tar}
+        assert tar.extractfile(CHINESE_NAME).read() == b"plan\n"
+    assert members["run.sh"].mode == 0o755
+    assert members["data/mir.db"].mode == 0o644
+    assert members["data"].isdir() and members["data"].mode == 0o755
+    assert {(m.uid, m.gid, m.uname, m.gname) for m in members.values()} == {(0, 0, "", "")}
+
+
+def test_pack_refuses_the_same_file_twice(tmp_path):
+    source = make_tar(tmp_path / "source.tar.gz", {"data/mir.db": (b"old", 0o644)})
+    folder = tmp_path / "files"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "mir.db").write_bytes(b"new")
+    with pytest.raises(bundle_tools.BundleError, match="data/mir.db"):
+        bundle_tools.pack(tmp_path / "bundle.tar.gz", [source], folder)
+    assert not (tmp_path / "bundle.tar.gz").exists()
+
+
+def exclusion_list() -> list[str]:
+    """$ExcludeFromBundle in make_deploy_bundle.ps1."""
+    text = (ROOT / "scripts" / "make_deploy_bundle.ps1").read_text(encoding="utf-8-sig")
+    found = re.search(r"^\$ExcludeFromBundle = @\(([^)]*)\)", text, re.MULTILINE)
+    assert found, "make_deploy_bundle.ps1 has no $ExcludeFromBundle list"
+    return re.findall(r"'([^']+)'", found.group(1))
+
+
+def head_archive(tmp_path: Path, *pathspecs: str) -> dict[str, bytes]:
+    archive = tmp_path / "head.tar"
+    command = ["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD", *pathspecs]
+    subprocess.run(command, check=True)
+    with tarfile.open(archive) as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+
+
+def test_the_script_excludes_tests_docs_and_claude_md():
+    assert exclusion_list() == ["tests/", "docs/", "CLAUDE.md"]
+
+
+def test_a_plain_git_archive_stays_complete(tmp_path):
+    """No export-ignore: GitHub "Download ZIP" is a git archive of HEAD and must keep every tracked file."""
+    names = head_archive(tmp_path)                    # no pathspec, so only .gitattributes could drop files
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "-z", "--name-only", "HEAD"],
+                             capture_output=True, check=True).stdout.decode("utf-8").split("\0")
+    assert "CLAUDE.md" in names and "tests/test_api.py" in names
+    assert any(name.startswith("docs/") for name in names)
+    assert set(names) == {name for name in tracked if name}
+
+
+def test_tracked_files_that_go_into_the_bundle_pass_the_key_scan(tmp_path):
+    """Fails early, not only when the bundle is built. Looks at the committed HEAD, like the bundle script,
+    with the script's own exclusion list."""
+    files = head_archive(tmp_path, "--", ".", *[f":(exclude){entry}" for entry in exclusion_list()])
+    for name in ("src/mir/api/app.py", "requirements.txt", "README.md", ".env.example"):
+        assert name in files
+    assert not [n for n in files if n.startswith(("tests/", "docs/")) or n.endswith("CLAUDE.md")]
+    scan = bundle_tools.Scan()
+    for name, data in files.items():
+        scan.add(name, data, name=name)
+    assert scan.key_like == []
+    # the only bare prefixes are the two masking patterns in db.py
+    assert [(hit.where, hit.allowed) for hit in scan.literals] == [("src/mir/db.py", True)] * 2
+
+
+# ---------- bundle check ----------
+
+def database_bytes(*values: str, page_size: int = 4096) -> bytes:
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.execute(f"PRAGMA page_size = {page_size}")
+        con.execute("CREATE TABLE reports (id INTEGER PRIMARY KEY, extracted_text TEXT)")
+        con.executemany("INSERT INTO reports (extracted_text) VALUES (?)", [(v,) for v in values])
+        con.commit()
+        return con.serialize()
+
+
+def good_entries() -> dict[str, tuple[bytes, int]]:
+    names = ["requirements.txt", "README.md", ".env.example", ".env.server.example", ".gitignore",
+             "src/mir/api/routes_web.py", "web/dist/index.html", "web/dist/assets/index-a1.js",
+             "web/dist/assets/index-b2.css"]
+    entries = {name: (b"x\n", 0o644) for name in names}
+    entries["data/mir.db"] = (database_bytes("plain report text"), 0o644)
+    entries["data/topic_names.json"] = (b'[{"id": "MT-08", "name_zh": "name"}]\n', 0o644)
+    for name in SHELL_FILES:
+        entries[name] = (b"#!/bin/sh\necho ok\n", 0o755)
+    return entries
+
+
+def make_tar(path: Path, entries: dict[str, tuple[bytes, int]]) -> Path:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, (data, mode) in entries.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def test_check_accepts_a_good_bundle(tmp_path):
+    report = bundle_tools.check_bundle(make_tar(tmp_path / "good.tar.gz", good_entries()))
+    assert report.problems == []
+    assert report.files == len(good_entries())
+
+
+@pytest.mark.parametrize("name", [
+    ".env", "web/.env", ".env.local", "deploy/.env.production", "auth.db", "data/auth.db", "mir.db",
+    "data/backups/x.db", "src/old.sqlite", "data/mir.db-wal", "data/MIR_keywords.xlsx", "data/notes.txt",
+    "uploads/a.pdf", "output/review.md", "docs/requirements/a.md", "docs/competition/a.pdf",
+    "docs/planning/a.md", "tests/test_a.py", "CLAUDE.md", "web/CLAUDE.md", "docs/Confidential/a.txt",
+    "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config", "data/other_names.json",
+    "server.log", "server.pid", "old/mir-bundle.tar.gz", "../outside.txt", "/etc/passwd",
+])
+def test_check_refuses_forbidden_files(name, tmp_path):
+    entries = good_entries() | {name: (b"x", 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(name.lstrip("/") in p for p in problems), problems
+
+
+@pytest.mark.parametrize("name", [
+    ".ENV", "web/.Env", ".Env.local", "deploy/.ENV.production", ".ENV.EXAMPLE", ".Env.Server.Example",
+    "confidential/a.txt", "CONFIDENTIAL/a.txt", "src/Confidential/a.py", "web/ConFidential/deep/a.txt",
+])
+def test_check_matches_env_files_and_confidential_in_any_letter_case(name, tmp_path):
+    entries = good_entries() | {name: (b"x", 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(p.startswith(name + "：") for p in problems), problems
+
+
+# ---------- -OutPath: checked before anything is deleted ----------
+
+@pytest.fixture
+def out_world(tmp_path):
+    """Input files, a pretend project with one tracked file, and an older bundle."""
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    tracked = root / "kept.tar.gz"
+    tracked.write_bytes(b"tracked")
+    subprocess.run(["git", "-C", str(root), "add", "kept.tar.gz"], check=True)
+    inputs = {}
+    for name in ("mir.db", "keywords.xlsx", "Snapshot.tar.gz"):       # the last one passes the name check
+        inputs[name] = tmp_path / name
+        inputs[name].write_bytes(name.encode())
+    return tmp_path, root, tracked, inputs
+
+
+def check_out_arguments(out, root, inputs) -> list[str]:
+    arguments = ["check-out", str(out), "--tracked-root", str(root)]
+    for path in inputs.values():
+        arguments += ["--input", str(path)]
+    return arguments
+
+
+def snapshot_files(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*"))
+            if p.is_file() and ".git" not in p.parts}
+
+
+@pytest.mark.parametrize("target, message", [
+    ("mir.db", ".tar.gz"), ("keywords.xlsx", ".tar.gz"), ("new.tar", ".tar.gz"), ("new.gz", ".tar.gz"),
+    ("new.zip", ".tar.gz"), ("new", ".tar.gz"), ("Snapshot.tar.gz", "同一個檔案"),
+    ("project/kept.tar.gz", "Git 追蹤"), ("no-such-folder/new.tar.gz", "資料夾不存在"),
+])
+def test_check_out_refuses(target, message, out_world, capsys):
+    work, root, _tracked, inputs = out_world
+    before = snapshot_files(work)
+    assert bundle_tools.main(check_out_arguments(work / target, root, inputs)) == 1
+    error = capsys.readouterr().err
+    assert "-OutPath" in error and message in error, error
+    assert snapshot_files(work) == before and not (work / "no-such-folder").exists()
+
+
+def test_check_out_refuses_another_spelling_of_an_input(out_world, capsys, monkeypatch):
+    """Same file, not the same text: relative path, "..", another letter case (Windows), a hard link."""
+    work, root, _tracked, inputs = out_world
+    monkeypatch.chdir(work)
+    os.link(inputs["Snapshot.tar.gz"], work / "second-name.tar.gz")
+    spellings = [Path("Snapshot.tar.gz"), work / "project" / ".." / "Snapshot.tar.gz", work / "second-name.tar.gz"]
+    if os.path.exists(work / "SNAPSHOT.TAR.GZ"):                      # case-insensitive file system
+        spellings.append(work / "SNAPSHOT.TAR.GZ")
+    for out in spellings:
+        assert bundle_tools.main(check_out_arguments(out, root, inputs)) == 1, out
+        assert "同一個檔案" in capsys.readouterr().err
+
+
+def test_check_out_refuses_a_folder(out_world, capsys):
+    work, root, _tracked, inputs = out_world
+    (work / "folder.tar.gz").mkdir()
+    assert bundle_tools.main(check_out_arguments(work / "folder.tar.gz", root, inputs)) == 1
+    assert "資料夾" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["new.tar.gz", "NEW.TAR.GZ", "older-bundle.tar.gz", "project/dist.tar.gz"])
+def test_check_out_accepts_a_new_or_older_bundle_and_deletes_nothing(target, out_world):
+    work, root, _tracked, inputs = out_world
+    (work / "older-bundle.tar.gz").write_bytes(b"older")
+    before = snapshot_files(work)
+    assert bundle_tools.main(check_out_arguments(work / target, root, inputs)) == 0
+    assert snapshot_files(work) == before
+
+
+def test_check_out_fails_when_git_cannot_list_the_files(tmp_path, capsys):
+    (tmp_path / "plain").mkdir()
+    assert bundle_tools.main(["check-out", str(tmp_path / "x.tar.gz"), "--tracked-root", str(tmp_path / "plain")]) == 1
+    assert "失敗" in capsys.readouterr().err
+
+
+def test_the_script_checks_out_path_before_it_deletes_it():
+    text = (ROOT / "scripts" / "make_deploy_bundle.ps1").read_text(encoding="utf-8-sig")
+    code = text[text.index("#>"):]
+    assert code.index("'check-out'") < code.index("Remove-Item -LiteralPath $OutPath")
+    assert code.count("Remove-Item -LiteralPath $OutPath") == 1
+
+
+def without_database(entries: dict) -> dict:
+    return {name: value for name, value in entries.items() if name != "data/mir.db"}
+
+
+def test_update_bundle_is_accepted_without_a_database(tmp_path):
+    bundle = make_tar(tmp_path / "update.tar.gz", without_database(good_entries()))
+    assert bundle_tools.check_bundle(bundle, code_only=True).problems == []
+    assert bundle_tools.main(["check", "--code-only", str(bundle)]) == 0
+    assert bundle_tools.main(["check", str(bundle)]) == 1          # not a first-launch bundle
+
+
+@pytest.mark.parametrize("name", ["data/mir.db", "mir.db", "data/mir.db-wal"])
+def test_update_bundle_refuses_any_database(name, tmp_path):
+    entries = without_database(good_entries()) | {name: (database_bytes("x"), 0o644)}
+    bundle = make_tar(tmp_path / "update.tar.gz", entries)
+    problems = bundle_tools.check_bundle(bundle, code_only=True).problems
+    assert any(p.startswith(name + "：") for p in problems), problems
+
+
+def test_check_refuses_a_topic_name_file_with_more_than_two_fields(tmp_path):
+    entries = good_entries()
+    entries["data/topic_names.json"] = (b'[{"id": "MT-08", "name_zh": "a", "note": "b"}]', 0o644)
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(p.startswith("data/topic_names.json：") for p in problems), problems
+
+
+@pytest.mark.parametrize("prefix", ["sk-" + "ant-", "tv" + "ly-"])
+@pytest.mark.parametrize("where", ["data/mir.db", "web/dist/assets/index-a1.js", "src/mir/api/routes_web.py"])
+def test_check_finds_key_like_strings_without_printing_them(prefix, where, tmp_path):
+    secret = prefix + "Ab3dEf6h" * 4
+    entries = good_entries() | {where: (f"head {secret} tail".encode(), 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(where in p for p in problems)
+    assert all(secret not in p and "Ab3dEf6h" not in p for p in problems)
+
+
+def masking_code(*lines: bytes) -> bytes:
+    return b"_SECRET_PATTERNS = [\n" + b"".join(b"    " + line + b"\n" for line in lines) + b"]\n"
+
+
+def test_check_allows_only_the_two_masking_lines_in_db_py(tmp_path):
+    entries = good_entries() | {"src/mir/db.py": (masking_code(*bundle_tools.ALLOWED_LITERAL_LINES), 0o644)}
+    report = bundle_tools.check_bundle(make_tar(tmp_path / "ok.tar.gz", entries))
+    assert report.problems == []
+    assert [(h.where, h.line, h.allowed) for h in report.literals] == [("src/mir/db.py", 2, True),
+                                                                       ("src/mir/db.py", 3, True)]
+
+
+FIRST, SECOND = bundle_tools.ALLOWED_LITERAL_LINES
+
+
+@pytest.mark.parametrize("where, text", [
+    ("src/mir/llm.py", masking_code(FIRST)),                              # the same line in another file
+    ("src/mir/db.py", masking_code(FIRST, FIRST)),                        # a second copy of an allowed line
+    ("src/mir/db.py", masking_code(SECOND + b"  # note")),                # the line with something added
+    ("README.md", b"keys start with " + bundle_tools.BARE_PREFIXES[1] + b"\n"),
+    ("web/dist/assets/index-a1.js", b"const hint = '" + bundle_tools.BARE_PREFIXES[0] + b"';\n"),
+])
+def test_check_refuses_every_other_bare_prefix(where, text, tmp_path):
+    entries = good_entries() | {where: (text, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(where in p and "開頭字樣" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("prefix", ["sk-" + "ant-", "tv" + "ly-"])
+def test_check_reads_database_values_even_when_the_raw_file_hides_a_key(prefix, tmp_path):
+    """SQLite splits a long value across pages: the key is then not one run of bytes in the file."""
+    secret = prefix + "Ab3dEf6h" * 4
+    for tail in range(400, 1000):                  # page breaks are counted from the end of the value
+        raw = database_bytes("a" * 600 + " " + secret + " " + "b" * tail, page_size=512)
+        if not bundle_tools.KEY_LIKE.search(raw):
+            break
+    else:
+        pytest.fail("could not build a database whose raw bytes hide the key")
+    entries = good_entries() | {"data/mir.db": (raw, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any("reports.extracted_text" in p and "像 API key" in p for p in problems), problems
+    assert all("Ab3dEf6h" not in p for p in problems)
+
+
+def test_scan_database_counts_tables_and_text_values(tmp_path):
+    path = tmp_path / "mir.db"
+    path.write_bytes(database_bytes("one", "two"))
+    scan, tables = bundle_tools.scan_database(path)
+    assert tables == 1 and scan.problems() == []
+    assert scan.items >= 2 + 3                    # two report texts, and the schema text in sqlite_master
+
+
+def test_check_refuses_a_database_it_cannot_read(tmp_path):
+    entries = good_entries() | {"data/mir.db": (b"not a database" * 100, 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any("無法掃描" in p for p in problems), problems
+
+
+def test_scan_tree_looks_at_every_unpacked_file(tmp_path):
+    secret = "tv" + "ly-" + "Ab3dEf6h" * 4
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / ".hidden").write_text(secret, encoding="utf-8")
+    (tmp_path / "plain.txt").write_text("x", encoding="utf-8")
+    scan = bundle_tools.scan_tree(tmp_path)
+    assert scan.items == 2 and scan.key_like == ["a/b/.hidden"]
+
+
+@pytest.mark.parametrize("missing", ["run.sh", "post-restart.sh", ".env.server.example", "requirements.txt",
+                                     "README.md", ".env.example", "web/dist/index.html", "data/mir.db",
+                                     "data/topic_names.json", "web/dist/assets/index-a1.js"])
+def test_check_requires_the_needed_files(missing, tmp_path):
+    entries = good_entries()
+    del entries[missing]
+    assert bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+
+
+@pytest.mark.parametrize("data, mode", [(b"#!/bin/sh\r\necho ok\r\n", 0o755), (b"#!/bin/sh\necho ok\n", 0o644)])
+def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
+    for name in ("run.sh", "deploy/run.sh"):
+        entries = good_entries() | {name: (data, mode)}
+        problems = bundle_tools.check_bundle(make_tar(tmp_path / "b.tar.gz", entries)).problems
+        assert any(p.startswith(name + "：") for p in problems), problems
+
+
+# ---------- server files ----------
+
+ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
+              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_WEB_DIST",
+              "MIR_TOPIC_NAMES")
+
+
+def env_example() -> dict[str, str]:
+    values = {}
+    for line in (DEPLOY / ".env.server.example").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, value = line.partition("=")
+            values[name] = value
+    return values
+
+
+SERVER_PATHS = {                              # "~" = home of the account that runs the server
+    "MIR_DB_PATH": "~/mir/data/mir.db",
+    "MIR_AUTH_DB_PATH": "~/mir/data/auth.db",
+    "MIR_WEB_DIST": "~/mir/web/dist",
+    "MIR_TOPIC_NAMES": "~/mir/data/topic_names.json",
+}
+
+
+def test_server_env_example_has_only_server_settings():
+    values = env_example()
+    assert tuple(sorted(values)) == tuple(sorted(ENV_FIELDS))
+    assert values.pop("COOKIE_SECURE") == "true"
+    assert values.pop("DOCS_ENABLED") == "false"
+    assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
+    assert set(values.values()) == {""}          # the three login lines and TRUSTED_PROXIES
+    text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
+    assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
+
+
+def test_server_env_template_needs_only_the_account_and_no_ai_key(tmp_path, monkeypatch):
+    """With the bundle unpacked to ~/mir, filling in the three login lines is enough."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    app_dir = tmp_path / "mir"
+    (app_dir / "web" / "dist" / "assets").mkdir(parents=True)
+    (app_dir / "web" / "dist" / "assets" / "index-a1.js").write_text("x", encoding="utf-8")
+    index = app_dir / "web" / "dist" / "index.html"
+    index.write_text('<script src="/assets/index-a1.js"></script>', encoding="utf-8")
+    (app_dir / "data").mkdir()
+    (app_dir / "data" / "topic_names.json").write_text('[{"id": "MT-08", "name_zh": "a"}]', encoding="utf-8")
+    env = env_example()
+    with pytest.raises(ApiConfigError, match="登入設定"):     # empty account: the API refuses to start
+        load_api_settings(env)
+    env |= {"MIR_ADMIN_USERNAME": "someone", "MIR_ADMIN_PASSWORD_HASH": hash_password("x" * 16, n=2 ** 10),
+            "MIR_SESSION_PEPPER": new_pepper()}
+    settings = load_api_settings(env)
+    assert (settings.cookie_secure, settings.docs_enabled) == (True, False)
+    assert settings.db_path == (app_dir / "data" / "mir.db").resolve()
+    assert settings.auth_db_path == (app_dir / "data" / "auth.db").resolve()
+    assert settings.web_dist == (app_dir / "web" / "dist").resolve()
+    assert settings.topic_names_path == (app_dir / "data" / "topic_names.json").resolve()
+    index.unlink()                                # a web folder without index.html: refuse to start
+    with pytest.raises(ApiConfigError, match="MIR_WEB_DIST.*index.html"):
+        load_api_settings(env)
+
+
+def test_gitignore_has_no_repeated_line():
+    lines = [line for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    assert sorted(lines) == sorted(set(lines))
+
+
+def test_root_env_example_leaves_the_deployment_settings_empty():
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    for name in ("MIR_WEB_DIST", "MIR_TOPIC_NAMES"):
+        assert f"{name}=" in lines
+        assert lines[lines.index(f"{name}=") - 1].startswith("#")
+
+
+def test_gitignore_keeps_env_files_out_but_not_the_two_examples():
+    def ignored(name: str) -> bool:
+        return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", name]).returncode == 0
+    assert ignored(".env") and ignored("deploy/.env") and ignored("deploy/.env.server")
+    assert not ignored(".env.example") and not ignored("deploy/.env.server.example")
+
+
+@pytest.mark.parametrize("name", SHELL_FILES + (".env.server.example",))
+def test_server_files_use_lf(name):
+    assert b"\r" not in (DEPLOY / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", SHELL_FILES)
+def test_shell_files_are_executable_in_git(name):
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-s", f"deploy/{name}"],
+                         capture_output=True, text=True, check=True).stdout
+    assert out.startswith("100755 "), out or "not tracked by git"
+
+
+def test_run_sh_keeps_proxy_headers_off():
+    """run.sh starts the API through its own command line, which sets proxy_headers=False, one worker."""
+    text = (DEPLOY / "run.sh").read_text(encoding="utf-8")
+    assert "-m mir api" in text and "uvicorn mir" not in text and "--workers" not in text
+
+
+# ---------- run.sh and post-restart.sh (needs a POSIX shell; Git Bash on Windows) ----------
+
+def find_sh() -> str | None:
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    if git:
+        for base in Path(git).resolve().parents:
+            candidate = base / "usr" / "bin" / "sh.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+SH = find_sh()
+needs_sh = pytest.mark.skipif(SH is None, reason="沒有 POSIX shell（Windows 要裝 Git Bash）")
+
+# "-c" is the health probe of post-restart.sh: it runs in a real Python. Everything else is "the server".
+FAKE_PYTHON = """#!/bin/sh
+if [ "$1" = "-c" ]; then exec "$MIR_TEST_PYTHON" "$@"; fi
+echo "fake server $* PYTHONPATH=$PYTHONPATH" >> "$MIR_APP_DIR/started.txt"
+if [ -f "$MIR_APP_DIR/crash" ]; then echo "fake config error"; exit 2; fi
+i=0
+while [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+"""
+
+
+class HealthServer:
+    """Answers /api/health on 127.0.0.1 whenever `ready()` is true, else 503."""
+
+    def __init__(self, port: int, ready=lambda: True):
+        paths: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):                                    # noqa: N802 (name set by http.server)
+                paths.append(self.path)
+                answer = 200 if ready() else 503
+                self.send_response(answer if self.path == "/api/health" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.paths = paths
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, args=(0.1,), daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class FakeApp:
+    def __init__(self, folder: Path):
+        self.dir = folder
+        python = folder / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_PYTHON, encoding="utf-8", newline="\n")
+        python.chmod(0o755)
+        (folder / ".env").write_text("# fake\n", encoding="utf-8")
+        for name in SHELL_FILES:
+            shutil.copyfile(DEPLOY / name, folder / name)
+        bin_dir = str(Path(SH).parent)
+        self.port = free_port()
+        self.health: HealthServer | None = None
+        self.env = os.environ | {"MIR_APP_DIR": folder.as_posix(), "MIR_START_WAIT": "8",
+                                 "MIR_PORT": str(self.port), "MIR_TEST_PYTHON": Path(sys.executable).as_posix(),
+                                 "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+
+    def script(self, name: str) -> str:
+        return (self.dir / name).as_posix()
+
+    def has_flock(self) -> bool:
+        return subprocess.run([SH, "-c", "command -v flock"], env=self.env, capture_output=True).returncode == 0
+
+    def sh(self, *args: str) -> subprocess.CompletedProcess:
+        # output goes to a file: a pipe would stay open as long as the background server holds it
+        out = self.dir / "call.out"
+        with out.open("wb") as handle:
+            done = subprocess.run([SH, *args], env=self.env, stdout=handle, stderr=subprocess.STDOUT, timeout=60)
+        done.stdout = out.read_text(encoding="utf-8", errors="replace")
+        return done
+
+    def serve_health(self, after: float = 0.0) -> None:
+        """The fake server's health address: answers `after` seconds after the fake server has started."""
+        first_seen: list[float] = []
+
+        def ready() -> bool:
+            if not self.starts():
+                return False
+            first_seen.append(time.monotonic())
+            return time.monotonic() - first_seen[0] >= after
+
+        self.health = HealthServer(self.port, ready)
+
+    def timed(self, name: str) -> tuple[subprocess.CompletedProcess, float]:
+        began = time.monotonic()
+        done = self.sh(self.script(name))
+        return done, time.monotonic() - began
+
+    def starts(self) -> list[str]:
+        path = self.dir / "started.txt"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def stop(self) -> None:
+        if (self.dir / "server.pid").exists():
+            subprocess.run([SH, "-c", 'kill "$(cat "$MIR_APP_DIR/server.pid")" 2>/dev/null || true'],
+                           env=self.env, timeout=20)
+            time.sleep(0.5)
+
+    def log(self) -> str:
+        return (self.dir / "server.log").read_text(encoding="utf-8", errors="replace")
+
+
+@pytest.fixture
+def fake_app(tmp_path):
+    app = FakeApp(tmp_path / "mir")
+    yield app
+    if app.health:
+        app.health.close()
+    app.stop()
+
+
+@needs_sh
+def test_post_restart_starts_once_and_returns_quickly(fake_app):
+    del fake_app.env["MIR_START_WAIT"]                   # default: wait up to 20 s, return as soon as healthy
+    fake_app.serve_health()
+    first, seconds = fake_app.timed("post-restart.sh")
+    assert first.returncode == 0, first.stdout
+    assert seconds < 15
+    second = fake_app.sh(fake_app.script("post-restart.sh"))
+    third = fake_app.sh(fake_app.script("run.sh"))
+    assert (second.returncode, third.returncode) == (0, 0), second.stdout + third.stdout
+    assert "已經在執行" in third.stdout
+    assert len(fake_app.starts()) == 1
+    assert f"-m mir api --host 0.0.0.0 --port {fake_app.port}" in fake_app.starts()[0]
+    assert "/src" in fake_app.starts()[0]
+    assert "start" in fake_app.log()
+
+
+def test_server_scripts_default_to_port_8000_and_20_seconds():
+    run = (DEPLOY / "run.sh").read_text(encoding="utf-8")
+    after_boot = (DEPLOY / "post-restart.sh").read_text(encoding="utf-8")
+    assert 'PORT="${MIR_PORT:-8000}"' in run and 'PORT="${MIR_PORT:-8000}"' in after_boot
+    assert 'WAIT="${MIR_START_WAIT:-20}"' in after_boot
+    assert "http://127.0.0.1:$PORT/api/health" in after_boot
+
+
+@needs_sh
+def test_post_restart_waits_until_health_answers(fake_app):
+    fake_app.serve_health(after=4.0)
+    done, seconds = fake_app.timed("post-restart.sh")
+    assert done.returncode == 0, done.stdout
+    assert seconds >= 4
+    assert fake_app.health.paths and set(fake_app.health.paths) == {"/api/health"}
+
+
+@needs_sh
+def test_post_restart_fails_when_health_never_answers(fake_app):
+    """The program is alive but serves nothing: a command line check alone would call this a success."""
+    fake_app.env["MIR_START_WAIT"] = "3"
+    done, seconds = fake_app.timed("post-restart.sh")
+    assert done.returncode == 1, done.stdout
+    assert seconds >= 3
+    assert "沒有回應" in done.stdout and "start" in done.stdout          # the last lines of server.log
+
+
+@needs_sh
+def test_post_restart_refuses_a_port_another_program_answers_on(fake_app):
+    fake_app.health = HealthServer(fake_app.port)
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    assert done.returncode == 1, done.stdout
+    assert "別的程式" in done.stdout
+    assert fake_app.starts() == []
+
+
+@needs_sh
+def test_run_sh_called_by_a_short_path_shows_the_full_path(fake_app):
+    """The pid check looks for "$APP_DIR/run.sh", so run.sh restarts itself under that name."""
+    short = fake_app.sh("-c", 'cd "$MIR_APP_DIR" && sh run.sh > short.out 2>&1 & echo $!')
+    assert short.returncode == 0, short.stdout
+    deadline = time.monotonic() + 20
+    while not fake_app.starts() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert len(fake_app.starts()) == 1
+    again = fake_app.sh(fake_app.script("run.sh"))
+    assert again.returncode == 0 and "已經在執行" in again.stdout, again.stdout
+
+
+@needs_sh
+def test_another_folders_run_sh_is_not_taken_for_this_server(fake_app):
+    other = fake_app.dir / "other" / "run.sh"
+    other.parent.mkdir()
+    other.write_text("i=0\nwhile [ $i -lt 150 ]; do sleep 0.2; i=$((i + 1)); done\n", encoding="utf-8",
+                     newline="\n")
+    fake_app.sh("-c", 'sh "$MIR_APP_DIR/other/run.sh" > /dev/null 2>&1 & echo $! > "$MIR_APP_DIR/server.pid"')
+    number = (fake_app.dir / "server.pid").read_text(encoding="utf-8").strip()
+    assert fake_app.sh("-c", f"kill -0 {number}").returncode == 0, "the other script is not running"
+    fake_app.serve_health()
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    fake_app.sh("-c", f"kill {number} 2>/dev/null || true")
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1
+
+
+@needs_sh
+def test_run_sh_started_many_times_at_once_starts_one_server(fake_app):
+    (fake_app.dir / "server.pid").write_text("999999\n", encoding="utf-8")     # left over, as after a reboot
+    outputs = [fake_app.dir / f"run{i}.out" for i in range(6)]
+    handles = [path.open("wb") for path in outputs]
+    running = [subprocess.Popen([SH, fake_app.script("run.sh")], env=fake_app.env, stdout=handle,
+                                stderr=subprocess.STDOUT) for handle in handles]
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            if fake_app.starts() and sum(p.poll() is None for p in running) <= 1:
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        assert len(fake_app.starts()) == 1, fake_app.starts()
+        finished = [(p.returncode, o.read_text(encoding="utf-8", errors="replace"))
+                    for p, o in zip(running, outputs) if p.poll() is not None]
+        assert len(finished) == 5, finished
+        assert all(code == 0 and "已經在執行" in text for code, text in finished), finished
+        assert fake_app.has_flock() or not (fake_app.dir / "server.lock.d").exists()
+    finally:
+        fake_app.stop()
+        for process in running:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=20)
+        for handle in handles:
+            handle.close()
+
+
+@needs_sh
+def test_a_lock_that_is_in_use_stops_a_second_start(fake_app):
+    if fake_app.has_flock():
+        pytest.skip("this system has flock; this is the fallback without it")
+    (fake_app.dir / "server.lock.d").mkdir()
+    fake_app.env["MIR_LOCK_WAIT"] = "2"
+    done = fake_app.sh(fake_app.script("run.sh"))
+    assert done.returncode != 0 and "server.lock.d" in done.stdout, done.stdout
+    assert fake_app.starts() == [] and (fake_app.dir / "server.lock.d").exists()
+
+
+@needs_sh
+def test_a_lock_left_over_from_a_crash_is_cleared(fake_app):
+    if fake_app.has_flock():
+        pytest.skip("this system has flock; this is the fallback without it")
+    lock = fake_app.dir / "server.lock.d"
+    lock.mkdir()
+    old = time.time() - 600
+    os.utime(lock, (old, old))
+    fake_app.serve_health()
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1 and not lock.exists()
+
+
+@needs_sh
+@pytest.mark.parametrize("flock_status, starts", [(1, 0), (0, 1)])
+def test_run_sh_uses_flock_when_the_system_has_it(fake_app, flock_status, starts):
+    """With a stand-in for flock: only which way run.sh goes, not the real locking."""
+    fake_bin = fake_app.dir / "fake-bin"
+    fake_bin.mkdir()
+    flock = fake_bin / "flock"
+    flock.write_text(f'#!/bin/sh\nprintf "%s %s" "$1" "$2" >> "$MIR_APP_DIR/flock.txt"\nexit {flock_status}\n',
+                     encoding="utf-8", newline="\n")
+    flock.chmod(0o755)
+    fake_app.env["PATH"] = str(fake_bin) + os.pathsep + fake_app.env["PATH"]
+    if starts:
+        fake_app.serve_health()
+        done = fake_app.sh(fake_app.script("post-restart.sh"))
+    else:
+        done = fake_app.sh(fake_app.script("run.sh"))
+        assert "已經在執行" in done.stdout
+    assert done.returncode == 0, done.stdout
+    assert (fake_app.dir / "flock.txt").read_text(encoding="utf-8").split() == ["-n", "9"]
+    assert len(fake_app.starts()) == starts
+    assert (fake_app.dir / "server.lock").exists() and not (fake_app.dir / "server.lock.d").exists()
+
+
+@needs_sh
+def test_stale_pid_file_does_not_block_a_start(fake_app):
+    """After a reboot the pid file is left over; the number may belong to nothing or to another program."""
+    (fake_app.dir / "server.pid").write_text("999999\n", encoding="utf-8")
+    fake_app.serve_health()
+    done = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1
+    assert (fake_app.dir / "server.pid").read_text(encoding="utf-8").strip() != "999999"
+
+
+@needs_sh
+def test_post_restart_reports_a_server_that_died(fake_app):
+    (fake_app.dir / "crash").write_text("", encoding="utf-8")
+    fake_app.env["MIR_START_WAIT"] = "30"
+    done, seconds = fake_app.timed("post-restart.sh")
+    assert done.returncode == 1
+    assert "沒有啟動" in done.stdout and "fake config error" in done.stdout
+    assert seconds < 20                                  # it does not sit out the whole wait
+
+
+@needs_sh
+@pytest.mark.parametrize("missing", [".env", ".venv/bin/python"])
+def test_run_sh_fails_loudly(fake_app, missing):
+    (fake_app.dir / missing).unlink()
+    done = fake_app.sh((fake_app.dir / "run.sh").as_posix())
+    assert done.returncode != 0 and Path(missing).name in done.stdout
+    assert fake_app.starts() == []
+
+
+# ---------- the shell blocks of the deployment document, run as written in a pretend home folder ----------
+
+DEPLOY_DOC = ROOT / "docs" / "planning" / "deploy_agent37.md"
+SERVER_DATA = {".env": b"server settings", "data/mir.db": b"server database", "data/mir.db-wal": b"server wal",
+               "data/auth.db": b"server logins"}
+
+
+def doc_block(marker: str) -> str:
+    """The one sh block of the document that contains `marker`."""
+    blocks = re.findall(r"^```sh\n(.*?)^```", DEPLOY_DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    found = [block for block in blocks if marker in block]
+    assert len(found) == 1, f"{len(found)} blocks contain {marker!r}"
+    return found[0]
+
+
+FIRST_INSTALL, SWAP = "tar -xzf ~/mir-bundle.tar.gz", "tar -xzf ~/mir-update.tar.gz"
+HALF_DONE, ROLLBACK = "mir-half-", "mir-bad"
+
+
+class FakeHome:
+    def __init__(self, folder: Path):
+        self.scripts = folder
+        self.home = folder / "home"
+        self.home.mkdir()
+
+    def install(self, name: str = "mir", *, venv: bool = True, files: dict[str, bytes] = SERVER_DATA) -> None:
+        app = self.home / name
+        app.mkdir(exist_ok=True)
+        for relative, content in files.items():
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_bytes(content)
+        if venv:
+            python = app / ".venv" / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+            python.chmod(0o755)
+
+    def tarball(self, name: str, entries: dict[str, bytes]) -> None:
+        make_tar(self.home / name, {key: (value, 0o644) for key, value in entries.items()})
+
+    def update_tarball(self, extra: dict[str, bytes] | None = None) -> None:
+        self.tarball("mir-update.tar.gz",
+                     {"data/topic_names.json": b"new names", "src/new.py": b"new code"} | (extra or {}))
+
+    def run(self, marker: str) -> str:
+        script = self.scripts / "block.sh"
+        script.write_text(doc_block(marker), encoding="utf-8", newline="\n")
+        env = os.environ | {"HOME": self.home.as_posix(),
+                            "PATH": str(Path(SH).parent) + os.pathsep + os.environ.get("PATH", "")}
+        done = subprocess.run([SH, script.as_posix()], env=env, capture_output=True, timeout=60,
+                              cwd=self.scripts)
+        return (done.stdout + done.stderr).decode("utf-8", "replace")
+
+    def tree(self) -> dict[str, bytes]:
+        return snapshot_files(self.home)
+
+    def data_of(self, name: str) -> dict[str, bytes]:
+        return {relative: (self.home / name / relative).read_bytes() for relative in SERVER_DATA
+                if (self.home / name / relative).is_file()}
+
+
+@pytest.fixture
+def fake_home(tmp_path):
+    return FakeHome(tmp_path)
+
+
+@needs_sh
+def test_doc_first_install_unpacks_once_and_stops_if_the_folder_exists(fake_home):
+    assert "停止" in fake_home.run(FIRST_INSTALL)                     # nothing uploaded yet
+    assert not (fake_home.home / "mir").exists()
+    fake_home.tarball("mir-bundle.tar.gz", {"data/mir.db": b"first database"})
+    assert "解壓完成" in fake_home.run(FIRST_INSTALL)
+    (fake_home.home / "mir" / "data" / "mir.db").write_bytes(b"the server has written since")
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(FIRST_INSTALL)
+    assert fake_home.tree() == before
+
+
+@needs_sh
+@pytest.mark.parametrize("has_auth_db", [True, False])
+def test_doc_update_keeps_the_server_data(has_auth_db, fake_home):
+    files = {k: v for k, v in SERVER_DATA.items() if has_auth_db or k != "data/auth.db"}
+    fake_home.install(files=files)
+    fake_home.update_tarball()
+    output = fake_home.run(SWAP)
+    assert "換好了" in output, output
+    assert fake_home.data_of("mir") == files and fake_home.data_of("mir-old") == files
+    assert (fake_home.home / "mir" / "src" / "new.py").read_bytes() == b"new code"
+
+
+@needs_sh
+def test_doc_update_run_again_does_not_move_anything(fake_home):
+    """Run twice by mistake: the new folder has no virtual environment yet, so nothing may move."""
+    fake_home.install()
+    fake_home.update_tarball()
+    assert "換好了" in fake_home.run(SWAP)
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(SWAP)
+    assert fake_home.tree() == before
+    assert fake_home.data_of("mir-old") == SERVER_DATA
+
+
+@needs_sh
+@pytest.mark.parametrize("state", ["no database", "no .env", "no venv", "no update file", "broken update file",
+                                   "update file with a database"])
+def test_doc_update_stops_before_moving_anything(state, fake_home):
+    missing = {"no database": "data/mir.db", "no .env": ".env"}.get(state)
+    fake_home.install(venv=state != "no venv", files={k: v for k, v in SERVER_DATA.items() if k != missing})
+    fake_home.install("mir-old", files={"data/mir.db": b"an older backup"})
+    if state == "broken update file":
+        (fake_home.home / "mir-update.tar.gz").write_bytes(b"cut off upload")
+    elif state != "no update file":
+        fake_home.update_tarball({"data/mir.db": b"bundle database"}
+                                 if state == "update file with a database" else None)
+    before = fake_home.tree()
+    output = fake_home.run(SWAP)
+    assert "停止" in output and "換好了" not in output, output
+    assert fake_home.tree() == before
+
+
+@needs_sh
+def test_doc_update_stops_while_the_server_runs(fake_home):
+    fake_home.install()
+    fake_home.update_tarball()
+    env = os.environ | {"PATH": str(Path(SH).parent) + os.pathsep + os.environ.get("PATH", "")}
+    pid_file = (fake_home.home / "mir" / "server.pid").as_posix()
+    subprocess.run([SH, "-c", f'sleep 30 > /dev/null 2>&1 & echo $! > "{pid_file}"'], env=env, check=True,
+                   timeout=30)
+    try:
+        before = fake_home.tree()
+        output = fake_home.run(SWAP)
+        assert "停止" in output and "還在執行" in output, output
+        assert fake_home.tree() == before
+    finally:
+        subprocess.run([SH, "-c", f'kill "$(cat "{pid_file}")" 2>/dev/null || true'], env=env, timeout=30)
+
+
+@needs_sh
+def test_doc_half_done_update_puts_the_old_folder_back(fake_home):
+    fake_home.install("mir-old")
+    fake_home.install(venv=False, files={"data/topic_names.json": b"new names"})   # stopped before the copies
+    output = fake_home.run(HALF_DONE)
+    assert "放回" in output, output
+    assert fake_home.data_of("mir") == SERVER_DATA and not (fake_home.home / "mir-old").exists()
+    assert (fake_home.home / "mir" / ".venv" / "bin" / "python").exists()
+
+
+@needs_sh
+def test_doc_half_done_update_with_no_mir_folder_at_all(fake_home):
+    fake_home.install("mir-old")
+    assert "放回" in fake_home.run(HALF_DONE)
+    assert fake_home.data_of("mir") == SERVER_DATA
+
+
+@needs_sh
+@pytest.mark.parametrize("state", ["complete install", "old folder without a database", "no old folder"])
+def test_doc_half_done_recovery_refuses_other_states(state, fake_home):
+    fake_home.install(venv=state == "complete install")
+    if state == "complete install":
+        fake_home.install("mir-old")
+    elif state == "old folder without a database":
+        fake_home.install("mir-old", files={".env": b"x"})
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(HALF_DONE)
+    assert fake_home.tree() == before
+
+
+@needs_sh
+def test_doc_rollback_restores_the_old_folder(fake_home):
+    fake_home.install("mir-old")
+    fake_home.install(files={k: b"newer " + v for k, v in SERVER_DATA.items()})
+    output = fake_home.run(ROLLBACK)
+    assert "退回" in output, output
+    assert fake_home.data_of("mir") == SERVER_DATA
+    assert fake_home.data_of("mir-bad")["data/mir.db"] == b"newer server database"
+
+
+@needs_sh
+@pytest.mark.parametrize("old_files", [None, {".env": b"x"}])
+def test_doc_rollback_refuses_without_a_complete_old_folder(old_files, fake_home):
+    """Rolling back twice, or after a half-done update, must not move the real database away."""
+    fake_home.install()
+    if old_files is not None:
+        fake_home.install("mir-old", files=old_files)
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(ROLLBACK)
+    assert fake_home.tree() == before

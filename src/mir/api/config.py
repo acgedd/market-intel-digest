@@ -14,18 +14,27 @@ mode: without an account the API does not start.
   TRUSTED_PROXIES           proxy IPs or networks whose X-Forwarded-For is believed. Default: none
   MIR_DB_PATH               report database the API reads (default: DATABASE_URL, else mir.db)
   MIR_AUTH_DB_PATH          login database (default: data/auth.db)
+  MIR_WEB_DIST              production mode: folder of the built front end (web/dist). The API then also
+                            serves the pages on the same address. Relative = from the project root.
+                            Default empty: the API serves no pages (development uses the Vite server)
+  MIR_TOPIC_NAMES           topic name file (data/topic_names.json, made by the bundle script). The report
+                            filters then take the Chinese topic names from it and never read the keyword
+                            workbook. Relative = from the project root. A missing or wrong file stops the API.
+                            Default empty: names come from the keyword workbook in data/
 """
 
 from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from mir import topic_names
 from mir.db import PROJECT_ROOT
 
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -35,6 +44,7 @@ MIN_PEPPER_CHARS = 32
 
 TRUE_WORDS = ("1", "true", "yes", "on")
 FALSE_WORDS = ("0", "false", "no", "off")
+INDEX_ASSET_PATTERN = re.compile(r"""(?:src|href)=["']/assets/([^"']*)["']""")
 
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -66,6 +76,41 @@ def parse_networks(raw: str, name: str = "TRUSTED_PROXIES") -> tuple[IpNetwork, 
     return tuple(nets)
 
 
+def parse_project_path(raw: str) -> Path | None:
+    """MIR_WEB_DIST, MIR_TOPIC_NAMES: empty = off. A relative path is relative to the project root, not the cwd."""
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+
+
+def read_topic_names(path: Path) -> dict[str, str]:
+    """MIR_TOPIC_NAMES: {topic ID: Chinese name}. A configured file that cannot be used stops the API."""
+    try:
+        return topic_names.load_topic_names(path)
+    except topic_names.TopicNamesError as exc:
+        raise ApiConfigError(f"MIR_TOPIC_NAMES 指的主題名稱檔不能用：{exc}：{path}"
+                             "（重新打包產生這個檔案，或清空 MIR_TOPIC_NAMES）") from exc
+
+
+def check_web_dist(path: Path) -> None:
+    """Raise ApiConfigError unless `path` is a complete front-end build (index.html and its assets)."""
+    def wrong(why: str) -> ApiConfigError:
+        return ApiConfigError(f"MIR_WEB_DIST {why}：{path}（先在 web/ 執行 npm run build，或清空 MIR_WEB_DIST）")
+
+    if not path.is_dir():
+        raise wrong("指的資料夾不存在")
+    index, assets = path / "index.html", path / "assets"
+    if not index.is_file():
+        raise wrong("裡面沒有 index.html")
+    if not assets.is_dir() or not any(p.is_file() for p in assets.iterdir()):
+        raise wrong("裡面沒有 assets/ 的建置檔")
+    missing = [name for name in INDEX_ASSET_PATTERN.findall(index.read_text(encoding="utf-8"))
+               if not (assets / name).is_file()]
+    if missing:
+        raise wrong(f"的 index.html 用到的檔案不在 assets/（{'、'.join(missing)}），建置不完整")
+
+
 @dataclass(frozen=True)
 class ApiSettings:
     admin_username: str = ""
@@ -77,6 +122,8 @@ class ApiSettings:
     db_path: Path | None = None              # None = DATABASE_URL in .env, else <project>/mir.db
     auth_db_path: Path = DEFAULT_AUTH_DB
     keywords_path: Path | None = None        # None = the default keyword workbook in data/
+    web_dist: Path | None = None             # None = web mode off (no pages served)
+    topic_names_path: Path | None = None     # None = topic names come from the keyword workbook
 
     # login (decisions 1 and 2, 2026-11-25)
     session_idle_seconds: int = 12 * 3600
@@ -139,6 +186,12 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         trusted_proxies=parse_networks(get("TRUSTED_PROXIES")),
         db_path=Path(raw_db).expanduser().resolve() if raw_db else None,
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
+        web_dist=parse_project_path(get("MIR_WEB_DIST")),
+        topic_names_path=parse_project_path(get("MIR_TOPIC_NAMES")),
     )
     check_auth_settings(settings)
+    if settings.web_dist is not None:
+        check_web_dist(settings.web_dist)
+    if settings.topic_names_path is not None:
+        read_topic_names(settings.topic_names_path)
     return settings

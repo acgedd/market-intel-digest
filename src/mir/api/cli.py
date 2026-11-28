@@ -118,6 +118,8 @@ def _serve(args) -> int:
         return 2
     print(f"資料庫：{path}")
     print(f"登入資料庫：{settings.auth_db_path}")
+    if settings.web_dist is not None:
+        print(f"前端：{settings.web_dist}（同一個網址提供畫面和 API）")
     if settings.cookie_secure:
         print("COOKIE_SECURE=true：只有 https 會送登入 cookie。本機用 http 開發時請在 .env 設 COOKIE_SECURE=false。")
     else:
