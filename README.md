@@ -66,7 +66,7 @@ py -3.14 -m venv .venv
 
 登入資料存在 `data/auth.db`（不進 Git）。API 不回傳報告全文，也不提供專案裡的任何檔案。
 
-寫入 API（s21）：`PUT /api/reports/{id}/decision`、`PUT /api/reports/{id}/classification`，要登入，並帶標頭 `X-MIR-Request: 1`、`Content-Type: application/json`，來源網址要和伺服器相同（代理改寫 Host 時用 `.env` 的 `ALLOWED_ORIGINS`）。人工分類存在獨立的表，自動分類不會被覆蓋，可改回自動值。`GET /api/curation/export` 下載 zip：只含已採用的報告，依「文件庫／子資料夾」分資料夾，每篇一個 `.md`（摘要、重點、關鍵數據與引用句、原文連結），附 `metadata.csv`；不含全文。
+寫入 API（s21）：`PUT /api/reports/{id}/decision`、`PUT /api/reports/{id}/classification`，要登入，並帶標頭 `X-MIR-Request: 1`、`Content-Type: application/json`，來源網址要和伺服器相同（代理改寫 Host 時用 `.env` 的 `MIR_ALLOWED_ORIGINS`；登入、登出也做同樣的來源檢查）。人工分類存在獨立的表，自動分類不會被覆蓋，可改回自動值。`GET /api/curation/export` 下載 zip：只含已採用的報告，依「文件庫／子資料夾」分資料夾，每篇一個 `.md`（摘要、重點、關鍵數據與引用句、原文連結），附 `metadata.csv`；不含全文。
 
 ## 部署（s26 準備）
 
