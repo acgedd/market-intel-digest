@@ -79,6 +79,8 @@ export function detail(id: number, change: Partial<ReportDetail> = {}): ReportDe
         ai_quote: "市場規模達 12.5 億美元",
         source_sentence: "全球市場規模達 12.5 億美元。",
         found: true,
+        omitted: false,
+        omitted_reason: null,
         places: [{ field: "摘要", text: "全球市場規模達 12.5 億美元，預估年成長 8.2%。" }],
       },
       {
@@ -87,6 +89,8 @@ export function detail(id: number, change: Partial<ReportDetail> = {}): ReportDe
         ai_quote: null,
         source_sentence: null,
         found: false,
+        omitted: false,
+        omitted_reason: null,
         places: [{ field: "摘要", text: "全球市場規模達 12.5 億美元，預估年成長 8.2%。" }],
       },
     ],
