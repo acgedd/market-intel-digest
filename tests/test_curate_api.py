@@ -645,6 +645,33 @@ def test_internal_only_is_never_in_public_source(client, mir_db, auto):
         assert session.get(db.Report, 1).library == auto
 
 
+FORCED_METHOD = "強制（僅限內部）"
+
+
+@pytest.mark.parametrize("internal, chosen, method", [
+    # the client's library was overridden: the export must not call it their choice
+    (True, {"library": "Public source"}, FORCED_METHOD),
+    (True, {"library": "Public source", "category": "Technology"}, FORCED_METHOD + "；子資料夾人工"),
+    # nothing of the client's library was overridden
+    (True, {"library": "Internal Insight"}, "人工"),
+    (True, {"category": "Technology"}, "人工"),
+    (True, {}, "自動"),
+    (False, {"library": "Public source"}, "人工"),
+])
+def test_export_says_when_the_library_is_forced(client, internal, chosen, method):
+    add_report(client, 1, title="m")
+    adopt(client, 1)
+    if chosen:
+        assert classify(client, chosen).status_code == 200     # chosen before it became internal-only
+    set_report(client, 1, internal_only=internal)
+    texts = zip_texts(export_zip(client))
+    row = csv_rows(texts)[1]
+    assert row["分類方式"] == method
+    library = "Internal Insight" if internal else "Public source"
+    assert row["文件庫"] == library and f"- 文件庫：{library}" in md_of(texts, 1)
+    assert "人工" not in md_of(texts, 1)                        # the .md does not state how it was filed
+
+
 def test_internal_only_overrides_an_older_public_choice(client):
     """A report marked internal-only after the client chose Public source still stays internal."""
     add_report(client, 1, title="later")

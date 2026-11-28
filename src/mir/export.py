@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from mir.api.timefmt import iso_date, iso_utc
-from mir.curation import FIELD_CATEGORY, FIELD_LIBRARY, effective_value
+from mir.curation import FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, effective_value
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
@@ -42,6 +42,7 @@ MAX_NAME_BYTES = 120                  # macOS allows 255 bytes; Windows limits t
 MAX_QUOTE_CHARS = 600                 # same cut as the report detail page
 VERIFIED_QUOTE = "原文句子"             # only when the report's summary_check is ok
 UNVERIFIED_QUOTE = "AI 引用句（未通過原文核對，使用前請對照原文）"
+FORCED_INTERNAL = "強制（僅限內部）"
 
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
@@ -287,6 +288,13 @@ def _flags(r: Report, link: str | None) -> list[str]:
     return flags
 
 
+def _filed_by(r: Report, row: ReportCuration) -> str:
+    """分類方式. A library the client chose but internal_only overrode is not their choice."""
+    if r.internal_only and row.user_library not in (None, INTERNAL_LIBRARY):
+        return FORCED_INTERNAL + ("；子資料夾人工" if row.user_category else "")
+    return "人工" if row.user_library or row.user_category else "自動"
+
+
 def _entry(r: Report, row: ReportCuration) -> _Entry:
     library, category = folder_names(effective_value(r, FIELD_LIBRARY, row.user_library),
                                      effective_value(r, FIELD_CATEGORY, row.user_category))
@@ -330,7 +338,7 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
     basis_label = "" if not basis else "僅搜尋摘要" if basis == BASIS_SNIPPET_ONLY else "全文"
     values = (r.id, path, one_line(r.title), link or NO_LINK, one_line(r.source_domain), one_line(r.publisher),
               iso_date(r.published_at), iso_utc(r.created_at), library, category,
-              "人工" if row.user_library or row.user_category else "自動", one_line(r.subcategory),
+              _filed_by(r, row), one_line(r.subcategory),
               one_line(topics), one_line(r.relevance_level), one_line(r.primary_reader), scores, basis_label,
               check, "是" if r.internal_only else "否", "；".join(flags), one_line(row.decided_by),
               iso_utc(row.decided_at))
