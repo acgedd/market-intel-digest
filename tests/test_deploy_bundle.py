@@ -167,13 +167,13 @@ def test_the_script_excludes_tests_docs_and_claude_md():
 
 
 def test_a_plain_git_archive_stays_complete(tmp_path):
-    """No export-ignore: GitHub "Download ZIP" is a git archive and must keep every tracked file."""
-    done = subprocess.run(["git", "-C", str(ROOT), "check-attr", "export-ignore", "--", "tests", "docs",
-                           "CLAUDE.md"], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert [line.rsplit(": ", 1)[1] for line in done.stdout.splitlines()] == ["unspecified"] * 3
-    names = head_archive(tmp_path)
+    """No export-ignore: GitHub "Download ZIP" is a git archive of HEAD and must keep every tracked file."""
+    names = head_archive(tmp_path)                    # no pathspec, so only .gitattributes could drop files
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "-z", "--name-only", "HEAD"],
+                             capture_output=True, check=True).stdout.decode("utf-8").split("\0")
     assert "CLAUDE.md" in names and "tests/test_api.py" in names
     assert any(name.startswith("docs/") for name in names)
+    assert set(names) == {name for name in tracked if name}
 
 
 def test_tracked_files_that_go_into_the_bundle_pass_the_key_scan(tmp_path):
@@ -241,6 +241,102 @@ def test_check_refuses_forbidden_files(name, tmp_path):
     entries = good_entries() | {name: (b"x", 0o644)}
     problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
     assert any(name.lstrip("/") in p for p in problems), problems
+
+
+@pytest.mark.parametrize("name", [
+    ".ENV", "web/.Env", ".Env.local", "deploy/.ENV.production", ".ENV.EXAMPLE", ".Env.Server.Example",
+    "confidential/a.txt", "CONFIDENTIAL/a.txt", "src/Confidential/a.py", "web/ConFidential/deep/a.txt",
+])
+def test_check_matches_env_files_and_confidential_in_any_letter_case(name, tmp_path):
+    entries = good_entries() | {name: (b"x", 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(p.startswith(name + "：") for p in problems), problems
+
+
+# ---------- -OutPath: checked before anything is deleted ----------
+
+@pytest.fixture
+def out_world(tmp_path):
+    """Input files, a pretend project with one tracked file, and an older bundle."""
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    tracked = root / "kept.tar.gz"
+    tracked.write_bytes(b"tracked")
+    subprocess.run(["git", "-C", str(root), "add", "kept.tar.gz"], check=True)
+    inputs = {}
+    for name in ("mir.db", "keywords.xlsx", "Snapshot.tar.gz"):       # the last one passes the name check
+        inputs[name] = tmp_path / name
+        inputs[name].write_bytes(name.encode())
+    return tmp_path, root, tracked, inputs
+
+
+def check_out_arguments(out, root, inputs) -> list[str]:
+    arguments = ["check-out", str(out), "--tracked-root", str(root)]
+    for path in inputs.values():
+        arguments += ["--input", str(path)]
+    return arguments
+
+
+def snapshot_files(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*"))
+            if p.is_file() and ".git" not in p.parts}
+
+
+@pytest.mark.parametrize("target, message", [
+    ("mir.db", ".tar.gz"), ("keywords.xlsx", ".tar.gz"), ("new.tar", ".tar.gz"), ("new.gz", ".tar.gz"),
+    ("new.zip", ".tar.gz"), ("new", ".tar.gz"), ("Snapshot.tar.gz", "同一個檔案"),
+    ("project/kept.tar.gz", "Git 追蹤"), ("no-such-folder/new.tar.gz", "資料夾不存在"),
+])
+def test_check_out_refuses(target, message, out_world, capsys):
+    work, root, _tracked, inputs = out_world
+    before = snapshot_files(work)
+    assert bundle_tools.main(check_out_arguments(work / target, root, inputs)) == 1
+    error = capsys.readouterr().err
+    assert "-OutPath" in error and message in error, error
+    assert snapshot_files(work) == before and not (work / "no-such-folder").exists()
+
+
+def test_check_out_refuses_another_spelling_of_an_input(out_world, capsys, monkeypatch):
+    """Same file, not the same text: relative path, "..", another letter case (Windows), a hard link."""
+    work, root, _tracked, inputs = out_world
+    monkeypatch.chdir(work)
+    os.link(inputs["Snapshot.tar.gz"], work / "second-name.tar.gz")
+    spellings = [Path("Snapshot.tar.gz"), work / "project" / ".." / "Snapshot.tar.gz", work / "second-name.tar.gz"]
+    if os.path.exists(work / "SNAPSHOT.TAR.GZ"):                      # case-insensitive file system
+        spellings.append(work / "SNAPSHOT.TAR.GZ")
+    for out in spellings:
+        assert bundle_tools.main(check_out_arguments(out, root, inputs)) == 1, out
+        assert "同一個檔案" in capsys.readouterr().err
+
+
+def test_check_out_refuses_a_folder(out_world, capsys):
+    work, root, _tracked, inputs = out_world
+    (work / "folder.tar.gz").mkdir()
+    assert bundle_tools.main(check_out_arguments(work / "folder.tar.gz", root, inputs)) == 1
+    assert "資料夾" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["new.tar.gz", "NEW.TAR.GZ", "older-bundle.tar.gz", "project/dist.tar.gz"])
+def test_check_out_accepts_a_new_or_older_bundle_and_deletes_nothing(target, out_world):
+    work, root, _tracked, inputs = out_world
+    (work / "older-bundle.tar.gz").write_bytes(b"older")
+    before = snapshot_files(work)
+    assert bundle_tools.main(check_out_arguments(work / target, root, inputs)) == 0
+    assert snapshot_files(work) == before
+
+
+def test_check_out_fails_when_git_cannot_list_the_files(tmp_path, capsys):
+    (tmp_path / "plain").mkdir()
+    assert bundle_tools.main(["check-out", str(tmp_path / "x.tar.gz"), "--tracked-root", str(tmp_path / "plain")]) == 1
+    assert "失敗" in capsys.readouterr().err
+
+
+def test_the_script_checks_out_path_before_it_deletes_it():
+    text = (ROOT / "scripts" / "make_deploy_bundle.ps1").read_text(encoding="utf-8-sig")
+    code = text[text.index("#>"):]
+    assert code.index("'check-out'") < code.index("Remove-Item -LiteralPath $OutPath")
+    assert code.count("Remove-Item -LiteralPath $OutPath") == 1
 
 
 def without_database(entries: dict) -> dict:
