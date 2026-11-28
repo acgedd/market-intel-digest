@@ -39,7 +39,7 @@ MAX_REPORTS = 1000
 MAX_BYTES = 50 * 1024 * 1024          # all files together, before compression
 MAX_NAME_CHARS = 80
 MAX_NAME_BYTES = 120                  # macOS allows 255 bytes; Windows limits the whole path to about 260
-MAX_QUOTE_CHARS = 600                 # same cut as the report detail page
+MAX_QUOTE_CHARS = 600                 # a "sentence" can be a whole table; also used by the report detail
 VERIFIED_QUOTE = "原文句子"             # only when the report's summary_check is ok
 UNVERIFIED_QUOTE = "AI 引用句（未通過原文核對，使用前請對照原文）"
 FORCED_INTERNAL = "強制（僅限內部）"
@@ -50,6 +50,24 @@ _UNSAFE_IN_NAMES = str.maketrans({c: " " for c in '<>:"/\\|?*'})
 _BIDI_CONTROLS = set(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
 _MARKDOWN_BLOCK_STARTS = "#=-+*~`|"
 _NUMBER_GROUP = re.compile(r"\d(?:[\d,.]*\d)?")
+# A whole number as a reader sees it, matched on _folded text (full-width digits are then ASCII):
+# "US$ 1.2 billion", "-3.5%", "1兆2,000億美元", "v2-4", "10%~20%", "百分之3.5", "3成".
+_CURRENCY_CODE = r"(?:USD|NTD|TWD|EUR|JPY|CNY|RMB|GBP|HKD|KRW)"
+_MAGNITUDE = r"[十百千萬万億亿兆]"
+_NUMBER_TOKEN = re.compile(
+    r"[+\-±]?"
+    r"(?:百分之 ?|" + _CURRENCY_CODE + r" ?|[A-Za-z]{0,4}[$€£¥₩] ?|[A-Za-z]{1,12})?"
+    r"[+\-±]?"
+    r"\d(?:[\d,.]*\d)?"
+    # more digits that belong to it: ranges, part numbers, 1兆2,000
+    r"(?:(?:%?[-~〜/:][A-Za-z]{0,4}[$€£¥₩]?|" + _MAGNITUDE + r"+)\d(?:[\d,.]*\d)?)*"
+    r"[A-Za-z]{0,12}"                          # attached: 5G, 10GbE, 2nd, 3x
+    r"(?: ?(?:%|‰|個百分點|百分點|(?:percentage points?|basis points?|"
+    r"percent|thousand|million|billion|trillion|bn|mn)(?![A-Za-z])|"
+    + _MAGNITUDE + r"+))*"
+    r"(?: ?(?:美元|美金|歐元|欧元|日圓|日元|人民幣|人民币|新台幣|新臺幣|台幣|臺幣|港元|韓元|英鎊|元|"
+    r"(?:dollars?|euros?|" + _CURRENCY_CODE + r")(?![A-Za-z])))?"
+    r"[倍成年月日]?")
 _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None, "_": None, "`": None,
                        **{dash: "-" for dash in "‐‑‒–—−"}})
 
@@ -215,18 +233,64 @@ def _find_number(quote: str, value: str) -> tuple[int, int] | None:
     return positions[min(s for s, _ in spans)], positions[max(e for _, e in spans) - 1] + 1
 
 
-def clip_quote(quote: str, value: str) -> str:
-    """At most MAX_QUOTE_CHARS of the quote, keeping the value's numbers in view. If it is not
-    certain where they are, or they do not fit, the quote is not cut: cutting could remove the
-    very number it supports."""
+def _number_spans(quote: str) -> list[tuple[int, int]]:
+    """(start, end) in the original quote of every number with its sign, currency and unit."""
+    text, positions = _folded(quote)
+    return [(positions[m.start()], positions[m.end() - 1] + 1) for m in _NUMBER_TOKEN.finditer(text)]
+
+
+def _widened(span: tuple[int, int], numbers: list[tuple[int, int]]) -> tuple[int, int]:
+    """The span stretched so that it holds its numbers whole, with signs and units."""
+    first, last = span
+    for s, e in numbers:
+        if s < last and first < e:
+            first, last = min(first, s), max(last, e)
+    return first, last
+
+
+def _first_place(quote: str, value: str) -> tuple[int, int]:
+    """The first place that could be the value, else the start of the quote."""
+    text, positions = _folded(quote)
+    wanted = _folded(value)[0].strip()
+    for token in ([wanted] if wanted else []) + _NUMBER_GROUP.findall(wanted):
+        found = _find_whole(token, text)
+        if found:
+            start, end = found[0]
+            return positions[start], positions[end - 1] + 1
+    return 0, 0
+
+
+def clip_quote(quote: str, value: str, *, always_cut: bool = False) -> str:
+    """At most MAX_QUOTE_CHARS of the quote, keeping the value's numbers in view. A number is
+    never shown in part: one that a cut would go through is left out whole. For display only.
+
+    If it is not certain where the value's numbers are, or they do not fit:
+    - zip export: the quote (the AI's own) is not cut, cutting could remove the very number it
+      supports.
+    - report detail (always_cut): the sentence comes from the full text and can be all of it,
+      so it is cut anyway, around the first place that could be the value."""
     if len(quote) <= MAX_QUOTE_CHARS:
         return quote
+    numbers = _number_spans(quote)
     span = _find_number(quote, value)
+    if span is not None:
+        span = _widened(span, numbers)
     if span is None or span[1] - span[0] > MAX_QUOTE_CHARS:
-        return quote
+        if not always_cut:
+            return quote
+        span = _widened(_first_place(quote, value), numbers)
     first, last = span
+    if last - first > MAX_QUOTE_CHARS:         # one very long "number": show what comes before it
+        last = first
     start = max(0, first - (MAX_QUOTE_CHARS - (last - first)) // 2)
     end = start + MAX_QUOTE_CHARS
+    for s, e in numbers:
+        if s < start < e:
+            start = e
+        if s < end < e:
+            end = s
+    if end <= start:                           # one very long "number" filled the whole window
+        return "…"
     return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
 
 

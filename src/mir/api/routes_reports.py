@@ -22,6 +22,7 @@ from mir.api.config import read_topic_names
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
+from mir.export import clip_quote
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
@@ -30,7 +31,6 @@ from mir.settings import SHAREPOINT_SUBFOLDERS
 from mir.summarize import READERS, SNIPPET_LABEL
 
 PREVIEW_CHARS = 120
-MAX_SENTENCE_CHARS = 600          # a "sentence" without punctuation can be a whole table; cut around the number
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 TOPIC_PATTERN = r"^[A-Za-z]{1,4}-\d{1,3}$"
 DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
@@ -75,14 +75,6 @@ def _parse_date(value: str | None, name: str) -> date | None:
         raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
 
 
-def _clip(sentence: str | None, number: str) -> str | None:
-    if sentence is None or len(sentence) <= MAX_SENTENCE_CHARS:
-        return sentence
-    at = max(sentence.find(number), 0)
-    start = max(0, at - MAX_SENTENCE_CHARS // 2)
-    return ("…" if start else "") + sentence[start:start + MAX_SENTENCE_CHARS] + "…"
-
-
 def list_item(r: Report) -> dict:
     return {
         "id": r.id,
@@ -112,7 +104,8 @@ def list_item(r: Report) -> dict:
 
 def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: str | None, fields) -> dict:
     return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": ai_quote,
-            "source_sentence": _clip(sentence, number), "found": sentence is not None,
+            "source_sentence": None if sentence is None else clip_quote(sentence, number, always_cut=True),
+            "found": sentence is not None,
             "places": [{"field": f, "text": t} for f, t in number_places(number, fields)]}
 
 

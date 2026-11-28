@@ -1001,6 +1001,41 @@ def test_clip_quote_keeps_the_whole_quote_when_the_number_cannot_be_found(value)
     assert export.clip_quote(quote, value) == quote
 
 
+CUT_TOKENS = ["1,500億美元", "3.5%", "v2-4", "12.5億美元", "１，５００億美元", "３．５％", "US$ 1.2 billion",
+              "NT$1,500", "-3.5%", "1兆2,000億美元", "3.5個百分點", "10%~20%", "百分之3.5", "2030年", "3成",
+              "5 million美元", "10GbE", "3.5 percentage points", "25 basis points"]
+
+
+@pytest.mark.parametrize("token", CUT_TOKENS)
+def test_clip_quote_never_shows_part_of_a_number(token):
+    """The cut lands on every position around the number, at the start and at the end of the
+    600 characters kept around 77777. The number is then there in full or not at all."""
+    def check(quote: str, shown: bool, where: str) -> None:
+        clipped = export.clip_quote(quote, "77777")
+        body = clipped.strip("…")
+        assert clipped == f"…{body}…" and body in quote and len(body) <= 600, where
+        assert "77777" in body, where
+        if shown:
+            assert token in body, where
+        else:
+            assert set(body) <= set("前中後7"), f"{where}: part of {token} is shown: {body.strip('前中後')}"
+
+    for k in range(-1, len(token) + 2):
+        # the window starts k characters after the first character of the token
+        check("前" * 400 + token + "中" * (297 + k - len(token)) + "77777" + "後" * 600, k <= 0, f"start+{k}")
+        # the window ends k characters after the first character of the token
+        check("前" * 900 + "77777" + "中" * (298 - k) + token + "後" * 600, k >= len(token), f"end+{k}")
+
+
+@pytest.mark.parametrize("gap, cut", [(589, True), (591, False)])
+def test_clip_quote_keeps_the_units_of_the_numbers_it_is_about(gap, cut):
+    """The two numbers alone fit in 600 characters; with their units they just fit, or not."""
+    quote = "甲" * 900 + "12億美元" + "，" * gap + "15億美元" + "乙" * 900
+    clipped = export.clip_quote(quote, "12億美元至15億美元")
+    assert "12億美元" in clipped and "15億美元" in clipped
+    assert (len(clipped) <= 602) if cut else (clipped == quote)
+
+
 @pytest.mark.parametrize("library, category, expected", [
     ("Public source", "Competitors", ("Public source", "Competitors")),
     ("Internal Insight", None, ("Internal Insight", "未分類")),
