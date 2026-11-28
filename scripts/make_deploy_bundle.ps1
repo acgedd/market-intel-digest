@@ -60,9 +60,6 @@ try {
     $PythonExe = Get-FullPath $PythonExe
     $DbPath = Get-FullPath $DbPath
 
-    # The Windows tar (bsdtar). A GNU tar earlier in PATH (Git Bash) behaves differently.
-    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-    if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { throw "找不到 Windows 內建的 tar：$tar" }
     if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) { throw "找不到 Python：$PythonExe（用 -PythonExe 指定）" }
     if (-not (Test-Path -LiteralPath $DbPath -PathType Leaf)) { throw "找不到資料庫：$DbPath" }
     foreach ($name in 'git', 'npm.cmd') {
@@ -110,14 +107,11 @@ try {
                     'archive', '--format=tar')
     Invoke-Tool 'git archive' 'git' ($gitOptions + @('-o', (Join-Path $staging 'source.tar'), 'HEAD'))
     Invoke-Tool 'git archive deploy' 'git' ($gitOptions + @('-o', (Join-Path $staging 'server.tar'), 'HEAD:deploy'))
-    # "@file.tar" makes bsdtar copy the entries of that archive, with the file modes git recorded.
-    Push-Location -LiteralPath $staging
-    try {
-        Invoke-Tool 'tar（打包）' $tar @('-czf', 'mir-bundle.tar.gz', '@source.tar', '@server.tar',
-                                      '-C', 'files', 'web', 'data', 'BUNDLE_INFO.txt')
-    }
-    finally { Pop-Location }
+    # Packed by Python, not by the Windows tar: that one crashes on the Chinese file names in docs/.
     $built = Join-Path $staging 'mir-bundle.tar.gz'
+    Invoke-Tool '打包' $PythonExe @($tools, 'pack', $built,
+        '--archive', (Join-Path $staging 'source.tar'), '--archive', (Join-Path $staging 'server.tar'),
+        '--folder', (Join-Path $staging 'files'))
 
     Write-Host "[4/4] 檢查打包檔"
     Invoke-Tool '打包檔檢查' $PythonExe @($tools, 'check', $built)

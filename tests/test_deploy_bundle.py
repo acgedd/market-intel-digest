@@ -92,6 +92,39 @@ def test_copy_db_fails_when_integrity_check_is_not_ok(tmp_path, monkeypatch):
     assert not (tmp_path / "out.db").exists()
 
 
+# ---------- packing ----------
+
+CHINESE_NAME = "docs/planning/ROADMAP_市場情資.md"
+
+
+def test_pack_keeps_utf8_names_and_modes(tmp_path):
+    """git archive output with Chinese file names crashes the Windows tar, so Python writes the bundle."""
+    source = make_tar(tmp_path / "source.tar.gz", {CHINESE_NAME: (b"plan\n", 0o644)})
+    server = make_tar(tmp_path / "server.tar.gz", {"run.sh": (b"#!/bin/sh\n", 0o755)})
+    folder = tmp_path / "files"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "mir.db").write_bytes(b"db")
+    out = tmp_path / "bundle.tar.gz"
+    bundle_tools.pack(out, [source, server], folder)
+    with tarfile.open(out) as tar:
+        members = {m.name: m for m in tar}
+        assert tar.extractfile(CHINESE_NAME).read() == b"plan\n"
+    assert members["run.sh"].mode == 0o755
+    assert members["data/mir.db"].mode == 0o644
+    assert members["data"].isdir() and members["data"].mode == 0o755
+    assert {(m.uid, m.gid, m.uname, m.gname) for m in members.values()} == {(0, 0, "", "")}
+
+
+def test_pack_refuses_the_same_file_twice(tmp_path):
+    source = make_tar(tmp_path / "source.tar.gz", {"data/mir.db": (b"old", 0o644)})
+    folder = tmp_path / "files"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "mir.db").write_bytes(b"new")
+    with pytest.raises(bundle_tools.BundleError, match="data/mir.db"):
+        bundle_tools.pack(tmp_path / "bundle.tar.gz", [source], folder)
+    assert not (tmp_path / "bundle.tar.gz").exists()
+
+
 # ---------- bundle check ----------
 
 def good_entries() -> dict[str, tuple[bytes, int]]:

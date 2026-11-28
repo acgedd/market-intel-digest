@@ -2,6 +2,9 @@
 
   python scripts/bundle_tools.py copy-db SOURCE TARGET    copy the report database with SQLite's backup API,
                                                           then require PRAGMA integrity_check = ok
+  python scripts/bundle_tools.py pack OUT --archive A.tar [--archive B.tar] --folder DIR
+                                                          write OUT (tar.gz): the entries of the git
+                                                          archives plus the files of DIR
   python scripts/bundle_tools.py check BUNDLE.tar.gz      fail if the bundle holds a forbidden file or a
                                                           key-like string, or lacks a needed file
 
@@ -74,6 +77,54 @@ def copy_db(source: Path, target: Path) -> dict[str, int]:
     except BundleError:
         target.unlink(missing_ok=True)
         raise
+
+
+# ---------- packing ----------
+# The Windows tar cannot do this: it uses the Windows code page, so the Chinese file names in the git
+# archive are skipped and it crashes (access violation) while writing. tarfile keeps them as UTF-8.
+
+def _add(tar: tarfile.TarFile, info: tarfile.TarInfo, data, seen: dict[str, bool]) -> None:
+    name = info.name.rstrip("/")
+    if name in seen:
+        if info.isdir() and seen[name]:
+            return                                    # the same folder from two inputs: once is enough
+        raise BundleError(f"同一個路徑打包兩次：{name}")
+    if not (info.isdir() or info.isfile()):
+        raise BundleError(f"只能打包一般檔案和資料夾：{name}")
+    seen[name] = info.isdir()
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.pax_headers = {}
+    tar.addfile(info, data)
+
+
+def pack(out: Path, archives: list[Path], folder: Path) -> int:
+    """Entries of `archives` keep the file mode git recorded; files from `folder` get 644 (folders 755).
+    Returns the number of entries. On any failure `out` is removed."""
+    out, folder = Path(out), Path(folder)
+    if not folder.is_dir():
+        raise BundleError(f"找不到資料夾：{folder}")
+    seen: dict[str, bool] = {}
+    try:
+        with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+            for archive in archives:
+                with tarfile.open(archive, "r:*") as source:
+                    for member in source:
+                        _add(tar, member, source.extractfile(member) if member.isfile() else None, seen)
+            for path in sorted(folder.rglob("*")):
+                if path.is_symlink():
+                    raise BundleError(f"不打包連結：{path}")
+                info = tar.gettarinfo(path, arcname=path.relative_to(folder).as_posix())
+                info.mode = 0o755 if info.isdir() else 0o644
+                if info.isfile():
+                    with path.open("rb") as data:
+                        _add(tar, info, data, seen)
+                else:
+                    _add(tar, info, None, seen)
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
+    return len(seen)
 
 
 # ---------- bundle check ----------
@@ -151,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     copy = sub.add_parser("copy-db")
     copy.add_argument("source")
     copy.add_argument("target")
+    packer = sub.add_parser("pack")
+    packer.add_argument("out")
+    packer.add_argument("--archive", action="append", required=True)
+    packer.add_argument("--folder", required=True)
     check = sub.add_parser("check")
     check.add_argument("bundle")
     args = parser.parse_args(argv)
@@ -159,6 +214,10 @@ def main(argv: list[str] | None = None) -> int:
             counts = copy_db(Path(args.source), Path(args.target))
             print(f"資料庫複製完成，integrity_check = ok；reports {counts['reports']} 筆，"
                   f"activity_log {counts['activity_log']} 筆")
+            return 0
+        if args.command == "pack":
+            count = pack(Path(args.out), [Path(a) for a in args.archive], Path(args.folder))
+            print(f"打包完成：{count} 個項目")
             return 0
         report = check_bundle(Path(args.bundle))
     except (BundleError, OSError, tarfile.TarError) as exc:
