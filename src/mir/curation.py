@@ -1,0 +1,101 @@
+"""The client's choices about reports (s21 挑選與歸類): adopt or reject, and classification.
+
+Automatic classification lives in reports.library / reports.category and is never
+changed here. What the client chose lives in report_curation; the effective value
+is the client's if set, else the automatic one. Every change also adds a
+curation_history row in the same transaction.
+
+No web framework here, so the newsletter step (s22) can use it too. The caller
+owns the session and its transaction.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, defer
+
+from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, STATUS_EXCLUDED, CurationHistory, Report,
+                    ReportCuration)
+
+FIELD_DECISION = "decision"
+HISTORY_LIMIT = 100
+
+
+class ReportNotFound(LookupError):
+    pass
+
+
+class NotAllowed(ValueError):
+    """The report's state does not allow this change. The message is shown to the user."""
+
+
+@dataclass(frozen=True)
+class FieldChange:
+    field: str
+    old: str | None           # stored user value; None = undecided / automatic
+    new: str | None
+
+
+@dataclass(frozen=True)
+class Result:
+    report: Report
+    row: ReportCuration | None
+    changes: tuple[FieldChange, ...]
+
+
+def effective(user_value: str | None, auto_value: str | None) -> str | None:
+    return user_value or auto_value
+
+
+def load(session: Session, report_id: int) -> tuple[Report, ReportCuration | None]:
+    """One report (without its full text) and its curation row, if any."""
+    report = session.get(Report, report_id, options=[defer(Report.extracted_text)])
+    if report is None:
+        raise ReportNotFound(report_id)
+    return report, session.get(ReportCuration, report_id)
+
+
+def history(session: Session, report_id: int, limit: int = HISTORY_LIMIT) -> list[CurationHistory]:
+    """Newest first."""
+    return list(session.scalars(select(CurationHistory).where(CurationHistory.report_id == report_id)
+                                .order_by(CurationHistory.id.desc()).limit(limit)))
+
+
+def _record(session: Session, report_id: int, changes: list[FieldChange], user: str, now: datetime) -> None:
+    session.add_all(CurationHistory(report_id=report_id, field=c.field, old_value=c.old, new_value=c.new,
+                                    changed_by=user, changed_at=now) for c in changes)
+
+
+def _row_for_change(session: Session, report_id: int, row: ReportCuration | None) -> ReportCuration:
+    if row is None:
+        row = ReportCuration(report_id=report_id)
+        session.add(row)
+    return row
+
+
+def set_decision(session: Session, report_id: int, decision: str, user: str, now: datetime) -> Result:
+    """adopted / rejected / undecided. The same value again changes nothing. reports is not touched."""
+    if decision not in DECISIONS:
+        raise ValueError(f"decision 只能是 {' / '.join(DECISIONS)}")
+    report, row = load(session, report_id)
+    if decision == DECISION_ADOPTED and report.status == STATUS_EXCLUDED:
+        raise NotAllowed("這篇已被系統排除，不能採用")
+    old = row.decision if row else None
+    new = None if decision == DECISION_UNDECIDED else decision
+    if old == new:
+        return Result(report, row, ())
+    row = _row_for_change(session, report_id, row)
+    row.decision, row.decided_by, row.decided_at, row.updated_at = new, user, now, now
+    change = FieldChange(FIELD_DECISION, old, new)
+    _record(session, report_id, [change], user, now)
+    return Result(report, row, (change,))
+
+
+def adopted_report_ids(session: Session) -> list[int]:
+    """What the client adopted. The newsletter must also check quality.newsletter_eligible()."""
+    return list(session.scalars(select(ReportCuration.report_id)
+                                .where(ReportCuration.decision == DECISION_ADOPTED)
+                                .order_by(ReportCuration.report_id)))

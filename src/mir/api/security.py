@@ -1,17 +1,22 @@
-"""Request checks shared by the routes: real client IP, login required, JSON only."""
+"""Request checks shared by the routes: real client IP, login required, same origin, JSON only."""
 
 from __future__ import annotations
 
 import ipaddress
+import sys
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import SessionInfo
-from mir.api.config import IpNetwork
+from mir.api.config import DEFAULT_PORTS, IpNetwork, host_port
 
 COOKIE_NAME = "mir_session"
 NOT_LOGGED_IN = "請先登入"
+CSRF_HEADER = "x-mir-request"                    # the front end sends X-MIR-Request: 1 on every write
+MISSING_CSRF_HEADER = "缺少安全標頭，請從儀表板操作"
+BAD_ORIGIN = "請求來源不符，已拒絕"
 
 
 def _ip(value: str):
@@ -68,8 +73,45 @@ async def require_session(request: Request) -> SessionInfo:
     return session
 
 
+def _reject(request: Request, message: str) -> None:
+    """403 for a write that fails the cross-site checks. Never silent; no cookie in the log."""
+    print(f"[api] 拒絕寫入請求 {request.method} {request.url.path}：{message}"
+          f"（Origin={request.headers.get('origin', '')[:200]!r}）", file=sys.stderr)
+    raise HTTPException(status_code=403, detail=message)
+
+
+def require_same_origin(request: Request) -> None:
+    """CSRF check for the write routes (s21 plan 3.2), on top of SameSite=Strict, which treats
+    sibling subdomains as the same site.
+
+    1. X-MIR-Request: 1. A page from another origin needs a CORS preflight to send it, and
+       this API allows no CORS.
+    2. Origin (else Referer), when present, must name the host the request was sent to, or be
+       listed in ALLOWED_ORIGINS. The scheme is not compared with Host: a proxy may end https."""
+    if request.headers.get(CSRF_HEADER) != "1":
+        _reject(request, MISSING_CSRF_HEADER)
+    source = request.headers.get("origin")
+    if source is None:
+        source = request.headers.get("referer")
+    if source is None:
+        return
+    try:
+        u = urlsplit(source)
+    except ValueError:
+        u = None
+    if u is None or u.scheme not in DEFAULT_PORTS or not u.netloc:     # includes "null" and ""
+        _reject(request, BAD_ORIGIN)
+    netloc = host_port(u.netloc, u.scheme)
+    if netloc == host_port(request.headers.get("host", ""), u.scheme):
+        return
+    if f"{u.scheme}://{netloc}" in request.app.state.settings.allowed_origins:
+        return
+    _reject(request, BAD_ORIGIN)
+
+
 def require_json(request: Request) -> None:
-    """Login and logout accept JSON only (with SameSite=Strict this blocks cross-site form posts)."""
+    """Login, logout and the write routes accept JSON only (with SameSite=Strict this blocks
+    cross-site form posts)."""
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type != "application/json":
         raise HTTPException(status_code=415, detail="只接受 Content-Type: application/json")
