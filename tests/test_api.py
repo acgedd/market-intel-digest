@@ -911,6 +911,38 @@ def test_activity_list_filters_and_paging(authed, app):
     assert authed.get("/api/activity?status=bad").status_code == 422
 
 
+MAX_ID = 9223372036854775807                 # the largest number SQLite can hold
+TOO_LARGE = [str(MAX_ID + 1), str(10 ** 30), "9" * 5000]
+
+
+def api_errors(app) -> list:
+    return [r for r in db.recent_activity(100, engine=app.state.engine) if r.step == "api_error"]
+
+
+@pytest.mark.parametrize("value", TOO_LARGE, ids=["max+1", "31 digits", "5000 digits"])
+@pytest.mark.parametrize("url", ["/api/activity?before_id={}", "/api/activity/stream?after_id={}"])
+def test_activity_ids_above_the_sqlite_maximum_are_422(authed, app, url, value):
+    """The stream answers 422 too: it never starts and takes no stream slot."""
+    r = authed.get(url.format(value))
+    name = url.split("?")[1].split("=")[0]
+    assert r.status_code == 422 and r.json()["detail"].startswith(f"參數錯誤：{name}："), r.text
+    assert app.state.open_streams == 0 and api_errors(app) == []
+
+
+@pytest.mark.parametrize("url", ["/api/activity?before_id=0", "/api/activity?before_id=-1",
+                                 f"/api/activity?before_id=-{10 ** 30}", "/api/activity/stream?after_id=-1",
+                                 f"/api/activity/stream?after_id=-{10 ** 30}"])
+def test_activity_id_lower_bounds_are_unchanged(authed, url):
+    """before_id starts at 1, after_id at 0."""
+    assert authed.get(url).status_code == 422
+
+
+def test_activity_before_id_at_the_maximum_works(authed, app):
+    written = log(app, "dev_fake")
+    r = authed.get(f"/api/activity?step=dev_fake&before_id={MAX_ID}")
+    assert r.status_code == 200 and [x["id"] for x in r.json()["items"]] == [written]
+
+
 def test_activity_masks_keys_again(authed, app):
     """20. A key-like string stored by an old version is masked on the way out."""
     from sqlalchemy.orm import Session
@@ -1066,6 +1098,39 @@ def test_stream_resumes_after_last_event_id(live):
                   params={"after_id": 0}) as r:
         events = read_events(r)
     assert [eid for _d, eid in activity_events(events)] == [third]
+
+
+@pytest.mark.parametrize("header", [
+    b"\xb2",                     # superscript two: str.isdigit() says yes, int() fails
+    b"1\xb3", str(MAX_ID + 1).encode(), b"9" * 5000, b"-1", b"abc", b"1.5", b"",
+], ids=["superscript", "digit+superscript", "max+1", "5000 digits", "negative", "letters", "decimal", "empty"])
+def test_stream_ignores_an_invalid_last_event_id(live, header, capsys):
+    """A browser only sends back ids the server sent. Anything else counts as not sent, so the
+    stream goes on from after_id (a 422 would make a browser stop reconnecting for good)."""
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    first, second = (log(app, "dev_fake") for _ in range(2))
+    with c.stream("GET", "/api/activity/stream", headers={"Last-Event-ID": header},
+                  params={"after_id": first}) as r:
+        assert r.status_code == 200
+        events = read_events(r)
+    assert [eid for _d, eid in activity_events(events)] == [second]
+    assert not any(kind == "error" for kind, *_ in events) and api_errors(app) == []
+    assert "Last-Event-ID" in capsys.readouterr().err          # not silently
+
+
+@pytest.mark.parametrize("header, params", [(str(MAX_ID), {"after_id": 0}), (None, {"after_id": MAX_ID})],
+                         ids=["Last-Event-ID", "after_id"])
+def test_stream_accepts_the_largest_id(live, header, params):
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    log(app, "dev_fake")
+    headers = {} if header is None else {"Last-Event-ID": header}
+    with c.stream("GET", "/api/activity/stream", headers=headers, params=params) as r:
+        assert r.status_code == 200
+        events = read_events(r)
+    assert activity_events(events) == [] and not any(kind == "error" for kind, *_ in events)
+    assert api_errors(app) == []
 
 
 def test_stream_sends_250_rows_in_order(live):

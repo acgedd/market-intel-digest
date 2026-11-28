@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from typing import Annotated, Literal
 
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import AuthStoreBusy
+from mir.api.ids import MAX_ID, header_id
 from mir.api.security import COOKIE_NAME, require_session
 from mir.api.timefmt import iso_utc
 from mir.db import ActivityLog, redact
@@ -56,7 +58,7 @@ def list_activity(
     step: Annotated[str | None, Query(pattern=NAME_PATTERN)] = None,
     status: Literal["ok", "error"] | None = None,
     keyword_id: Annotated[str | None, Query(pattern=NAME_PATTERN)] = None,
-    before_id: Annotated[int | None, Query(ge=1, description="只回 id 小於這個值的紀錄（往前翻）")] = None,
+    before_id: Annotated[int | None, Query(ge=1, le=MAX_ID, description="只回 id 小於這個值的紀錄（往前翻）")] = None,
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -158,14 +160,20 @@ async def _stream(request: Request, token: str, start_id: int, run_id: str | Non
 
 async def activity_stream(
     request: Request,
-    after_id: Annotated[int | None, Query(ge=0, description="從這個 id 之後開始；不給就從現在最新一筆之後")] = None,
+    after_id: Annotated[int | None, Query(ge=0, le=MAX_ID,
+                                          description="從這個 id 之後開始；不給就從現在最新一筆之後")] = None,
     run_id: Annotated[str | None, Query(pattern=RUN_ID_PATTERN)] = None,
     last_event_id: Annotated[str | None, Header(description="斷線重連時瀏覽器自動帶上")] = None,
 ) -> StreamingResponse:
     """text/event-stream: one `activity` event per new row, `: keepalive` comment every 15 s."""
     app = request.app
-    if last_event_id is not None and last_event_id.strip().isdigit():
-        start = int(last_event_id.strip())
+    resume = header_id(last_event_id)
+    if resume is None and last_event_id is not None:
+        # A browser only sends back ids this stream sent. Ignoring it, not refusing: after an
+        # error answer a browser stops reconnecting for good.
+        print("[api] Last-Event-ID 不是有效的編號，當作沒帶", file=sys.stderr)
+    if resume is not None:
+        start = resume
     elif after_id is not None:
         start = after_id
     else:

@@ -20,8 +20,9 @@ from sqlalchemy.orm import Session, defer
 
 from mir import curation, export
 from mir.api.database import write_session
+from mir.api.ids import ReportId
 from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, CategoryName, ReaderName,
-                                    RelevanceLevel, ReportId, filter_conditions, json_list, list_item,
+                                    RelevanceLevel, filter_conditions, json_list, list_item,
                                     visible_condition)
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
