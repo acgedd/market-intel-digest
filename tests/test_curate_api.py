@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -544,6 +544,147 @@ def test_internal_only_cannot_revert_into_public(client, mir_db):
     before = snapshot(mir_db)
     assert classify(client, {"library": None}).status_code == 409
     assert snapshot(mir_db) == before
+
+
+# ---------- S4: curation list, old read API ----------
+
+LIST_URL = "/api/curation/reports"
+
+
+def curation_list(client: TestClient, **params) -> dict:
+    r = client.get(LIST_URL, params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def ids(body: dict) -> list[int]:
+    return [item["id"] for item in body["items"]]
+
+
+READERS_JSON = json.dumps([{"reader": "PM", "score": 3, "reason": "規格比較"},
+                           {"reader": "業務", "score": 1, "reason": "僅供參考"}], ensure_ascii=False)
+
+
+def test_curation_list_needs_login_and_has_readers_and_state(make_client):
+    """28."""
+    client = make_client(log_in=False)
+    add_report(client, 1)
+    assert client.get(LIST_URL).status_code == 401
+    client = make_client()
+    add_report(client, 2, readers=READERS_JSON, primary_reader="PM", extracted_text="FULL-TEXT-MARKER")
+    add_report(client, 3, readers="{broken")
+    decide(client, "adopted", 2)
+    classify(client, {"category": "Technology"}, 2)
+    body = curation_list(client)
+    assert ids(body) == [3, 2, 1]                                  # newest found first
+    assert (body["page"], body["page_size"], body["total"], body["adopted_total"]) == (1, 20, 3, 1)
+    broken, adopted, untouched = body["items"]
+    old = {item["id"]: item for item in client.get("/api/reports").json()["items"]}
+    assert {k: adopted[k] for k in old[2]} == old[2]               # same fields as the old list
+    assert set(adopted) == set(old[2]) | {"readers", "curation", "warnings"}
+    assert adopted["category"] == "Market Trend"                   # still the automatic value
+    assert adopted["curation"] == client.get(HISTORY_URL.format(2)).json()["curation"]
+    assert adopted["readers"] == json.loads(READERS_JSON) and adopted["warnings"] == []
+    assert untouched["curation"]["decision"] == "undecided" and untouched["readers"] == []
+    assert broken["readers"] == [] and any("readers" in w for w in broken["warnings"])
+    assert "FULL-TEXT-MARKER" not in client.get(LIST_URL).text
+
+
+@pytest.mark.parametrize("raw", ['{"reader": "PM"}', '["PM"]', '[null]'])
+def test_curation_list_bad_readers_shape(client, raw):
+    add_report(client, 1, readers=raw)
+    item = curation_list(client)["items"][0]
+    assert item["readers"] == [] and any("readers" in w for w in item["warnings"])
+
+
+def test_curation_list_filters_use_effective_values(client):
+    """29."""
+    add_report(client, 1)                                          # Public source / Market Trend
+    add_report(client, 2)
+    add_report(client, 3, library="Internal Insight", category="Competitors")
+    classify(client, {"category": "Competitors", "library": "Internal Insight"}, 2)
+    decide(client, "adopted", 1)
+    decide(client, "rejected", 3)
+    assert ids(curation_list(client, category="Competitors")) == [3, 2]
+    assert ids(curation_list(client, category="Market Trend")) == [1]
+    assert ids(curation_list(client, library="Internal Insight")) == [3, 2]
+    assert ids(curation_list(client, library="Public source")) == [1]
+    assert ids(curation_list(client, decision="adopted")) == [1]
+    assert ids(curation_list(client, decision="rejected")) == [3]
+    assert ids(curation_list(client, decision="undecided")) == [2]  # classified but not decided
+    both = curation_list(client, category="Competitors", decision="undecided")
+    assert ids(both) == [2] and both["total"] == 1 and both["adopted_total"] == 1
+
+
+def test_curation_list_takes_the_old_filters(client):
+    """The shared filters behave the same on both lists."""
+    add_report(client, 1, keyword_id="MT-01", topic_ids="MT-01, TE-02", source_domain="www.a.example",
+               relevance_level="高", primary_reader="PM", published_at=date(2026, 10, 1))
+    add_report(client, 2, keyword_id="CP-02", source_domain="b.example", relevance_level="低",
+               primary_reader="業務", published_at=date(2026, 11, 1), summary=None, status="new")
+    for params in ({"topic": "TE-02"}, {"source": "a.example"}, {"relevance": ["高", "中"]},
+                   {"primary_reader": "業務"}, {"date_from": "2026-10-15"}, {"date_to": "2026-10-15"},
+                   {"date_field": "found", "date_from": "2026-11-02", "date_to": "2026-11-02"},
+                   {"summarized": "true"}, {"summarized": "false"}):
+        old = client.get("/api/reports", params=params).json()
+        new = curation_list(client, **params)
+        assert ids(new) == ids(old) and new["total"] == old["total"] == 1, params
+
+
+def test_curation_list_hides_flagged_but_keeps_adopted(client):
+    """30. Everything that would be exported must be visible."""
+    add_report(client, 1)
+    add_report(client, 2, duplicate_of=1)
+    add_report(client, 3, content_insufficient=True)
+    add_report(client, 4)
+    add_report(client, 5, status="excluded")
+    decide(client, "adopted", 2)
+    decide(client, "adopted", 4)
+    engine = client.app.state.engine
+    with Session(engine) as session, session.begin():
+        session.get(db.Report, 4).status = "excluded"              # excluded after it was adopted
+    decide(client, "rejected", 3)
+    body = curation_list(client)
+    assert ids(body) == [4, 2, 1] and body["total"] == 3 and body["adopted_total"] == 2
+    assert ids(curation_list(client, include_hidden="true")) == [5, 4, 3, 2, 1]
+    filtered = curation_list(client, decision="rejected")
+    assert ids(filtered) == [] and filtered["adopted_total"] == 2   # filters never change the total
+
+
+@pytest.mark.parametrize("params", [
+    {"library": "Private"}, {"decision": "maybe"}, {"category": "Sales"}, {"relevance": "x"},
+    {"topic": "../.."}, {"date_from": "2026-13-01"}, {"date_from": "2026-11-02", "date_to": "2026-11-01"},
+    {"page": "0"}, {"page_size": "101"},
+])
+def test_curation_list_bad_params_and_paging(client, params):
+    """31."""
+    r = client.get(LIST_URL, params=params)
+    assert r.status_code == 422 and r.json()["detail"].startswith("參數錯誤")
+
+
+def test_curation_list_paging(client):
+    """31."""
+    for rid in range(1, 6):
+        add_report(client, rid)
+    body = curation_list(client, page=2, page_size=2)
+    assert ids(body) == [3, 2] and (body["page"], body["page_size"], body["total"]) == (2, 2, 5)
+    assert ids(curation_list(client, page=9)) == []
+
+
+def test_existing_read_api_unchanged_by_curation(client):
+    """46."""
+    add_report(client, 1, readers=READERS_JSON, primary_reader="PM")
+    add_report(client, 2, duplicate_of=1)
+    urls = ["/api/reports", "/api/reports?include_hidden=true", "/api/reports?category=Market+Trend",
+            "/api/reports/filters", "/api/reports/1", "/api/reports/2"]
+    before = [client.get(url).json() for url in urls]
+    for rid in (1, 2):
+        decide(client, "adopted", rid)
+        classify(client, {"library": "Internal Insight", "category": "Exhibition"}, rid)
+    after = [client.get(url).json() for url in urls]
+    for url, a, b in zip(urls, before, after, strict=True):
+        a.pop("warning", None), b.pop("warning", None)
+        assert a == b, url
 
 
 # ---------- S2: audit, activity log, busy database ----------
