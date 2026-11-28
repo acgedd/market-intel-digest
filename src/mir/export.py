@@ -50,24 +50,43 @@ _UNSAFE_IN_NAMES = str.maketrans({c: " " for c in '<>:"/\\|?*'})
 _BIDI_CONTROLS = set(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
 _MARKDOWN_BLOCK_STARTS = "#=-+*~`|"
 _NUMBER_GROUP = re.compile(r"\d(?:[\d,.]*\d)?")
-# A whole number as a reader sees it, matched on _folded text (full-width digits are then ASCII):
-# "US$ 1.2 billion", "-3.5%", "1兆2,000億美元", "v2-4", "10%~20%", "百分之3.5", "3成".
-_CURRENCY_CODE = r"(?:USD|NTD|TWD|EUR|JPY|CNY|RMB|GBP|HKD|KRW)"
-_MAGNITUDE = r"[十百千萬万億亿兆]"
-_NUMBER_TOKEN = re.compile(
-    r"[+\-±]?"
-    r"(?:百分之 ?|" + _CURRENCY_CODE + r" ?|[A-Za-z]{0,4}[$€£¥₩] ?|[A-Za-z]{1,12})?"
-    r"[+\-±]?"
-    r"\d(?:[\d,.]*\d)?"
-    # more digits that belong to it: ranges, part numbers, 1兆2,000
-    r"(?:(?:%?[-~〜/:][A-Za-z]{0,4}[$€£¥₩]?|" + _MAGNITUDE + r"+)\d(?:[\d,.]*\d)?)*"
-    r"[A-Za-z]{0,12}"                          # attached: 5G, 10GbE, 2nd, 3x
-    r"(?: ?(?:%|‰|個百分點|百分點|(?:percentage points?|basis points?|"
-    r"percent|thousand|million|billion|trillion|bn|mn)(?![A-Za-z])|"
-    + _MAGNITUDE + r"+))*"
-    r"(?: ?(?:美元|美金|歐元|欧元|日圓|日元|人民幣|人民币|新台幣|新臺幣|台幣|臺幣|港元|韓元|英鎊|元|"
-    r"(?:dollars?|euros?|" + _CURRENCY_CODE + r")(?![A-Za-z])))?"
-    r"[倍成年月日]?")
+# A numeric phrase is a number with everything around it that changes what it means: sign,
+# brackets, currency before or after, thousands written with commas, spaces or apostrophes,
+# units in English (any case) or Chinese, and ranges. Matched on _folded text, so full-width
+# characters are ASCII there. A cut never goes through one (see _safe_cut).
+_CURRENCY_ZH = (r"新台幣|新臺幣|新台币|台幣|臺幣|台币|人民幣|人民币|美金|美元|歐元|欧元|日圓|日圆|日元|"
+                r"港幣|港币|港元|韓元|韩元|英鎊|英镑")
+_CURRENCY_CODE = r"(?:USD|NTD|TWD|EUR|JPY|CNY|RMB|GBP|HKD|KRW|INR|CHF|AUD|CAD|SGD)(?![A-Za-z])"
+_BEFORE_NUMBER = (
+    r"(?:(?:(?:US|NT|HK|AU|CA|SG) ?\$|[A-Za-z]{0,4}[$€£¥₩₹]"
+    r"|(?<![A-Za-z])(?:Rs\.?|" + _CURRENCY_CODE + r")"
+    r"|" + _CURRENCY_ZH + r"|百分之|約|约|近|逾|超過|超过|第|[+\-±~(\[]"
+    r"|[A-Za-z]{1,20}(?=\d)"                           # attached: v2, IEC62443
+    r") ?){0,5}")
+_DIGITS = (
+    r"(?:(?<![0-9A-Za-z.])\.)?"                        # a leading decimal: .5, $.5
+    r"(?:(?<![\d.,])\d{1,3}(?:[ ']\d{3}(?!\d)){1,5}(?:[.,]\d+)*"      # 1 500 000, 1'500'000
+    r"|\d(?:[\d,.]*\d)?)")
+_AFTER_NUMBER = (
+    r"[A-Za-z]{0,20}"                                  # attached: 5G, 10GbE, 2nd, 5M
+    r"(?: ?(?:(?:percentage points?|basis points?|per ?cent|percent|pct|bps|ppts?|hundred|thousands?"
+    r"|millions?|billions?|trillions?|crores?|lakhs?|mln|mn|bln|bn|tn|dollars?|euros?|yuan|yen|pounds?"
+    r"|[kmb])(?![A-Za-z])|" + _CURRENCY_CODE +
+    r"|個百分點|个百分点|百分點|百分点|百(?!分之)|[十千萬万億亿兆]|多|餘|余|幾|几"
+    r"|" + _CURRENCY_ZH + r"|元|圓|圆|[倍成年月日]|以上|左右|[%‰)\]])"
+    r"|(?<=[)\]%])[A-Za-z]{1,20})*")                   # (2.5)x
+_JOINER = (r"(?: ?(?:[~〜/:×\-]|至|到|(?<![A-Za-z])(?:to|and|x)(?![A-Za-z])) ?"      # ranges
+           r"|(?<=[十百千萬万億亿兆多餘余年月]) ?)")                                    # 1兆2,000, 3月15日
+_NUMBER_PHRASE = re.compile(
+    _BEFORE_NUMBER + _DIGITS + _AFTER_NUMBER
+    + r"(?:" + _JOINER + _BEFORE_NUMBER + _DIGITS + _AFTER_NUMBER + r")*", re.IGNORECASE)
+_ENDS_IN_CURRENCY = re.compile(
+    r"(?:(?:" + _CURRENCY_CODE + r")|" + _CURRENCY_ZH + r"|[$€£¥₩₹])[ (\[]*$", re.IGNORECASE)
+# Safety net for what the rule above does not list: places where a sentence can be cut ...
+_ALWAYS_BREAK = set("，。、；：！？（）「」『』【】《》()\n")
+_LATIN_BREAK = set(",;:.!?")           # only before a space: not in 1,500 or 3.5
+BREAK_SLACK = 40                       # how far a cut looks for such a place
+CUT_BUDGET = 80                        # after this, dense numbers (a table) are cut between two of them
 _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None, "_": None, "`": None,
                        **{dash: "-" for dash in "‐‑‒–—−"}})
 
@@ -233,10 +252,92 @@ def _find_number(quote: str, value: str) -> tuple[int, int] | None:
     return positions[min(s for s, _ in spans)], positions[max(e for _, e in spans) - 1] + 1
 
 
-def _number_spans(quote: str) -> list[tuple[int, int]]:
-    """(start, end) in the original quote of every number with its sign, currency and unit."""
+def _past_neighbour(text: str, at: int, step: int) -> int:
+    """From the edge of a phrase in folded text, the far edge of the word next to it (step -1:
+    before, +1: after): a Latin word, or up to 4 Chinese characters. Stops at punctuation."""
+    def char(i: int) -> str:
+        index = i if step > 0 else i - 1
+        return text[index] if 0 <= index < len(text) else ""
+
+    i = at + step if char(at) == " " else at
+    latin = char(i).isascii()
+    for _ in range(20 if latin else 4):
+        ch = char(i)
+        if not ch or ch.isascii() != latin or ch in _ALWAYS_BREAK or ch in _LATIN_BREAK or ch == " ":
+            break
+        i += step
+    return i
+
+
+def _number_phrases(quote: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """In positions of the original quote: every numeric phrase, and the same phrases each
+    stretched over the word before and after it."""
     text, positions = _folded(quote)
-    return [(positions[m.start()], positions[m.end() - 1] + 1) for m in _NUMBER_TOKEN.finditer(text)]
+
+    def original(start: int, end: int) -> tuple[int, int]:
+        return positions[start], positions[end - 1] + 1
+
+    found: list[tuple[int, int]] = []
+    for m in _NUMBER_PHRASE.finditer(text):
+        start, end = m.span()
+        # "5 USD (3.5)": the currency may belong to either number, so the two stay together
+        if found and not text[found[-1][1]:start].strip() and _ENDS_IN_CURRENCY.search(
+                text, max(found[-1][0], found[-1][1] - 8), found[-1][1]):
+            start = found.pop()[0]
+        found.append((start, end))
+    phrases: list[tuple[int, int]] = []
+    halos: list[tuple[int, int]] = []
+    for first, last in found:
+        start, end = original(first, last)
+        if phrases and start < phrases[-1][1]:         # one character that NFKC split, like ㎡
+            start = phrases.pop()[0]
+        phrases.append((start, end))
+        halos.append(original(_past_neighbour(text, first, -1), _past_neighbour(text, last, 1)))
+    return phrases, halos
+
+
+def _is_break(quote: str, at: int) -> bool:
+    """Whether the quote can be cut between at - 1 and at as between two clauses."""
+    if not 0 < at < len(quote):
+        return False
+    before, after = quote[at - 1], quote[at]
+    if before in _ALWAYS_BREAK or after in _ALWAYS_BREAK:
+        return True
+    if before in _LATIN_BREAK and after.isspace():
+        return True
+    return after in _LATIN_BREAK and (at + 1 == len(quote) or quote[at + 1].isspace())
+
+
+def _safe_cut(quote: str, cut: int, step: int, limit: int, phrases: list[tuple[int, int]],
+              halos: list[tuple[int, int]]) -> int:
+    """Where to really cut. step +1 is the left edge, which may only move right; -1 the right
+    edge, which may only move left: the window never grows. Neither passes limit (the value).
+
+    A cut inside a numeric phrase or the word next to it moves to the nearest clause break
+    within BREAK_SLACK; if there is none, past the phrase and that word. It never ends inside
+    a phrase."""
+    near = [(s, e) for s, e in halos if s <= cut + 200 and e >= cut - 200]
+
+    def around(at: int) -> list[tuple[int, int]]:
+        return [(s, e) for s, e in near if (s <= at < e if step > 0 else s < at <= e)]
+
+    def inside(at: int) -> bool:
+        return any(s < at < e for s, e in phrases)
+
+    if not around(cut):
+        return cut
+    for at in range(cut, cut + step * (BREAK_SLACK + 1), step):
+        if (at - limit) * step > 0:
+            break
+        if _is_break(quote, at) and not inside(at):
+            return at
+    at = cut
+    while around(at) and abs(at - cut) < CUT_BUDGET:
+        at = max(e for _, e in around(at)) if step > 0 else min(s for s, _ in around(at))
+    for s, e in phrases if step > 0 else reversed(phrases):
+        if s < at < e:
+            at = e if step > 0 else s
+    return min(at, limit) if step > 0 else max(at, limit)
 
 
 def _widened(span: tuple[int, int], numbers: list[tuple[int, int]]) -> tuple[int, int]:
@@ -262,7 +363,8 @@ def _first_place(quote: str, value: str) -> tuple[int, int]:
 
 def clip_quote(quote: str, value: str, *, always_cut: bool = False) -> str:
     """At most MAX_QUOTE_CHARS of the quote, keeping the value's numbers in view. A number is
-    never shown in part: one that a cut would go through is left out whole. For display only.
+    never shown in part: one that a cut would go through is left out whole, with its unit and
+    currency (see _safe_cut). For display only.
 
     If it is not certain where the value's numbers are, or they do not fit:
     - zip export: the quote (the AI's own) is not cut, cutting could remove the very number it
@@ -271,7 +373,7 @@ def clip_quote(quote: str, value: str, *, always_cut: bool = False) -> str:
       so it is cut anyway, around the first place that could be the value."""
     if len(quote) <= MAX_QUOTE_CHARS:
         return quote
-    numbers = _number_spans(quote)
+    numbers, halos = _number_phrases(quote)
     span = _find_number(quote, value)
     if span is not None:
         span = _widened(span, numbers)
@@ -284,11 +386,10 @@ def clip_quote(quote: str, value: str, *, always_cut: bool = False) -> str:
         last = first
     start = max(0, first - (MAX_QUOTE_CHARS - (last - first)) // 2)
     end = start + MAX_QUOTE_CHARS
-    for s, e in numbers:
-        if s < start < e:
-            start = e
-        if s < end < e:
-            end = s
+    if start > 0:
+        start = _safe_cut(quote, start, 1, first, numbers, halos)
+    if end < len(quote):
+        end = _safe_cut(quote, end, -1, last, numbers, halos)
     if end <= start:                           # one very long "number" filled the whole window
         return "…"
     return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
