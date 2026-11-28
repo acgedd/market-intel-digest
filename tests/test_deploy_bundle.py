@@ -125,6 +125,18 @@ def test_pack_refuses_the_same_file_twice(tmp_path):
     assert not (tmp_path / "bundle.tar.gz").exists()
 
 
+def test_tracked_files_that_go_into_the_bundle_have_no_key_like_strings(tmp_path):
+    """Fails early, not only when the bundle is built. Looks at the committed HEAD, like the bundle script.
+    tests/ and docs/memory/ stay out of the bundle (.gitattributes export-ignore)."""
+    archive = tmp_path / "head.tar"
+    subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD"], check=True)
+    with tarfile.open(archive) as tar:
+        files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+    assert "src/mir/api/app.py" in files and "requirements.txt" in files
+    assert not [n for n in files if n.startswith(("tests/", "docs/memory/"))]
+    assert [n for n, data in files.items() if bundle_tools.KEY_LIKE.search(data)] == []
+
+
 # ---------- bundle check ----------
 
 def good_entries() -> dict[str, tuple[bytes, int]]:
