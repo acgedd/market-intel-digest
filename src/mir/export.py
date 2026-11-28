@@ -1,7 +1,8 @@
 """Zip export of the adopted reports (s21 plan, section 6): one Markdown file per report
 and metadata.csv, built in memory. No web framework, nothing written to disk.
 
-What goes in: summary, key points, key numbers (each with its source sentence),
+What goes in: summary, key points, key numbers (each with the sentence the AI quoted
+for it, called a source sentence only if the report passed the number check),
 metadata and the original link. Never the full text, the search snippet,
 downloaded files or the reader reasons (hard rule 3). Numbers are copied as they
 are stored (hard rule 2). Every adopted report goes in; anything the client
@@ -38,6 +39,8 @@ MAX_BYTES = 50 * 1024 * 1024          # all files together, before compression
 MAX_NAME_CHARS = 80
 MAX_NAME_BYTES = 120                  # macOS allows 255 bytes; Windows limits the whole path to about 260
 MAX_QUOTE_CHARS = 600                 # same cut as the report detail page
+VERIFIED_QUOTE = "原文句子"             # only when the report's summary_check is ok
+UNVERIFIED_QUOTE = "AI 引用句（未通過原文核對，使用前請對照原文）"
 
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
@@ -261,11 +264,13 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
     lines += ["", "## 摘要", "", escape_block(r.summary) or "（尚未摘要）", "", "## 重點", ""]
     lines += [f"- {_no_block_start(escape_line(p))}" for p in points] or ["（無）"]
     lines += ["", "## 關鍵數據", ""]
+    # only a report that passed the number check may call its quotes the source's own sentences
+    quote_label = VERIFIED_QUOTE if r.summary_check == CHECK_OK else UNVERIFIED_QUOTE
     for n in numbers:
         value = one_line(n.get("value"))
         quote = clip_quote(one_line(n.get("quote")), value)
         lines += [f"- {escape_line(n.get('type')) or '數據'}｜{_entities(value) or '（沒有數值）'}",
-                  f"  - 原文句子：「{_entities(quote)}」" if quote else "  - 原文句子：（沒有紀錄）"]
+                  f"  - {quote_label}：「{_entities(quote)}」" if quote else f"  - {quote_label}：（沒有紀錄）"]
     if not numbers:
         lines.append("（無）")
     lines += ["", "## 原文連結", "", f"<{link}>" if link else NO_LINK, ""]
