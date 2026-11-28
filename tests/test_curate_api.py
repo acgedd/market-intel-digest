@@ -530,6 +530,31 @@ def test_every_api_route_with_an_id_in_its_path_is_listed(client):
     assert found == set(ID_ROUTES)
 
 
+# every other input named like an id; the number ones have their bound tests in test_api.py
+OTHER_NUMBER_IDS = {("/api/activity", "query", "before_id"),                  # 1..MAX_ID
+                    ("/api/activity/stream", "query", "after_id"),            # 0..MAX_ID
+                    ("/api/activity/stream", "header", "last_event_id")}      # 0..MAX_ID, else ignored
+TEXT_IDS = {("/api/activity", "query", "run_id"), ("/api/activity", "query", "keyword_id"),
+            ("/api/activity/stream", "query", "run_id")}                      # never converted to numbers
+
+
+def test_every_input_named_like_an_id_is_listed(client):
+    """Path, query and header inputs of every API route. A new one has to be added here (and a
+    number needs the shared bound in mir.api.ids and a test)."""
+    def inputs(dependant):
+        for where in ("path", "query", "header", "cookie"):
+            yield from ((where, p.name) for p in getattr(dependant, where + "_params"))
+        for sub in dependant.dependencies:
+            yield from inputs(sub)
+
+    found = {(route.path, where, name)
+             for route in client.app.routes
+             if getattr(route, "path", "").startswith("/api/") and hasattr(route, "dependant")
+             for where, name in inputs(route.dependant) if name == "id" or name.endswith("_id")}
+    path_ids = {(path, "path", "report_id") for _method, path in ID_ROUTES}
+    assert found == path_ids | OTHER_NUMBER_IDS | TEXT_IDS
+
+
 @pytest.mark.parametrize("method, path", ID_ROUTES)
 @pytest.mark.parametrize("rid", [MAX_ID + 1, 10 ** 30, "9" * 5000], ids=["max+1", "31 digits", "5000 digits"])
 def test_id_above_the_sqlite_maximum_is_422(client, mir_db, method, path, rid):

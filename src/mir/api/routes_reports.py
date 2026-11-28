@@ -14,11 +14,12 @@ import sys
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from mir.api.config import read_topic_names
+from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
@@ -38,12 +39,6 @@ DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
 RelevanceLevel = Literal["高", "中", "低", "無關"]
 ReaderName = Literal["業務", "研發", "PM", "主管"]
 CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"]
-
-# Every report id in an API path uses one of these two, so a number SQLite cannot hold
-# (it would raise an error: 500) is answered with 422.
-MAX_ID = 2 ** 63 - 1
-BoundedId = Annotated[int, Path(le=MAX_ID)]            # below 1 is the route's business
-ReportId = Annotated[int, Path(ge=1, le=MAX_ID)]
 
 
 # ---------- helpers ----------
