@@ -11,6 +11,7 @@ import csv
 import dataclasses
 import hashlib
 import io
+import ipaddress
 import json
 import secrets
 import sqlite3
@@ -257,9 +258,9 @@ def make_client(mir_db, tmp_path, account):
     """make_client(**setting changes) -> a logged-in TestClient on the temporary database."""
     opened = []
 
-    def build(*, log_in: bool = True, **changes) -> TestClient:
+    def build(*, log_in: bool = True, peer: tuple = ("testclient", 50000), **changes) -> TestClient:
         app = create_app(make_settings(mir_db, tmp_path, account, **changes))
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, client=peer)
         client.__enter__()
         opened.append(client)
         if log_in:
@@ -384,7 +385,7 @@ def test_write_wrong_origin_rejected(client, mir_db, url, body, headers):
     {"Origin": "http://testserver"},
     {"Origin": "https://testserver"},                        # a proxy may terminate https
     {"Origin": "http://testserver:80"},
-    {"Origin": "https://mir.example.com"},                   # listed in ALLOWED_ORIGINS
+    {"Origin": "https://mir.example.com"},                   # listed in MIR_ALLOWED_ORIGINS
     {"Referer": "http://testserver/curate"},
     {},
 ])
@@ -396,15 +397,33 @@ def test_write_allowed_origins(make_client, url, body, headers):
     assert r.status_code == 200, r.text
 
 
+@pytest.mark.parametrize("url, body", WRITE_CASES)
+@pytest.mark.parametrize("peer, headers, status", [
+    ("10.0.0.5", {"Origin": "https://mir.example.com"}, 200),
+    ("10.0.0.5", {"Referer": "https://mir.example.com/curate"}, 200),
+    ("10.0.0.5", {"Origin": "http://testserver"}, 403),            # X-Forwarded-Host replaces Host
+    ("10.0.0.5", {"Origin": "https://evil.example"}, 403),
+    ("198.51.100.9", {"Origin": "https://mir.example.com"}, 403),  # not the proxy: header ignored
+    ("198.51.100.9", {"Origin": "http://testserver"}, 200),
+])
+def test_write_forwarded_host_only_from_trusted_proxy(make_client, url, body, peer, headers, status):
+    client = make_client(peer=(peer, 5000), trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
+    add_report(client, 1)
+    r = client.put(url, json=body, headers={**CSRF, "X-Forwarded-Host": "mir.example.com", **headers})
+    assert r.status_code == status, r.text
+
+
 def settings_env(account: dict, **extra) -> dict:
     return {"MIR_ADMIN_USERNAME": account["username"], "MIR_ADMIN_PASSWORD_HASH": account["password_hash"],
             "MIR_SESSION_PEPPER": account["pepper"], **extra}
 
 
 def test_allowed_origins_setting(account):
-    env = settings_env(account, ALLOWED_ORIGINS=" https://MIR.example.com:443/ , http://127.0.0.1:5173")
+    env = settings_env(account, MIR_ALLOWED_ORIGINS=" https://MIR.example.com:443/ , http://127.0.0.1:5173")
     assert load_api_settings(env).allowed_origins == ("https://mir.example.com", "http://127.0.0.1:5173")
     assert load_api_settings(settings_env(account)).allowed_origins == ()
+    old_name = settings_env(account, ALLOWED_ORIGINS="https://mir.example.com")   # renamed, no alias
+    assert load_api_settings(old_name).allowed_origins == ()
 
 
 @pytest.mark.parametrize("value", ["*", "https://*.example.com", "mir.example.com", "ftp://mir.example.com",
@@ -412,8 +431,8 @@ def test_allowed_origins_setting(account):
                                    "https://mir.example.com?x=1", "https://", "null"])
 def test_allowed_origins_setting_rejects_bad_values(account, value):
     """10."""
-    with pytest.raises(ApiConfigError, match="ALLOWED_ORIGINS"):
-        load_api_settings(settings_env(account, ALLOWED_ORIGINS=value))
+    with pytest.raises(ApiConfigError, match="MIR_ALLOWED_ORIGINS"):
+        load_api_settings(settings_env(account, MIR_ALLOWED_ORIGINS=value))
 
 
 @pytest.mark.parametrize("url, body", WRITE_CASES)

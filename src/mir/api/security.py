@@ -73,11 +73,50 @@ async def require_session(request: Request) -> SessionInfo:
     return session
 
 
+def requested_host(request: Request) -> str:
+    """The host the browser asked for: the Host header. When the connection comes from a
+    TRUSTED_PROXIES address and has X-Forwarded-Host, that header instead. It may be a list
+    (also over repeated header lines); the right-most entry counts, the one our proxy added.
+    Anything left of it may come from the client."""
+    peer = request.client.host if request.client else ""
+    forwarded = request.headers.getlist("x-forwarded-host")
+    if forwarded and _trusted(peer, request.app.state.settings.trusted_proxies):
+        return ",".join(forwarded).split(",")[-1].strip()
+    return request.headers.get("host", "")
+
+
 def _reject(request: Request, message: str) -> None:
-    """403 for a write that fails the cross-site checks. Never silent; no cookie in the log."""
+    """403 for a request that fails the cross-site checks. Never silent; no cookie in the log."""
     print(f"[api] 拒絕寫入請求 {request.method} {request.url.path}：{message}"
-          f"（Origin={request.headers.get('origin', '')[:200]!r}）", file=sys.stderr)
+          f"（Origin={request.headers.get('origin', '')[:200]!r}，比對的主機={requested_host(request)[:200]!r}）",
+          file=sys.stderr)
     raise HTTPException(status_code=403, detail=message)
+
+
+def _check_source(request: Request, source: str) -> None:
+    """403 unless `source` (an Origin or Referer value) names the requested host, or is listed
+    in MIR_ALLOWED_ORIGINS. The scheme is not compared with the host: a proxy may end https."""
+    try:
+        u = urlsplit(source)
+    except ValueError:
+        u = None
+    if u is None or u.scheme not in DEFAULT_PORTS or not u.netloc:     # includes "null" and ""
+        _reject(request, BAD_ORIGIN)
+    netloc = host_port(u.netloc, u.scheme)
+    if netloc == host_port(requested_host(request), u.scheme):
+        return
+    if f"{u.scheme}://{netloc}" in request.app.state.settings.allowed_origins:
+        return
+    _reject(request, BAD_ORIGIN)
+
+
+def require_login_origin(request: Request) -> None:
+    """Login and logout: an Origin header, when sent, must be this site. It runs before the
+    password check, so a rejected request never counts as a failed login. Without Origin
+    (not a browser) nothing changes; Referer and X-MIR-Request are not asked for."""
+    origin = request.headers.get("origin")
+    if origin is not None:
+        _check_source(request, origin)
 
 
 def require_same_origin(request: Request) -> None:
@@ -86,27 +125,14 @@ def require_same_origin(request: Request) -> None:
 
     1. X-MIR-Request: 1. A page from another origin needs a CORS preflight to send it, and
        this API allows no CORS.
-    2. Origin (else Referer), when present, must name the host the request was sent to, or be
-       listed in ALLOWED_ORIGINS. The scheme is not compared with Host: a proxy may end https."""
+    2. Origin (else Referer), when present, must pass _check_source."""
     if request.headers.get(CSRF_HEADER) != "1":
         _reject(request, MISSING_CSRF_HEADER)
     source = request.headers.get("origin")
     if source is None:
         source = request.headers.get("referer")
-    if source is None:
-        return
-    try:
-        u = urlsplit(source)
-    except ValueError:
-        u = None
-    if u is None or u.scheme not in DEFAULT_PORTS or not u.netloc:     # includes "null" and ""
-        _reject(request, BAD_ORIGIN)
-    netloc = host_port(u.netloc, u.scheme)
-    if netloc == host_port(request.headers.get("host", ""), u.scheme):
-        return
-    if f"{u.scheme}://{netloc}" in request.app.state.settings.allowed_origins:
-        return
-    _reject(request, BAD_ORIGIN)
+    if source is not None:
+        _check_source(request, source)
 
 
 def require_json(request: Request) -> None:
