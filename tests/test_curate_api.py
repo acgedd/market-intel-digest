@@ -7,20 +7,23 @@ nothing costs money.
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import hashlib
+import io
 import json
 import secrets
 import sqlite3
 import threading
 import time
 import unicodedata
-from datetime import date, datetime
+import zipfile
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import Session
 
 from mir import curation, db, export
@@ -796,6 +799,348 @@ def test_clip_quote_keeps_the_number_in_view():
 ])
 def test_export_folders_come_only_from_fixed_lists(library, category, expected):
     assert export.folder_names(library, category) == expected
+
+
+# ---------- S6: export route ----------
+
+EXPORT_URL = "/api/curation/export"
+PLAN_CSV_COLUMNS = [c.strip() for c in
+                    ("編號, 檔案路徑, 標題, 原文連結, 來源網域, 發布者, 發布日期, 系統找到時間(UTC), 文件庫, 子資料夾, 分類方式, "
+                     "系統子題, 主題ID, 相關度, 主要讀者, 讀者分數, 摘要依據, 數字檢查, 僅限內部使用, 注意事項, 採用者, "
+                     "採用時間(UTC)").split(",")]
+
+
+def adopt(client: TestClient, *rids: int) -> None:
+    for rid in rids:
+        assert decide(client, "adopted", rid).status_code == 200
+
+
+def export_zip(client: TestClient) -> zipfile.ZipFile:
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 200, r.text
+    return zipfile.ZipFile(io.BytesIO(r.content))
+
+
+def zip_texts(archive: zipfile.ZipFile) -> dict[str, str]:
+    return {name: archive.read(name).decode("utf-8-sig") for name in archive.namelist()}
+
+
+def md_of(texts: dict[str, str], rid: int) -> str:
+    found = [text for name, text in texts.items() if name.rsplit("/", 1)[-1].startswith(f"{rid:04d}_")]
+    assert len(found) == 1, texts.keys()
+    return found[0]
+
+
+def csv_rows(texts: dict[str, str]) -> dict[int, dict[str, str]]:
+    rows = list(csv.DictReader(io.StringIO(texts["metadata.csv"], newline="")))
+    return {int(row["編號"]): row for row in rows}
+
+
+def set_report(client: TestClient, rid: int, **fields) -> None:
+    """Change a report behind the API's back, as a later pipeline step would."""
+    with Session(client.app.state.engine) as session, session.begin():
+        for name, value in fields.items():
+            setattr(session.get(db.Report, rid), name, value)
+
+
+def test_export_needs_login(make_client):
+    """32."""
+    client = make_client(log_in=False)
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+
+
+def test_export_nothing_adopted_409(client):
+    """32. The refusal is shown and logged."""
+    add_report(client, 1)
+    decide(client, "rejected")
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 409 and r.json() == {"detail": "還沒有採用任何報告，沒有東西可以匯出"}
+    assert [row.status for row in activity(client, "export")] == ["error"]
+
+
+def test_export_structure_only_adopted(make_client):
+    """33."""
+    now = datetime(2026, 11, 28, 3, 4, 5, tzinfo=UTC).timestamp()
+    client = make_client()
+    add_report(client, 1, title="全球工業乙太網路交換器市場報告")
+    add_report(client, 2, title="競爭者新品", category="Competitors")
+    add_report(client, 3, title="内部メモ：5G", library="Internal Insight", category="Technology")
+    add_report(client, 4)
+    add_report(client, 5)
+    adopt(client, 1, 2, 3)
+    decide(client, "rejected", 4)
+    client.app.state.clock = lambda: now
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/zip"
+    assert r.headers["content-disposition"] == 'attachment; filename="mir-export-20261128-030405Z.zip"'
+    assert r.headers["x-mir-export-count"] == "3" and "x-mir-warning" not in r.headers
+    assert r.headers["cache-control"] == "no-store"
+    archive = zipfile.ZipFile(io.BytesIO(r.content))
+    assert archive.testzip() is None
+    assert sorted(archive.namelist()) == sorted([
+        "metadata.csv",
+        "Public source/Market Trend/0001_全球工業乙太網路交換器市場報告.md",
+        "Public source/Competitors/0002_競爭者新品.md",
+        "Internal Insight/Technology/0003_内部メモ：5G.md",
+    ])
+    assert all(info.flag_bits & 0x800 for info in archive.infolist() if not info.filename.isascii())
+
+
+def test_export_uses_effective_classification(client):
+    """34."""
+    add_report(client, 1, title="one")
+    add_report(client, 2, title="two", library=None, category=None)
+    add_report(client, 3, title="three", library="../..", category="..\\..")
+    add_report(client, 4, title="four", category=None)
+    adopt(client, 1, 2, 3, 4)
+    classify(client, {"library": "Internal Insight", "category": "Exhibition"}, 1)
+    assert sorted(export_zip(client).namelist()) == sorted([
+        "metadata.csv", "Internal Insight/Exhibition/0001_one.md", "未分類/未分類/0002_two.md",
+        "未分類/未分類/0003_three.md", "Public source/未分類/0004_four.md"])
+    classify(client, {"category": "Technology"}, 3)
+    assert "未分類/Technology/0003_three.md" in export_zip(client).namelist()
+
+
+def test_export_content_and_no_full_text(client):
+    """35. Every key number has its source sentence right next to it; nothing restricted goes in."""
+    long_quote = "背景 " * 300 + "shipments rose 12% in 2025 " + "後續 " * 300
+    numbers = [
+        {"type": "市場規模", "value": "US$1.2 billion", "quote": "The market will reach US$1.2 billion by 2030."},
+        {"type": "成長率", "value": "8.5%", "quote": "年複合成長率為 8.5%。"},
+        {"type": "成長率", "value": "12%", "quote": long_quote},
+    ]
+    add_report(client, 1, summary="第一段摘要。\n第二段摘要。",
+               key_points=json.dumps(["重點甲", "重點乙"], ensure_ascii=False),
+               key_numbers=json.dumps(numbers, ensure_ascii=False),
+               cited_numbers=json.dumps([{"number": "777", "quote": "CITED-ONLY-MARKER 777"}]),
+               readers=json.dumps([{"reader": "PM", "score": 3, "reason": "REASON-MARKER"},
+                                   {"reader": "主管", "score": 1, "reason": "REASON-MARKER"}], ensure_ascii=False),
+               extracted_text="FULLTEXT-MARKER " * 50, snippet="SNIPPET-MARKER", primary_reader="PM",
+               publisher="Example Research", published_at=date(2026, 10, 2), topic_ids="MT-08, TE-01",
+               relevance_reason="RELEVANCE-REASON-MARKER")
+    adopt(client, 1)
+    statements: list[str] = []
+    listener = lambda conn, cursor, statement, *rest: statements.append(statement)
+    event.listen(client.app.state.engine, "before_cursor_execute", listener)
+    try:
+        texts = zip_texts(export_zip(client))
+    finally:
+        event.remove(client.app.state.engine, "before_cursor_execute", listener)
+    selects = [s for s in statements if "FROM reports" in s]
+    assert selects and not any("extracted_text" in s or "snippet" in s for s in selects)
+    md = md_of(texts, 1)
+    for part in ("# Report 1", "第一段摘要。\n第二段摘要。", "- 重點甲\n- 重點乙", "- 發布者：Example Research",
+                 "- 發布日期：2026-10-02", "- 來源網域：example.com", "- 主題 ID：MT-08, TE-01", "- 相關度：高",
+                 "- 主要讀者：PM", "- 讀者分數：PM:3；主管:1", "- 文件庫：Public source", "- 子資料夾：Market Trend",
+                 "## 原文連結\n\n<https://example.com/r1>"):
+        assert part in md, part
+    assert "注意事項" not in md
+    for n in numbers[:2]:                                # the sentence is on the very next line
+        assert f"- {n['type']}｜{n['value']}\n  - 原文句子：「{n['quote']}」\n" in md
+    lines = md.split("\n")
+    quote_line = lines[lines.index("- 成長率｜12%") + 1]
+    assert quote_line.startswith("  - 原文句子：「…") and quote_line.endswith("…」")
+    assert "shipments rose 12% in 2025" in quote_line
+    assert len(quote_line) == len("  - 原文句子：「」") + 600 + 2
+    assert md.count("原文句子：") == len(numbers)
+    everything = "".join(texts.values()) + "".join(texts)
+    for marker in ("FULLTEXT-MARKER", "SNIPPET-MARKER", "REASON-MARKER", "CITED-ONLY-MARKER"):
+        assert marker not in everything, marker
+
+
+def test_export_flags(client):
+    """36. Every case in plan 6.1 is marked; an adopted report is never silently left out."""
+    add_report(client, 1)
+    cases = {
+        2: ({"duplicate_of": 1}, "近似重複（保留的是 #1）"),
+        3: ({"content_insufficient": True}, "內容不足"),
+        4: ({}, "已被系統排除"),
+        5: ({"summary": None, "status": "new"}, "尚未摘要"),
+        6: ({"summary_check": "needs_review", "summary_check_note": "數字 99 在原文找不到"},
+            "需人工確認（數字 99 在原文找不到）"),
+        7: ({"summary_basis": "snippet_only"}, "僅依搜尋摘要"),
+        8: ({"internal_only": True, "library": "Internal Insight"}, "僅限內部使用"),
+        9: ({"url": "javascript:alert(1)"}, "沒有可用的原文連結"),
+        10: ({"key_numbers": "{broken"}, "資料格式錯誤，部分內容無法讀取"),
+        11: ({"key_numbers": json.dumps([{"type": "金額", "value": "5"}])}, "資料格式錯誤，部分內容無法讀取"),
+        12: ({"key_points": json.dumps({"a": 1})}, "資料格式錯誤，部分內容無法讀取"),
+    }
+    for rid, (fields, _flag) in cases.items():
+        add_report(client, rid, **fields)
+    adopt(client, 1, *cases)
+    set_report(client, 4, status="excluded")                      # excluded after it was adopted
+    r = client.get(EXPORT_URL)
+    assert r.headers["x-mir-export-count"] == "12"
+    texts = zip_texts(zipfile.ZipFile(io.BytesIO(r.content)))
+    rows = csv_rows(texts)
+    assert sorted(rows) == [1, *cases]
+    assert rows[1]["注意事項"] == "" and "注意事項" not in md_of(texts, 1)
+    for rid, (_fields, flag) in cases.items():
+        assert rows[rid]["注意事項"] == flag, rid
+        assert md_of(texts, rid).startswith(f"> **注意事項**\n> - {flag}\n"), rid
+    assert "  - 原文句子：（沒有紀錄）" in md_of(texts, 11)
+    assert "flagged=11" in activity(client, "export")[-1].reason
+
+
+def test_export_metadata_csv(client, account):
+    """37."""
+    add_report(client, 1, title="甲, \"引號\"\n換行", publisher="研究公司", published_at=date(2026, 10, 2),
+               subcategory="IT/OT Convergence", topic_ids="MT-08,TE-01", primary_reader="業務",
+               readers=json.dumps([{"reader": r, "score": s, "reason": "x"} for r, s in
+                                   [("業務", 1), ("研發", 2), ("PM", 2), ("主管", 3)]], ensure_ascii=False),
+               summary_basis="full_text", summary_check="ok")
+    add_report(client, 2, topic_ids=None)
+    adopt(client, 2, 1)
+    classify(client, {"category": "Technology"}, 1)
+    archive = export_zip(client)
+    assert archive.read("metadata.csv").startswith(b"\xef\xbb\xbf")
+    texts = zip_texts(archive)
+    table = list(csv.reader(io.StringIO(texts["metadata.csv"], newline="")))
+    assert table[0] == PLAN_CSV_COLUMNS
+    assert [row[0] for row in table[1:]] == ["1", "2"]            # sorted by id
+    rows = csv_rows(texts)
+    assert sorted(row["檔案路徑"] for row in rows.values()) == sorted(set(archive.namelist()) - {"metadata.csv"})
+    first = rows[1]
+    adopted_at = first.pop("採用時間(UTC)")
+    assert adopted_at.endswith("Z") and adopted_at.startswith("20")
+    assert first == {
+        "編號": "1", "檔案路徑": "Public source/Technology/0001_甲, 引號 換行.md", "標題": "甲, \"引號\" 換行",
+        "原文連結": "https://example.com/r1", "來源網域": "example.com", "發布者": "研究公司", "發布日期": "2026-10-02",
+        "系統找到時間(UTC)": "2026-11-01T10:00:00Z", "文件庫": "Public source", "子資料夾": "Technology",
+        "分類方式": "人工", "系統子題": "IT/OT Convergence", "主題ID": "MT-08, TE-01", "相關度": "高", "主要讀者": "業務",
+        "讀者分數": "業務:1；研發:2；PM:2；主管:3", "摘要依據": "全文", "數字檢查": "通過", "僅限內部使用": "否",
+        "注意事項": "", "採用者": account["username"]}
+    assert (rows[2]["分類方式"], rows[2]["主題ID"], rows[2]["讀者分數"]) == ("自動", "MT-08", "")
+
+
+def test_export_csv_formula_injection(client):
+    """38."""
+    add_report(client, 1, title='=HYPERLINK("http://evil.example","x")', publisher="+cmd|calc",
+               source_domain="-2+3", subcategory="@SUM(A1)", relevance_level="  =1", topic_ids="\t=2")
+    adopt(client, 1)
+    row = csv_rows(zip_texts(export_zip(client)))[1]
+    assert row["標題"] == "'=HYPERLINK(\"http://evil.example\",\"x\")"
+    assert row["發布者"] == "'+cmd|calc" and row["來源網域"] == "'-2+3" and row["系統子題"] == "'@SUM(A1)"
+    assert not any(cell.lstrip().startswith(("=", "+", "-", "@")) for cell in row.values())
+
+
+HOSTILE_TITLES = ["../../../../evil", "..\\..\\evil", "/abs/path", "C:\\Windows\\evil", "..", ".", "CON",
+                  "a\x00b", "x" * 500, "\u202egpj.exe", "nested/../../out", "~/.ssh/config", ""]
+
+
+def test_export_hostile_titles_stay_inside_zip(client, tmp_path):
+    """40."""
+    for rid, title in enumerate(HOSTILE_TITLES, 1):
+        add_report(client, rid, title=title, created_at=datetime(2026, 11, 1, 10, rid))
+    adopt(client, *range(1, len(HOSTILE_TITLES) + 1))
+    archive = export_zip(client)
+    names = archive.namelist()
+    assert len(names) == len(HOSTILE_TITLES) + 1
+    for name in names:
+        assert "\\" not in name and not name.startswith("/") and ":" not in name and "\x00" not in name
+        assert all(part not in ("", ".", "..") for part in name.split("/"))
+        assert name == "metadata.csv" or name.split("/")[:2] == ["Public source", "Market Trend"]
+    target = tmp_path / "unzipped"
+    archive.extractall(target)
+    files = [p for p in target.rglob("*") if p.is_file()]
+    assert len(files) == len(names) and all(p.resolve().is_relative_to(target.resolve()) for p in files)
+
+
+def test_export_same_titles_do_not_collide(client):
+    """41. Same or case-only different titles (one file on Windows and macOS)."""
+    for rid, title in enumerate(["Same title", "Same title", "SAME TITLE", "same/title", "same title."], 1):
+        add_report(client, rid, title=title)
+    adopt(client, 1, 2, 3, 4, 5)
+    names = export_zip(client).namelist()
+    assert len({n.casefold() for n in names}) == len(names) == 6
+
+
+def test_export_unsafe_url_and_markup_are_neutralised(client):
+    """42."""
+    add_report(client, 1, url="javascript:alert(1)", title="<script>alert(1)</script> [x](javascript:y)",
+               summary="# 假標題\n<img src=x onerror=alert(1)>\n![圖](http://evil.example/a.png)",
+               key_points=json.dumps(["# 假標題", "[點我](javascript:alert(1))"], ensure_ascii=False),
+               key_numbers=json.dumps([{"type": "<b>", "value": "[1]", "quote": "</p><iframe>1</iframe>"}]),
+               publisher="<a href=x>p</a>")
+    adopt(client, 1)
+    texts = zip_texts(export_zip(client))
+    md = md_of(texts, 1)
+    assert "<" not in md and "[" not in md                     # no HTML, links or images can form
+    assert "&lt;script&gt;" in md and "\\# 假標題" in md
+    assert [line for line in md.split("\n") if line.startswith("# ")] == [
+        "# &lt;script&gt;alert(1)&lt;/script&gt; &#91;x&#93;(javascript:y)"]
+    assert md.rstrip().endswith("## 原文連結\n\n無可用的原文連結")
+    assert csv_rows(texts)[1]["原文連結"] == "無可用的原文連結"
+
+
+@pytest.mark.parametrize("limit, expected", [
+    ({"export_max_reports": 1}, "目前採用 2 篇，一次最多 1 篇"),
+    ({"export_max_bytes": 200}, "壓縮前內容超過"),
+])
+def test_export_limits_413(make_client, limit, expected):
+    """43."""
+    client = make_client(**limit)
+    add_report(client, 1)
+    add_report(client, 2)
+    adopt(client, 1, 2)
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 413 and expected in r.json()["detail"]
+    assert r.headers["content-type"].startswith("application/json")        # no partial file
+    row = activity(client, "export")[-1]
+    assert row.status == "error" and expected in row.error
+
+
+def test_export_default_limits(account, mir_db, tmp_path):
+    settings = make_settings(mir_db, tmp_path, account)
+    assert (settings.export_max_reports, settings.export_max_bytes) == (1000, 50 * 1024 * 1024)
+
+
+def test_export_failure_is_logged(client, monkeypatch):
+    """An unsafe path stops the whole export, and the failure is on record."""
+    add_report(client, 1)
+    adopt(client, 1)
+    monkeypatch.setattr(export, "safe_filename", lambda *_: "..")
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 500 and r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試"}
+    row = activity(client, "export")[-1]
+    assert row.status == "error" and "不安全" in row.error
+
+
+def test_export_logs_activity_and_changes_no_state(client, mir_db, account):
+    """44."""
+    add_report(client, 1)
+    add_report(client, 2, duplicate_of=1)
+    add_report(client, 3)
+    adopt(client, 1, 2)
+    classify(client, {"category": "Technology"}, 1)
+    before = snapshot(mir_db)
+    rows_before = len(db.recent_activity(1000, engine=client.app.state.engine))
+    r = client.get(EXPORT_URL)
+    assert r.status_code == 200
+    assert snapshot(mir_db) == before
+    rows = db.recent_activity(1000, engine=client.app.state.engine)
+    assert len(rows) == rows_before + 1
+    row = activity(client, "export")[-1]
+    assert (row.status, row.result_count, row.error) == ("ok", 2, None)
+    assert row.reason == f"flagged=1 | zip={len(r.content)} bytes | by {account['username']}"
+
+
+def test_export_works_while_database_locked(client, mir_db, capsys):
+    """45."""
+    add_report(client, 1)
+    adopt(client, 1)
+    lock = lock_database(mir_db)
+    try:
+        r = client.get(EXPORT_URL)
+    finally:
+        lock.execute("ROLLBACK")
+        lock.close()
+    assert r.status_code == 200 and r.headers["x-mir-warning"] == "activity-log-failed"
+    assert len(zipfile.ZipFile(io.BytesIO(r.content)).namelist()) == 2
+    assert activity(client, "export") == []
+    assert "動態紀錄" in capsys.readouterr().err
 
 
 # ---------- S2: audit, activity log, busy database ----------

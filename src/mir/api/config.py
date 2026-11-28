@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 from mir.db import PROJECT_ROOT
+from mir.export import MAX_BYTES, MAX_REPORTS
 
 ENV_PATH = PROJECT_ROOT / ".env"
 BACKUPS_DIR = PROJECT_ROOT / "data" / "backups"
@@ -113,6 +114,8 @@ class ApiSettings:
     # write API (s21)
     allowed_origins: tuple[str, ...] = ()    # extra origins allowed to send writes (proxy that rewrites Host)
     write_busy_seconds: float = 5.0          # wait this long for mir.db's write lock, then 503
+    export_max_reports: int = MAX_REPORTS    # export zip limits (413 above them); tests lower them
+    export_max_bytes: int = MAX_BYTES        # all files together, before compression
 
     # login (decisions 1 and 2, 2026-11-25)
     session_idle_seconds: int = 12 * 3600
