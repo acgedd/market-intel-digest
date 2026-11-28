@@ -52,10 +52,16 @@ powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath 
 
 打包檔裡有什麼：
 
-- 有：Git 裡目前版本的程式和文件、剛建置好的網頁（`web/dist/`）、資料庫複本（`data/mir.db`）、
-  `run.sh`、`post-restart.sh`、`.env.server.example`、`BUNDLE_INFO.txt`（版本和打包時間）。
+- 有：Git 裡目前版本的程式（含 `README.md`、`.env.example`）、剛建置好的網頁（`web/dist/`）、
+  資料庫複本（`data/mir.db`）、`run.sh`、`post-restart.sh`、`.env.server.example`、
+  `BUNDLE_INFO.txt`（版本和打包時間）。
 - 沒有：`.env`、登入資料庫、其他資料庫、關鍵字清單 Excel、`uploads/`、`output/`、`data/backups/`、
-  客戶和主辦單位的原始文件、測試程式（`tests/`）、工作紀錄（`docs/memory/`）。
+  整個 `docs/` 資料夾（包含這份部署文件，請在電腦上看）、測試程式（`tests/`）、`CLAUDE.md`。
+  伺服器用不到它們。
+
+打包最後會掃描有沒有像 API key 的字串，包含資料庫裡的每一個文字欄位。
+掃到就打包失敗，畫面只寫出位置，不會印出內容。如果位置在資料庫裡（例如某篇文章剛好有類似的字串），
+不要自己改檢查規則，把訊息回報。
 
 打包檔裡有報告資料庫。只上傳到自己的伺服器，不要寄給別人，不要放上 GitHub。
 
