@@ -24,7 +24,8 @@
 
 .PARAMETER OutPath
   Where to write the bundle. Default (dist/ is not in git): dist\mir-bundle.tar.gz, or
-  dist\mir-update.tar.gz with -CodeOnly.
+  dist\mir-update.tar.gz with -CodeOnly. A given path must end with .tar.gz, its folder must exist,
+  and it must not be -DbPath, -KeywordsPath or a file git tracks. An older file there is replaced.
 
 .PARAMETER PythonExe
   Python used for the database copy and the checks. Default: .venv\Scripts\python.exe in the project.
@@ -77,6 +78,8 @@ try {
         $name = 'mir-bundle.tar.gz'
         if ($CodeOnly) { $name = 'mir-update.tar.gz' }
         $OutPath = Join-Path (Join-Path $root 'dist') $name
+        # dist\ is not in git, so a fresh clone does not have it yet.
+        New-Item -ItemType Directory -Path (Join-Path $root 'dist') -Force | Out-Null
     }
     if (-not $PythonExe) { $PythonExe = Join-Path $root '.venv\Scripts\python.exe' }
     $OutPath = Get-FullPath $OutPath
@@ -90,6 +93,11 @@ try {
     foreach ($name in 'git', 'npm.cmd') {
         if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { throw "找不到指令：$name" }
     }
+
+    # Checked before anything is deleted: a typo such as -OutPath .\mir.db must never remove a real file.
+    $outArguments = @($tools, 'check-out', $OutPath, '--tracked-root', $root, '--input', $KeywordsPath)
+    if (-not $CodeOnly) { $outArguments += @('--input', $DbPath) }
+    Invoke-Tool '檢查 -OutPath' $PythonExe $outArguments
 
     # A bundle from an earlier run must not look like the result of this one.
     if (Test-Path -LiteralPath $OutPath) { Remove-Item -LiteralPath $OutPath -Force }
@@ -157,8 +165,6 @@ try {
     if ($CodeOnly) { $checkArguments += '--code-only' }
     Invoke-Tool '打包檔檢查' $PythonExe $checkArguments
 
-    $outFolder = Split-Path -Parent $OutPath
-    if (-not (Test-Path -LiteralPath $outFolder)) { New-Item -ItemType Directory -Path $outFolder -Force | Out-Null }
     Move-Item -LiteralPath $built -Destination $OutPath
     $size = [math]::Round((Get-Item -LiteralPath $OutPath).Length / 1MB, 2)
     Write-Host "完成：$OutPath（$size MB，commit $commit）"

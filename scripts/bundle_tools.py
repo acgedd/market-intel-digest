@@ -1,5 +1,9 @@
 """Helpers for scripts/make_deploy_bundle.ps1.
 
+  python scripts/bundle_tools.py check-out OUT --tracked-root DIR [--input FILE ...]
+                                                          fail unless OUT may be (over)written: ends with .tar.gz,
+                                                          its folder exists, and it is neither an input file nor
+                                                          a file git tracks. Changes nothing
   python scripts/bundle_tools.py copy-db SOURCE TARGET    copy the report database with SQLite's backup API,
                                                           then require PRAGMA integrity_check = ok
   python scripts/bundle_tools.py topic-names WORKBOOK OUT write the topic name file (ID and Chinese name of each
@@ -24,8 +28,10 @@ Exit code 1 on any problem. Found text is never printed, only where it is.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -64,6 +70,37 @@ ALLOWED_LITERAL_LINES = tuple(b're.compile(r"' + prefix + rb'[A-Za-z0-9_\-]+"),'
 
 class BundleError(Exception):
     pass
+
+
+# ---------- output path ----------
+
+def _same_file(a: Path, b: Path) -> bool:
+    """True for another spelling of the same file too (relative path, letter case, link, short name)."""
+    try:
+        return os.path.samefile(a, b)
+    except FileNotFoundError:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def check_out_path(out: Path, inputs: list[Path], tracked_root: Path) -> None:
+    """The bundle script deletes and rewrites OUT, so a typo must never point it at a file that matters."""
+    out = Path(os.path.abspath(out))
+    if not out.name.lower().endswith(".tar.gz"):
+        raise BundleError(f"-OutPath 一定要以 .tar.gz 結尾：{out}")
+    if not out.parent.is_dir():
+        raise BundleError(f"-OutPath 的資料夾不存在（先建立它）：{out.parent}")
+    if out.is_dir():
+        raise BundleError(f"-OutPath 是一個資料夾，要給檔名：{out}")
+    for item in inputs:
+        if _same_file(out, item):
+            raise BundleError(f"-OutPath 和輸入檔是同一個檔案，不能覆蓋：{out}（輸入：{item}）")
+    done = subprocess.run(["git", "-C", str(tracked_root), "ls-files", "-z"], capture_output=True, timeout=120)
+    if done.returncode != 0:
+        raise BundleError(f"檢查 -OutPath 時 git ls-files 失敗：{done.stderr.decode('utf-8', 'replace').strip()}")
+    if out.exists():
+        for name in done.stdout.decode("utf-8").split("\0"):
+            if name and _same_file(out, Path(tracked_root) / name):
+                raise BundleError(f"-OutPath 是 Git 追蹤的檔案，不能覆蓋：{out}")
 
 
 # ---------- database ----------
@@ -266,9 +303,10 @@ def forbidden_reason(name: str, *, code_only: bool = False) -> str | None:
     base, parts = path.name, path.parts
     if name.startswith("/") or ".." in parts or "\\" in name:
         return "路徑會寫到解壓資料夾外面"
-    if base.startswith(".env") and base not in ALLOWED_ENV_NAMES:
+    # any letter case: Windows and macOS would treat ".ENV" or "confidential/" as the same name
+    if base.lower().startswith(".env") and base not in ALLOWED_ENV_NAMES:
         return ".env 檔（可能有密碼或 key）"
-    if any(part in FORBIDDEN_FOLDERS for part in parts[:-1]):
+    if any(part.lower() in {folder.lower() for folder in FORBIDDEN_FOLDERS} for part in parts[:-1]):
         return "不該打包的資料夾"
     if name.startswith(FORBIDDEN_PREFIXES) or base in FORBIDDEN_BASENAMES:
         return "伺服器用不到的檔案（客戶文件、工作紀錄、測試）"
@@ -331,6 +369,10 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="bundle_tools.py", description="deployment bundle helpers")
     sub = parser.add_subparsers(dest="command", required=True)
+    check_out = sub.add_parser("check-out")
+    check_out.add_argument("out")
+    check_out.add_argument("--tracked-root", required=True)
+    check_out.add_argument("--input", action="append", default=[])
     copy = sub.add_parser("copy-db")
     copy.add_argument("source")
     copy.add_argument("target")
@@ -346,6 +388,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--code-only", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "check-out":
+            check_out_path(Path(args.out), [Path(p) for p in args.input], Path(args.tracked_root))
+            return 0
         if args.command == "copy-db":
             counts = copy_db(Path(args.source), Path(args.target))
             print(f"資料庫複製完成，integrity_check = ok；reports {counts['reports']} 筆，"
