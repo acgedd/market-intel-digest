@@ -126,4 +126,5 @@
 | 2026-11-28 | 首次上線只設一個登入帳號（給 client，使用者驗收用同一組），今天不改 API；雜湊用 `hash-password` 在使用者本機產生，明文密碼只有使用者看到，不經過 Claude 或任何 AI，不寫入檔案、紀錄或 commit；部署文件寫首次上線與換密碼步驟；「多帳號支援」列 ROADMAP 待決定，等 client 回覆使用人數，要做先寫計畫經使用者核准 | 使用者決定；後端目前只支援一組 `MIR_ADMIN_*` 帳號，多帳號是新功能、會改 API |
 | 2026-11-28 | 首次上線部署包：只在已 migrate 的備份副本上，把 18 篇 tavily.com 報告全文中完全等於 Tavily 範例佔位字串（`tvly-` 接 `YOUR_API_KEY`）的字串改成「（API key 範例已移除）」，再 VACUUM、重新打包；正式 mir.db、掃描規則、程式都不改。驗證：改動剛好 18 篇、其他欄位與其他報告不變（逐欄比對）、詳細頁的數字檢查與對照句子不變、打包檢查與部署包驗證全過 | 打包檢查擋下 Tavily 官網範例程式的公開佔位字串（不是真的 key）；掃描規則維持嚴格 |
 | 2026-11-28 | 「抓取全文時對像 key 的字串做遮蔽」列入 n2 前待決定；ROADMAP 新增最後階段「資安加固」（s31、s32 之後、V3 定稿之前）：pip-audit、npm audit、bandit、semgrep、gitleaks、OWASP ZAP 基本掃描、只讀 reviewer 依 OWASP Top 10 審查、安全標頭與限流、「做了／沒做」清單；DNS rebinding 維持跟 s20 | 使用者決定；n2 可能再遇到同類網頁或真的外洩 key |
+| 2026-11-28 | client 的登入密碼在驗收全部通過後，由使用者親口告訴 client，不用訊息或檔案；GitHub 儲存庫 `acgedd/market-intel-digest` 使用者已確認是 Private | 使用者決定；明文密碼不經過任何 AI、不留紀錄 |
 | 2026-11-27 | 前端受控勾選框用 `key` 帶入目前值並加 `autoComplete="off"` | Chromium 端到端測試發現畫面上的勾和網址篩選條件不一致、重新整理後還原舊值 |
