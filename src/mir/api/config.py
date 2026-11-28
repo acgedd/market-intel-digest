@@ -17,6 +17,10 @@ mode: without an account the API does not start.
   MIR_WEB_DIST              production mode: folder of the built front end (web/dist). The API then also
                             serves the pages on the same address. Relative = from the project root.
                             Default empty: the API serves no pages (development uses the Vite server)
+  MIR_TOPIC_NAMES           topic name file (data/topic_names.json, made by the bundle script). The report
+                            filters then take the Chinese topic names from it and never read the keyword
+                            workbook. Relative = from the project root. A missing or wrong file stops the API.
+                            Default empty: names come from the keyword workbook in data/
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from mir import topic_names
 from mir.db import PROJECT_ROOT
 
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -71,12 +76,21 @@ def parse_networks(raw: str, name: str = "TRUSTED_PROXIES") -> tuple[IpNetwork, 
     return tuple(nets)
 
 
-def parse_web_dist(raw: str) -> Path | None:
-    """MIR_WEB_DIST: empty = web mode off. A relative path is relative to the project root, not the cwd."""
+def parse_project_path(raw: str) -> Path | None:
+    """MIR_WEB_DIST, MIR_TOPIC_NAMES: empty = off. A relative path is relative to the project root, not the cwd."""
     if not raw:
         return None
     path = Path(raw).expanduser()
     return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+
+
+def read_topic_names(path: Path) -> dict[str, str]:
+    """MIR_TOPIC_NAMES: {topic ID: Chinese name}. A configured file that cannot be used stops the API."""
+    try:
+        return topic_names.load_topic_names(path)
+    except topic_names.TopicNamesError as exc:
+        raise ApiConfigError(f"MIR_TOPIC_NAMES 指的主題名稱檔不能用：{exc}：{path}"
+                             "（重新打包產生這個檔案，或清空 MIR_TOPIC_NAMES）") from exc
 
 
 def check_web_dist(path: Path) -> None:
@@ -109,6 +123,7 @@ class ApiSettings:
     auth_db_path: Path = DEFAULT_AUTH_DB
     keywords_path: Path | None = None        # None = the default keyword workbook in data/
     web_dist: Path | None = None             # None = web mode off (no pages served)
+    topic_names_path: Path | None = None     # None = topic names come from the keyword workbook
 
     # login (decisions 1 and 2, 2026-11-25)
     session_idle_seconds: int = 12 * 3600
@@ -171,9 +186,12 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         trusted_proxies=parse_networks(get("TRUSTED_PROXIES")),
         db_path=Path(raw_db).expanduser().resolve() if raw_db else None,
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
-        web_dist=parse_web_dist(get("MIR_WEB_DIST")),
+        web_dist=parse_project_path(get("MIR_WEB_DIST")),
+        topic_names_path=parse_project_path(get("MIR_TOPIC_NAMES")),
     )
     check_auth_settings(settings)
     if settings.web_dist is not None:
         check_web_dist(settings.web_dist)
+    if settings.topic_names_path is not None:
+        read_topic_names(settings.topic_names_path)
     return settings
