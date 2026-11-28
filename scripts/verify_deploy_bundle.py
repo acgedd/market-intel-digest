@@ -264,8 +264,8 @@ def check_modes_names_and_line_endings(bundle: Path, unpacked: Path, target: Pat
 def scan_bundle(bundle: Path, work: Path, seed: dict, *, code_only: bool = False) -> None:
     report = bundle_tools.check_bundle(bundle, code_only=code_only)
     ok(report.problems == [], f"打包檔檢查有問題：{report.problems}")
-    label = "update" if code_only else "first"
-    unpacked = work / f"scan-{label}"
+    kind = "update" if code_only else "first"
+    unpacked = work / f"scan-{kind}"
     with tarfile.open(bundle) as tar:
         tar.extractall(unpacked, filter="data")
 
@@ -314,7 +314,7 @@ def scan_bundle(bundle: Path, work: Path, seed: dict, *, code_only: bool = False
     ok([(hit.where, hit.allowed) for hit in everything.literals] == [(bundle_tools.REDACTION_FILE, True)] * 2,
        f"開頭字樣應該只有 db.py 的兩行：{everything.literals}")
     ok(all(scan.literals == [] for scan in without_literals), "資料庫或 web/dist 有開頭字樣")
-    check_modes_names_and_line_endings(bundle, unpacked, work / f"gnu-{label}")
+    check_modes_names_and_line_endings(bundle, unpacked, work / f"gnu-{kind}")
 
 
 def server_env(app_dir: Path) -> dict[str, str]:
