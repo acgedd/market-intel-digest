@@ -1064,6 +1064,30 @@ def test_quote_lists_with_unreadable_items_say_so(authed, app, field):
     assert any(field in w for w in body["warnings"])
 
 
+# --- "found" is false only when the number really is not in the source ---
+
+@pytest.mark.parametrize("quote", ["公司的營收大約是1,250億元左右。", ""], ids=["miscopied quote", "no quote"])
+def test_cited_number_with_a_wrong_quote_is_still_found_in_the_text(authed, app, quote):
+    """The dashboard says 原文找不到這個數字 when found is false, so a quote the AI copied wrong
+    must not be enough: the code looks for the number itself."""
+    wanted = chinese_sentence("公司營收達1,250億元", 40)
+    article_report(app, wanted + "述" * 199 + "。", "營收",
+                   cited_numbers=_json([{"number": "1,250", "quote": quote}]))
+    body = authed.get("/api/reports/1").json()
+    [evidence] = body["number_evidence"]
+    assert evidence["cited_by_ai"] is True and evidence["found"] is True
+    assert evidence["source_sentence"] == wanted and evidence["omitted"] is False
+    assert evidence["ai_quote"] == (quote or None)             # what the AI wrote stays as it wrote it
+
+
+@pytest.mark.parametrize("number", ["7,777", "沒有數字"], ids=["not in the text", "value without digits"])
+def test_cited_number_that_is_not_in_the_text_is_not_found(authed, app, number):
+    article_report(app, chinese_sentence("公司營收達1,250億元", 40) + "述" * 199 + "。", "營收",
+                   cited_numbers=_json([{"number": number, "quote": "原文沒有這一句。"}]))
+    [evidence] = authed.get("/api/reports/1").json()["number_evidence"]
+    assert evidence["found"] is False and evidence["source_sentence"] is None and evidence["omitted"] is False
+
+
 def test_english_sentence_split_is_unchanged():
     """A full stop, ! or ? still only ends an English sentence when a space or line follows."""
     from mir.review import find_source_sentence
