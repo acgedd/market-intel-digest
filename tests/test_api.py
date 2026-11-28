@@ -1051,5 +1051,5 @@ def test_unprotected_routes_are_exactly_known(app, client):
     expected_protected = {"/api/reports", "/api/reports/filters", "/api/reports/{report_id}", "/api/activity",
                           "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json",
                           "/api/reports/{report_id}/decision", "/api/reports/{report_id}/curation",
-                          "/api/reports/{report_id}/classification"}
+                          "/api/reports/{report_id}/classification", "/api/curation/reports"}
     assert expected_protected <= {p for _m, p in get_routes(app)}
