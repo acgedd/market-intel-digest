@@ -214,7 +214,7 @@ PUT /api/reports/12/classification
 - 欄位有三種狀態：**給字串**＝設人工值；**給 `null`**＝改回自動值；**不給**＝不動。
 - 至少要給一個欄位。多餘欄位（包含 `subcategory`）回 `422`。
 - 人工值即使和目前自動值相同也會存起來，代表「client 確認過」；之後自動分類改變，生效值仍維持 client 的選擇。
-- `internal_only = true`（內部文件，之後上傳功能會用到）的報告不能把文件庫改成 `Public source`：`409 {"detail": "這是僅限內部使用的文件，不能移到 Public source"}`。改文件庫不會改變 `internal_only`。
+- `internal_only = true`（內部文件，之後上傳功能會用到）的報告不能把文件庫改成 `Public source`：`409 {"detail": "這是僅限內部使用的文件，不能移到 Public source"}`。改文件庫不會改變 `internal_only`。`internal_only` 的報告，文件庫生效值一律是 `Internal Insight`（回應、挑選清單篩選、匯出資料夾都一樣），不管自動值或以前的人工值是什麼；資料庫裡存的值不改。所以改回自動值永遠可以（2026-11-28 審查修正）。
 
 ### 4.4 單篇狀態與歷史
 

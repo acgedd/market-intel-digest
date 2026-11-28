@@ -2,8 +2,9 @@
 
 Automatic classification lives in reports.library / reports.category and is never
 changed here. What the client chose lives in report_curation; the effective value
-is the client's if set, else the automatic one. Every change also adds a
-curation_history row in the same transaction.
+is the client's if set, else the automatic one (an internal-only report is always
+in Internal Insight). Every change also adds a curation_history row in the same
+transaction.
 
 No web framework here, so the newsletter step (s22) can use it too. The caller
 owns the session and its transaction.
@@ -15,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer
 
 from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, STATUS_EXCLUDED, CurationHistory, Report,
@@ -28,6 +29,7 @@ FIELD_CATEGORY = "category"
 # what the client can classify, with the only values accepted
 ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS}
 PUBLIC_LIBRARY = "Public source"
+INTERNAL_LIBRARY = "Internal Insight"
 HISTORY_LIMIT = 100
 
 
@@ -55,6 +57,22 @@ class Result:
 
 def effective(user_value: str | None, auto_value: str | None) -> str | None:
     return user_value or auto_value
+
+
+def effective_value(report: Report, field: str, user_value: str | None) -> str | None:
+    """The library or category in use. An internal-only report is always in Internal Insight,
+    whatever was stored before; the stored values are left as they are."""
+    if field == FIELD_LIBRARY and report.internal_only:
+        return INTERNAL_LIBRARY
+    return effective(user_value, getattr(report, field))
+
+
+def effective_column(field: str):
+    """effective_value as SQL, for filtering. Needs report_curation outer joined to reports."""
+    value = func.coalesce(getattr(ReportCuration, f"user_{field}"), getattr(Report, field))
+    if field == FIELD_LIBRARY:
+        return case((Report.internal_only.is_(True), INTERNAL_LIBRARY), else_=value)
+    return value
 
 
 def load(session: Session, report_id: int) -> tuple[Report, ReportCuration | None]:
@@ -117,12 +135,9 @@ def set_classification(session: Session, report_id: int, values: Mapping[str, st
         old = getattr(row, f"user_{field}") if row else None
         if old != values[field]:
             changes.append(FieldChange(field, old, values[field]))
-    if report.internal_only:
-        asked = values.get(FIELD_LIBRARY) == PUBLIC_LIBRARY
-        reverted_into = any(c.field == FIELD_LIBRARY and effective(c.new, report.library) == PUBLIC_LIBRARY
-                            for c in changes)
-        if asked or reverted_into:
-            raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source")
+    # going back to automatic is always safe: effective_value keeps it in Internal Insight
+    if report.internal_only and values.get(FIELD_LIBRARY) == PUBLIC_LIBRARY:
+        raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source")
     if not changes:
         return Result(report, row, ())
     row = _row_for_change(session, report_id, row)
