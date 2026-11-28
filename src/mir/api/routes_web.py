@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Response
-from fastapi.responses import JSONResponse
 
 from mir.api.config import check_web_dist
 
@@ -51,25 +50,6 @@ CONTENT_SECURITY_POLICY = "; ".join((
 ))
 # The paths of web/src/App.tsx. /reports/{report_id} is added separately (digits only).
 SPA_PATHS = ("/", "/login", "/activity", "/reports", "/upload", "/curate", "/newsletter", "/settings")
-
-
-class NoSlashRedirect:
-    """Outside /api/, a path ending in "/" (other than "/" itself) is 404.
-
-    Starlette would otherwise redirect /login/ to /login. Behind a TLS proxy (proxy_headers=False) the
-    Location it writes starts with http://, so the browser would leave https and could send the password
-    unencrypted. /api/ paths are passed on untouched. Pure ASGI, so SSE is not buffered.
-    """
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            path = scope["path"]
-            if path != "/" and path.endswith("/") and not path.startswith("/api/"):
-                return await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
-        await self.app(scope, receive, send)
 
 
 def load_assets(folder: Path) -> dict[str, tuple[bytes, str]]:

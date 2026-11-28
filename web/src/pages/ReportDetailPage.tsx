@@ -289,6 +289,8 @@ function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
               <td className="px-3 py-2">
                 {e.found && e.source_sentence ? (
                   <Highlight text={e.source_sentence} needle={e.number} />
+                ) : e.found && e.omitted ? (
+                  <span className="text-slate-500">{e.omitted_reason ?? "對照省略：請看原文連結"}</span>
                 ) : (
                   <span className="font-semibold text-red-700">原文找不到這個數字</span>
                 )}

@@ -21,6 +21,9 @@
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
 - 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
 - 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
+- 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
+- s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
+- 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
 - 詳細需求：`docs/requirements/市場情資自動化系統需求規格書_繁體中文_v2.md`
@@ -83,19 +86,29 @@ src/mir/
   quality.py              程式品質檢查（python -m mir quality）：數字重查、關鍵數據、競爭者分類、近似重複、內容不足；newsletter_eligible()
   pipeline.py             整條流程（python -m mir run）：關鍵字到摘要再到品質檢查，共用 run_id，印出總結
   review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
-  api/                    階段 2 後端 API（FastAPI，只讀；除登入登出外沒有寫入 API）
+  curation.py             s21：採用／不採用、人工分類（生效值 = 人工值，否則自動值；internal_only 一律 Internal Insight）、修改歷史；adopted_report_ids() 給 s22 用
+  export.py               s21：匯出 zip（安全檔名、每篇 .md、metadata.csv；不含全文）
+  topic_names.py          部署用主題名稱檔（只有主題 ID、中文名稱）
+  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出和 s21 的兩個 PUT）
     config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
-    database.py           開報告資料庫（MIR_DB_PATH），檢查結構、拒絕 data/backups/
+    database.py           開報告資料庫（MIR_DB_PATH），檢查結構（缺 s21 的表要先 migrate）、拒絕 data/backups/；寫入專用 engine
     passwords.py          內建 scrypt 密碼雜湊
     auth_store.py         data/auth.db：登入狀態、失敗次數、鎖定、登入事件
-    security.py           真實 IP（只信任 TRUSTED_PROXIES）、require_session、只收 JSON
+    security.py           真實 IP（只信任 TRUSTED_PROXIES）、require_session、require_same_origin（CSRF）、只收 JSON
     routes_auth.py        登入、登出、me、要登入的 /docs
     routes_reports.py     報告清單、篩選選項、詳細（每個數字附原文句子，不回傳全文）
     routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送
+    routes_curate.py      s21：PUT 決定、PUT 分類、單篇狀態與歷史、挑選清單、匯出 zip
+    routes_web.py         正式模式（MIR_WEB_DIST）才掛：前端頁面與 /assets/（明確路由，不用 StaticFiles）
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
-    cli.py                python -m mir api／hash-password／fake-activity
+    cli.py                python -m mir api／hash-password／fake-activity／migrate
 tests/                    自動測試（用假資料與假 client）
   e2e_seed.py             前端端到端測試用：暫存測試資料庫、隨機帳號（拒絕正式 mir.db 與 data/）
+deploy/                   伺服器用：run.sh、post-restart.sh、.env.server.example（LF 換行）
+scripts/
+  make_deploy_bundle.ps1  產生部署包（-DbPath 首次上線，-CodeOnly 更新；-KeywordsPath 產生主題名稱檔）
+  verify_deploy_bundle.py 用假資料驗證部署包（解壓、全新 venv、8100 埠實跑、key 掃描）
+  bundle_tools.py         打包與驗證共用（排除清單、掃描規則）
 web/                      階段 2 前端（React、TypeScript、Vite、Tailwind；node_modules、dist 不進 Git）
   package.json            套件全部鎖確切版本，搭配 package-lock.json；安裝一律 npm ci
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
@@ -143,6 +156,10 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫複本（從 data/backups/ 複製）
 .\.venv\Scripts\python.exe -m mir api                  # 後端 API：http://127.0.0.1:8000（/docs 要登入）
 .\.venv\Scripts\python.exe -m mir.api fake-activity    # 開發用：每秒寫一筆假動態紀錄到 MIR_DB_PATH（拒絕正式 mir.db）
+.\.venv\Scripts\python.exe -m mir.api migrate          # 升級 MIR_DB_PATH（沒設就是 mir.db）加 s21 的表；先自動備份，已是最新就不動
+.\scripts\make_deploy_bundle.ps1 -DbPath <資料庫> -KeywordsPath <關鍵字 Excel>  # 首次上線部署包（資料庫用 backup API 複製，不改原檔）
+.\scripts\make_deploy_bundle.ps1 -CodeOnly -KeywordsPath <關鍵字 Excel>         # 更新用部署包（沒有資料庫）
+.\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py --browser  # 用假資料驗證部署包（8100 埠；工作區要先 commit 乾淨）
 cd web; npm ci                                         # 前端安裝（照 package-lock.json）
 cd web; npm run dev                                    # 前端 http://127.0.0.1:5173（後端要先開在 8000）
 cd web; npm test                                       # 前端單元測試（Vitest）
@@ -173,6 +190,9 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 - API：新路由用 `app.add_api_route` 直接掛在 app 上（新版 FastAPI 的 include_router 會把路由藏起來，路由清單測試看不到）；資料路由一律加 `Depends(require_session)`。不加 StaticFiles、不開 CORS、不回傳 `extracted_text`。
+- 寫入路由：依序 `require_session`、`require_same_origin`（標頭 `X-MIR-Request: 1`，Origin／Referer 要等於 Host 或在 `ALLOWED_ORIGINS`）、`require_json`；用寫入專用 engine（`BEGIN IMMEDIATE`，等不到鎖回 503）；修改和歷史在同一交易；每次寫入寫動態紀錄。新增寫入路由要同步改 `tests/test_api.py` 的寫入路由清單測試。
+- 自動分類不被人工值覆蓋：人工值只存在 `report_curation`，pipeline 只寫 `reports`。
+- 部署包：`tests/`、`docs/`、`CLAUDE.md` 由打包腳本的排除清單排除（不用 .gitattributes export-ignore）。完整 key 樣式必須 0 筆；`sk-ant-`、`tvly-` 開頭字串只准出現在 `db.py` 的兩行遮蔽規則。伺服器更新只換程式，不覆蓋伺服器資料庫。
 - API 回傳時間一律 ISO 8601 帶時區（`mir.api.timefmt.iso_utc`，結尾 `Z`）；只有日期的欄位回 `YYYY-MM-DD`。
 - API 測試的 SSE 用真的 uvicorn（127.0.0.1 隨機埠），因為 TestClient 會等整個回應結束；串流間隔用設定改短。
 - 測試裡不要寫像 key 的字串（`sk-ant-...`、`tvly-...`），要用時在執行時組出來，避免 commit 前檢查與 GitHub 掃描誤判。

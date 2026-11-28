@@ -425,7 +425,7 @@ def scan_bundle(bundle: Path, work: Path, seed: dict, *, code_only: bool = False
 def server_env(app_dir: Path) -> dict[str, str]:
     """Nothing from this computer's settings or keys reaches the test server."""
     drop = ("MIR_", "ANTHROPIC", "TAVILY", "COOKIE_SECURE", "DOCS_ENABLED", "TRUSTED_PROXIES",
-            "ALLOWED_ORIGINS", "DATABASE_URL", "PYTHONPATH", "VIRTUAL_ENV")
+            "DATABASE_URL", "PYTHONPATH", "VIRTUAL_ENV")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(drop)}
     return env | {"PYTHONPATH": str(app_dir / "src"), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
 

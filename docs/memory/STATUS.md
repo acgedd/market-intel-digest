@@ -1,6 +1,19 @@
 # 目前進度
 
-最後更新：2026-11-27
+最後更新：2026-11-28（進行中，團隊作業交接用）
+
+## 2026-11-28 團隊作業（進行中）
+
+經理（Claude）只分配、審查、merge；teammate 都用 Sonnet，各自在 worktree 工作，不 push。進度表：`docs/planning/ROADMAP.md`；決定：`docs/memory/DECISIONS.md` 2026-11-28 各列。
+
+- worktree：`C:\Users\acgeddzzz\Documents\mir-deploy`（teammate deploy，8100 埠）、`mir-s21`（teammate s21-backend，8200 埠）、`mir-review`（reviewer 唯讀用，detached）。端到端測試固定 8010/5174，只由 reviewer 跑，一次一個。
+- 已在 main（未 push）：`81d3788` merge feat/deploy（正式模式提供 web/dist、打包與驗證腳本、deploy_agent37.md）；`5ff0318` 文件；`a8c2710` merge feat/s21-backend（採用／分類寫入 API、挑選清單、匯出 zip、migrate）；`cf51ff1` /api/ 斜線一律 404；`5c5d39b` CLAUDE.md、README。main 上 pytest 1106、Vitest 91、build、e2e 5+1 skip、部署包驗證 365 全過；正式 mir.db、auth.db 修改時間沒變。
+- 進行中 `fix/pre-deploy`（mir-s21，s21-backend）：4802d51 登入登出 Origin 檢查與 MIR_ALLOWED_ORIGINS 改名；a9ed33c、97b502b 截短不露出半個數字（詳細頁與匯出共用）；d763aa3、f47cc21 所有 id 上限（路徑、before_id、after_id、Last-Event-ID）；9a1325d 中文分句與每篇上限。第一輪審查不通過的項目已修（97b502b、f47cc21）。還要做：上限改為全文 30% 且最多 2,000 字、AI 引用句截短並共用上限、搜尋片段報告只套 2,000 且保留「僅依搜尋摘要」、前端數字對照表的灰字「對照省略」（單元與 e2e 測試，Chromium、WebKit）。各自獨立 commit，之後開 reviewer 審全部。
+- 待命 `feat/deploy-migrate`（mir-deploy，deploy，HEAD `b9e6cfb`）：打包前對資料庫副本跑 migrate、部署文件更新步驟與防呆、MIR_ALLOWED_ORIGINS 與 Safari 403 驗收。等 fix/pre-deploy 上 main 後才 `git merge main`（`deploy/.env.server.example` 會衝突），再審查、merge。
+- 全部 merge 後：main 重產部署包、重跑 pytest、Vitest、build、e2e、部署包驗證；更新本檔與 ROADMAP（「完成」只在審查通過且已 commit 後標）；最後 push。
+- 主資料夾未 commit：`docs/memory/DECISIONS.md`、`docs/planning/ROADMAP.md`、本檔。
+- 桌面工具：`start-backend.ps1` 啟動前對 `%TEMP%\mir-dev.db` 跑 migrate，`使用步驟.md` 已補說明（不進 Git）。
+- 已知、未排：e2e `reports.spec.ts:46` Chromium 偶發失敗（重新整理後勾選框不同步）；extract.py DNS rebinding（s20）；client_ip 只讀第一行 X-Forwarded-For（部署時確認代理）。
 
 ## 現在在哪個階段
 

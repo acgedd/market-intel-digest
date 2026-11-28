@@ -15,7 +15,8 @@ from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import EVENT_LOCKED, EVENT_LOGIN_FAIL, EVENT_LOGIN_OK, EVENT_LOGOUT, SessionInfo
 from mir.api.passwords import verify_password
-from mir.api.security import COOKIE_NAME, client_ip, rate_limit_key, require_json, require_session
+from mir.api.security import (COOKIE_NAME, client_ip, rate_limit_key, require_json, require_login_origin,
+                              require_session)
 from mir.api.timefmt import from_epoch
 from mir.db import log_activity
 
@@ -113,11 +114,12 @@ def register(app: FastAPI) -> None:
     """Routes are added to the app itself (not an APIRouter), so app.routes lists every route
     and the route-list security test sees them all."""
     app.state.login_locks = {}
+    checks = [Depends(require_login_origin), Depends(require_json)]     # origin first, before any counting
     app.add_api_route("/api/auth/login", login, methods=["POST"], status_code=204, tags=["auth"],
-                      dependencies=[Depends(require_json)],
+                      dependencies=checks,
                       responses={401: {"description": WRONG_LOGIN}, 429: {"description": "失敗太多次，暫時鎖定"}})
     app.add_api_route("/api/auth/logout", logout, methods=["POST"], status_code=204, tags=["auth"],
-                      dependencies=[Depends(require_json)])
+                      dependencies=checks)
     app.add_api_route("/api/auth/me", me, methods=["GET"], tags=["auth"])
     add_docs_routes(app)
 

@@ -52,6 +52,9 @@ export interface NumberEvidence {
   ai_quote: string | null;
   source_sentence: string | null;
   found: boolean;
+  /** Some original text of this row was left out to stay within the per-report limit. */
+  omitted: boolean;
+  omitted_reason: string | null;
   places: { field: string; text: string }[];
 }
 
