@@ -790,6 +790,55 @@ def test_report_detail_snippet_only_and_404(authed, reports):
     assert authed.get("/api/reports/abc").status_code == 422
 
 
+def long_sentence_report(app, sentence: str, number: str) -> None:
+    add_report(app.state.engine, 1, extracted_text=sentence,
+               **summarized(n=1, cited_numbers=_json([{"number": number, "quote": sentence}])))
+
+
+def test_report_detail_cuts_long_sentences_like_the_export(authed, app):
+    """Same function as the zip export: no partial number, "…" only where text was cut,
+    and the stored text is not changed."""
+    from sqlalchemy.orm import Session
+    from mir import export
+    # a plain 600-character window around 77777 would start inside the first amount
+    sentence = "前" * 400 + "1,500億美元" + "中" * 292 + "77777" + "後" * 600
+    long_sentence_report(app, sentence, "77777")
+    [evidence] = [e for e in authed.get("/api/reports/1").json()["number_evidence"] if e["cited_by_ai"]]
+    shown = evidence["source_sentence"]
+    assert shown == export.clip_quote(sentence, "77777")
+    assert "77777" in shown and set(shown.strip("…")) <= set("前中後7")
+    assert evidence["ai_quote"] == sentence
+    with Session(app.state.engine) as s:
+        assert s.get(db.Report, 1).extracted_text == sentence
+
+
+def test_report_detail_has_no_ellipsis_where_nothing_was_cut(authed, app):
+    sentence = "前" * 900 + "營收 77777 元"
+    long_sentence_report(app, sentence, "77777")
+    shown = authed.get("/api/reports/1").json()["number_evidence"][0]["source_sentence"]
+    assert shown.startswith("…") and shown.endswith("營收 77777 元")
+
+
+@pytest.mark.parametrize("sentence, number, shows", [
+    # appears twice: around the first place
+    ("前" * 900 + " 成長 5 倍 " + "中" * 900 + " 約 5 倍 " + "後" * 900, "5", "成長 5 倍"),
+    # not written that way anywhere: the start of the sentence
+    ("甲" * 900 + "營收達十二億元" + "乙" * 900, "12", "甲甲"),
+    # one "number" longer than the limit: dropped whole
+    ("前" * 900 + " " + "7-" * 400 + "7 " + "後" * 900, "7", "前前"),
+    # nothing but that long "number" around it: only the ellipsis is left
+    ("7-" * 900 + "7", "7", "…"),
+])
+def test_report_detail_never_returns_a_long_piece_of_the_text(authed, app, sentence, number, shows):
+    """A "sentence" without punctuation can be the whole text, so the detail always cuts at
+    600 characters, also when it cannot tell where the number is."""
+    long_sentence_report(app, sentence, number)
+    shown = authed.get("/api/reports/1").json()["number_evidence"][0]["source_sentence"]
+    assert len(shown) <= 602 and shown.strip("…") in sentence and shows in shown
+    if shows != "成長 5 倍":
+        assert "7" not in shown
+
+
 def test_checked_fields_match_stage1_review(app, reports):
     """The API evidence reads the same fields as the stage 1 manual spot-check list."""
     import json
