@@ -1,4 +1,4 @@
-"""挑選與歸類 (s21): adopt or reject a report, and read its state and history.
+"""挑選與歸類 (s21): adopt or reject a report, classify it, and read its state and history.
 
 The write routes need login, the cross-site checks (require_same_origin) and a
 JSON body. They never change the reports table (see mir.curation). Every change
@@ -12,25 +12,42 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy.orm import Session
 
 from mir import curation
 from mir.api.database import write_session
+from mir.api.routes_reports import CategoryName
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
 from mir.db import DECISION_UNDECIDED, Report, ReportCuration, log_activity, redact
+from mir.settings import LIBRARIES
 
 NOT_FOUND = "找不到這篇報告"
 LOG_FAILED = "已儲存，但動態紀錄寫入失敗"
 STEP_DECISION = "curate_decision"
+STEP_CLASSIFY = "curate_classify"
 
 ReportId = Annotated[int, Path(ge=1, le=2 ** 63 - 1)]       # larger numbers do not fit SQLite
+LibraryName = Literal[LIBRARIES]
 
 
 class DecisionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["adopted", "rejected", "undecided"]
+
+
+class ClassificationBody(BaseModel):
+    """A string sets the field, null goes back to automatic, a field left out stays."""
+    model_config = ConfigDict(extra="forbid")
+    library: LibraryName | None = None
+    category: CategoryName | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self):
+        if not self.model_fields_set:
+            raise ValueError("至少要給 library 或 category")
+        return self
 
 
 def curation_state(report: Report, row: ReportCuration | None) -> dict:
@@ -67,11 +84,18 @@ def _log_change(request: Request, step: str, report: Report, detail: str) -> lis
     return []
 
 
-def _unset(field: str) -> str:
-    return DECISION_UNDECIDED if field == curation.FIELD_DECISION else "auto"
+def _describe_decision(result: curation.Result) -> str:
+    return "; ".join(f"decision: {c.old or DECISION_UNDECIDED} -> {c.new or DECISION_UNDECIDED}"
+                     for c in result.changes)
 
 
-def _save(request: Request, step: str, change) -> dict:
+def _describe_classification(result: curation.Result) -> str:
+    return "; ".join(f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} "
+                     f"(effective: {curation.effective(c.new, getattr(result.report, c.field)) or '-'})"
+                     for c in result.changes)
+
+
+def _save(request: Request, step: str, change, describe) -> dict:
     """Run change(session, user, now) in one write transaction and build the answer."""
     app = request.app
     now = datetime.fromtimestamp(app.state.clock(), UTC)
@@ -84,11 +108,7 @@ def _save(request: Request, step: str, change) -> dict:
         raise HTTPException(status_code=404, detail=NOT_FOUND) from None
     except curation.NotAllowed as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    warnings = []
-    if result.changes:
-        detail = "; ".join(f"{c.field}: {c.old or _unset(c.field)} -> {c.new or _unset(c.field)}"
-                           for c in result.changes)
-        warnings = _log_change(request, step, result.report, detail)
+    warnings = _log_change(request, step, result.report, describe(result)) if result.changes else []
     return {"curation": state, "changed": bool(result.changes), "warnings": warnings}
 
 
@@ -97,7 +117,16 @@ def _save(request: Request, step: str, change) -> dict:
 def set_decision(report_id: ReportId, body: DecisionBody, request: Request) -> dict:
     """採用 / 不採用 / 改回未決定."""
     return _save(request, STEP_DECISION,
-                 lambda session, user, now: curation.set_decision(session, report_id, body.decision, user, now))
+                 lambda session, user, now: curation.set_decision(session, report_id, body.decision, user, now),
+                 _describe_decision)
+
+
+def set_classification(report_id: ReportId, body: ClassificationBody, request: Request) -> dict:
+    """改文件庫、子資料夾；null 改回自動值，不給的欄位不動."""
+    values = body.model_dump(exclude_unset=True)
+    return _save(request, STEP_CLASSIFY,
+                 lambda session, user, now: curation.set_classification(session, report_id, values, user, now),
+                 _describe_classification)
 
 
 def report_curation(report_id: ReportId, request: Request) -> dict:
@@ -118,6 +147,8 @@ def register(app: FastAPI) -> None:
     # order matters: 401 before the cross-site checks, then JSON only
     write = [Depends(require_session), Depends(require_same_origin), Depends(require_json)]
     app.add_api_route("/api/reports/{report_id}/decision", set_decision, methods=["PUT"],
+                      tags=["curation"], dependencies=write)
+    app.add_api_route("/api/reports/{report_id}/classification", set_classification, methods=["PUT"],
                       tags=["curation"], dependencies=write)
     app.add_api_route("/api/reports/{report_id}/curation", report_curation, methods=["GET"],
                       tags=["curation"], dependencies=login)

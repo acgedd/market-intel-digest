@@ -28,7 +28,7 @@ from mir.api.security import COOKIE_NAME, rate_limit_key
 ALLOWED_NON_API = {"/docs", "/openapi.json"}
 PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")}
 WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
-                ("PUT", "/api/reports/{report_id}/decision")}
+                ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification")}
 
 TEST_USER = "client"
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -1050,5 +1050,6 @@ def test_unprotected_routes_are_exactly_known(app, client):
     assert open_routes == PUBLIC_ROUTES
     expected_protected = {"/api/reports", "/api/reports/filters", "/api/reports/{report_id}", "/api/activity",
                           "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json",
-                          "/api/reports/{report_id}/decision", "/api/reports/{report_id}/curation"}
+                          "/api/reports/{report_id}/decision", "/api/reports/{report_id}/curation",
+                          "/api/reports/{report_id}/classification"}
     assert expected_protected <= {p for _m, p in get_routes(app)}

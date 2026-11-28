@@ -11,6 +11,7 @@ owns the session and its transaction.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -19,8 +20,14 @@ from sqlalchemy.orm import Session, defer
 
 from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, STATUS_EXCLUDED, CurationHistory, Report,
                     ReportCuration)
+from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
+FIELD_LIBRARY = "library"
+FIELD_CATEGORY = "category"
+# what the client can classify, with the only values accepted
+ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS}
+PUBLIC_LIBRARY = "Public source"
 HISTORY_LIMIT = 100
 
 
@@ -92,6 +99,38 @@ def set_decision(session: Session, report_id: int, decision: str, user: str, now
     change = FieldChange(FIELD_DECISION, old, new)
     _record(session, report_id, [change], user, now)
     return Result(report, row, (change,))
+
+
+def set_classification(session: Session, report_id: int, values: Mapping[str, str | None], user: str,
+                       now: datetime) -> Result:
+    """Set or revert the client's classification. In `values` a string sets that field, None goes
+    back to the automatic value, and a field that is absent stays as it is. A value equal to the
+    automatic one is still stored: the client confirmed it. reports is not touched."""
+    for field, value in values.items():
+        if field not in ALLOWED_VALUES or (value is not None and value not in ALLOWED_VALUES[field]):
+            raise ValueError(f"分類欄位或值不在允許清單：{field}={value!r}")
+    report, row = load(session, report_id)
+    changes = []
+    for field in ALLOWED_VALUES:                      # fixed order, whatever order the request used
+        if field not in values:
+            continue
+        old = getattr(row, f"user_{field}") if row else None
+        if old != values[field]:
+            changes.append(FieldChange(field, old, values[field]))
+    if report.internal_only:
+        asked = values.get(FIELD_LIBRARY) == PUBLIC_LIBRARY
+        reverted_into = any(c.field == FIELD_LIBRARY and effective(c.new, report.library) == PUBLIC_LIBRARY
+                            for c in changes)
+        if asked or reverted_into:
+            raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source")
+    if not changes:
+        return Result(report, row, ())
+    row = _row_for_change(session, report_id, row)
+    for change in changes:
+        setattr(row, f"user_{change.field}", change.new)
+    row.updated_at = now
+    _record(session, report_id, changes, user, now)
+    return Result(report, row, tuple(changes))
 
 
 def adopted_report_ids(session: Session) -> list[int]:

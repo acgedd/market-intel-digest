@@ -29,6 +29,7 @@ from mir.api.cli import migrate_command
 from mir.api.config import ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password
+from mir.summarize import reset_summary
 
 NEW_TABLES = {"report_curation", "curation_history"}
 
@@ -244,6 +245,7 @@ def history(client: TestClient, rid: int = 1) -> list[dict]:
 # every write route and a body that changes something
 WRITE_CASES = [
     pytest.param("/api/reports/1/decision", {"decision": "adopted"}, id="decision"),
+    pytest.param("/api/reports/1/classification", {"category": "Competitors"}, id="classification"),
 ]
 
 
@@ -395,6 +397,7 @@ def test_bad_report_ids_are_422(client, rid):
     """13."""
     assert client.put(f"/api/reports/{rid}/decision", json={"decision": "adopted"},
                       headers=CSRF).status_code == 422
+    assert classify(client, {"category": "Competitors"}, rid).status_code == 422
     assert client.get(HISTORY_URL.format(rid)).status_code == 422
 
 
@@ -402,6 +405,7 @@ def test_unknown_report_404(client, mir_db):
     """14."""
     before = snapshot(mir_db)
     for r in (decide(client, "adopted", 999), decide(client, "undecided", 999),
+              classify(client, {"category": "Competitors"}, 999), classify(client, {"library": None}, 999),
               client.get(HISTORY_URL.format(999))):
         assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告"}
     assert snapshot(mir_db) == before
@@ -427,6 +431,121 @@ def test_flagged_reports_can_be_adopted(client, fields):
     assert decide(client, "adopted").status_code == 200
 
 
+# ---------- S3: classification ----------
+
+def classify(client: TestClient, body: dict, rid: int | str = 1):
+    return client.put(f"/api/reports/{rid}/classification", json=body, headers=CSRF)
+
+
+def pair(value, auto, user) -> dict:
+    return {"value": value, "auto": auto, "user": user}
+
+
+def test_classification_override_and_effective_value(client, mir_db):
+    """16. reports keeps the automatic values; the effective value is the client's."""
+    add_report(client, 1, subcategory="IT/OT Convergence")
+    reports_before = report_rows(mir_db)
+    r = classify(client, {"category": "Competitors"})
+    assert r.status_code == 200, r.text
+    state = r.json()["curation"]
+    assert r.json()["changed"] is True and r.json()["warnings"] == []
+    assert state["category"] == pair("Competitors", "Market Trend", "Competitors")
+    assert state["library"] == pair("Public source", "Public source", None)
+    assert state["subcategory_auto"] == "IT/OT Convergence"
+    assert state["updated_at"].endswith("Z")
+    # classifying is not deciding
+    assert (state["decision"], state["decided_by"], state["decided_at"]) == ("undecided", None, None)
+    state = classify(client, {"library": "Internal Insight"}).json()["curation"]
+    assert state["library"] == pair("Internal Insight", "Public source", "Internal Insight")
+    assert state["category"] == pair("Competitors", "Market Trend", "Competitors")
+    assert report_rows(mir_db) == reports_before
+
+
+def test_classification_same_as_automatic_is_kept(client):
+    """A value equal to the automatic one is stored: the client confirmed it."""
+    add_report(client, 1)
+    r = classify(client, {"category": "Market Trend"})
+    assert r.json()["changed"] is True
+    assert r.json()["curation"]["category"] == pair("Market Trend", "Market Trend", "Market Trend")
+
+
+def test_classification_of_unclassified_report(client):
+    add_report(client, 1, library=None, category=None, summary=None, status="new")
+    state = classify(client, {"category": "Technology"}).json()["curation"]
+    assert state["category"] == pair("Technology", None, "Technology")
+    assert state["library"] == pair(None, None, None)
+
+
+def test_classification_revert_to_auto(client):
+    """17. null reverts; a field that is left out stays."""
+    add_report(client, 1)
+    classify(client, {"library": "Internal Insight", "category": "Exhibition"})
+    state = classify(client, {"category": None}).json()["curation"]
+    assert state["category"] == pair("Market Trend", "Market Trend", None)
+    assert state["library"] == pair("Internal Insight", "Public source", "Internal Insight")
+    state = classify(client, {"library": None, "category": None}).json()["curation"]
+    assert state["library"] == pair("Public source", "Public source", None)
+    assert [(x["field"], x["old_value"], x["new_value"]) for x in history(client)] == [
+        ("library", "Internal Insight", None), ("category", "Exhibition", None),
+        ("category", None, "Exhibition"), ("library", None, "Internal Insight")]
+
+
+@pytest.mark.parametrize("raw", [
+    '{"category": "Sales"}', '{"category": "market trend"}', '{"category": ""}', '{"category": "../.."}',
+    '{"library": "Private"}', '{"library": 1}', '{"category": ["Competitors"]}',
+    '{"subcategory": "IT/OT Convergence"}', '{"category": "Competitors", "subcategory": "x"}',
+    '{"decision": "adopted"}', "{}", "[]", "",
+])
+def test_classification_invalid_values(client, mir_db, raw):
+    """18."""
+    add_report(client, 1)
+    before = snapshot(mir_db)
+    r = client.put("/api/reports/1/classification", content=raw.encode("utf-8"),
+                   headers={**CSRF, "Content-Type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"].startswith("參數錯誤")
+    assert snapshot(mir_db) == before
+
+
+def test_override_survives_pipeline_changes(client):
+    """19. The pipeline rewrites only reports, so the client's choices stay."""
+    add_report(client, 1)
+    decide(client, "adopted")
+    classify(client, {"category": "Competitors"})
+    engine = client.app.state.engine
+    with Session(engine) as session, session.begin():
+        session.get(db.Report, 1).category = "Technology"        # as a re-classification would
+    state = client.get(HISTORY_URL.format(1)).json()["curation"]
+    assert state["category"] == pair("Competitors", "Technology", "Competitors")
+    assert reset_summary([1], engine=engine) == 1                 # the real step: clears the auto values
+    state = client.get(HISTORY_URL.format(1)).json()["curation"]
+    assert state["decision"] == "adopted"
+    assert state["category"] == pair("Competitors", None, "Competitors")
+    assert state["library"] == pair(None, None, None)
+
+
+def test_internal_only_cannot_move_to_public(client, mir_db):
+    """20."""
+    add_report(client, 1, internal_only=True, library="Internal Insight")
+    before = snapshot(mir_db)
+    r = classify(client, {"library": "Public source", "category": "Technology"})
+    assert r.status_code == 409 and r.json() == {"detail": "這是僅限內部使用的文件，不能移到 Public source"}
+    assert snapshot(mir_db) == before                             # nothing half saved
+    r = classify(client, {"category": "Technology"})
+    assert r.status_code == 200 and r.json()["curation"]["internal_only"] is True
+    assert classify(client, {"library": "Internal Insight"}).status_code == 200
+
+
+def test_internal_only_cannot_revert_into_public(client, mir_db):
+    """20. Going back to an automatic value of Public source would publish it too."""
+    add_report(client, 1, internal_only=True, library="Public source")
+    assert classify(client, {"library": None}).status_code == 200         # nothing to revert: no change
+    classify(client, {"library": "Internal Insight"})
+    before = snapshot(mir_db)
+    assert classify(client, {"library": None}).status_code == 409
+    assert snapshot(mir_db) == before
+
+
 # ---------- S2: audit, activity log, busy database ----------
 
 def test_audit_rows(client, account):
@@ -437,14 +556,16 @@ def test_audit_rows(client, account):
     decide(client, "rejected")
     decide(client, "undecided")
     decide(client, "adopted", 2)
+    classify(client, {"library": "Internal Insight", "category": "Technology"})   # two fields, two rows
     rows = history(client)
     assert [(x["field"], x["old_value"], x["new_value"]) for x in rows] == [
+        ("category", None, "Technology"), ("library", None, "Internal Insight"),
         ("decision", "rejected", None), ("decision", "adopted", "rejected"), ("decision", None, "adopted")]
     assert all(x["changed_by"] == account["username"] and x["changed_at"].endswith("Z") for x in rows)
     assert len(history(client, 2)) == 1
 
 
-def test_each_decision_logs_activity(client, account):
+def test_each_write_logs_activity(client, account):
     """22."""
     add_report(client, 1)
     decide(client, "adopted")
@@ -453,11 +574,18 @@ def test_each_decision_logs_activity(client, account):
     assert [r.reason for r in rows] == [
         f"report_id=1 | decision: undecided -> adopted | by {account['username']}",
         f"report_id=1 | decision: adopted -> undecided | by {account['username']}"]
+    classify(client, {"category": "Competitors", "library": "Internal Insight"})
+    classify(client, {"category": None})
+    classified = activity(client, "curate_classify")
+    assert [r.reason for r in classified] == [
+        "report_id=1 | library: auto -> Internal Insight (effective: Internal Insight); "
+        f"category: auto -> Competitors (effective: Competitors) | by {account['username']}",
+        f"report_id=1 | category: Competitors -> auto (effective: Market Trend) | by {account['username']}"]
     assert all((r.keyword_id, r.source, r.result_count, r.status) == ("MT-08", "example.com", 1, "ok")
-               for r in rows)
+               for r in rows + classified)
 
 
-def test_same_decision_writes_nothing(client, mir_db):
+def test_same_value_writes_nothing(client, mir_db):
     """23."""
     add_report(client, 1)
     r = decide(client, "undecided")                       # already undecided: no row is created
@@ -468,6 +596,13 @@ def test_same_decision_writes_nothing(client, mir_db):
     r = decide(client, "adopted")
     assert r.status_code == 200 and r.json()["changed"] is False
     assert snapshot(mir_db) == before and len(activity(client, "curate_decision")) == 1
+    r = classify(client, {"library": None, "category": None})      # already automatic
+    assert r.json()["changed"] is False
+    classify(client, {"category": "Competitors"})
+    before = snapshot(mir_db)
+    r = classify(client, {"category": "Competitors"})
+    assert r.status_code == 200 and r.json()["changed"] is False
+    assert snapshot(mir_db) == before and len(activity(client, "curate_classify")) == 1
 
 
 def test_log_failure_after_save_is_reported(client, mir_db, monkeypatch, capsys):
