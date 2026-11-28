@@ -919,7 +919,7 @@ def test_export_content_and_no_full_text(client):
                                    {"reader": "主管", "score": 1, "reason": "REASON-MARKER"}], ensure_ascii=False),
                extracted_text="FULLTEXT-MARKER " * 50, snippet="SNIPPET-MARKER", primary_reader="PM",
                publisher="Example Research", published_at=date(2026, 10, 2), topic_ids="MT-08, TE-01",
-               relevance_reason="RELEVANCE-REASON-MARKER")
+               relevance_reason="RELEVANCE-REASON-MARKER", summary_check="ok")
     adopt(client, 1)
     statements: list[str] = []
     listener = lambda conn, cursor, statement, *rest: statements.append(statement)
@@ -948,6 +948,33 @@ def test_export_content_and_no_full_text(client):
     everything = "".join(texts.values()) + "".join(texts)
     for marker in ("FULLTEXT-MARKER", "SNIPPET-MARKER", "REASON-MARKER", "CITED-ONLY-MARKER"):
         assert marker not in everything, marker
+
+
+UNVERIFIED_LABEL = "AI 引用句（未通過原文核對，使用前請對照原文）"
+
+
+@pytest.mark.parametrize("check", ["needs_review", None, "something_else"])
+def test_export_unverified_quote_is_not_called_source_sentence(client, check):
+    """Hard rule 2: only a report that passed the check may call a quote the source's sentence."""
+    numbers = [{"type": "市場規模", "value": "US$9 billion", "quote": "The market will reach US$9 billion."},
+               {"type": "成長率", "value": "5%"}]                  # no quote stored at all
+    add_report(client, 1, summary_check=check, extracted_text="Nothing about the market here.",
+               summary_check_note="引用句不在原文中：「The market will reach US$9 billion.」" if check else None,
+               key_numbers=json.dumps(numbers))
+    adopt(client, 1)
+    texts = zip_texts(export_zip(client))
+    md = md_of(texts, 1)
+    assert (f"- 市場規模｜US$9 billion\n  - {UNVERIFIED_LABEL}：「The market will reach US$9 billion.」\n") in md
+    assert f"- 成長率｜5%\n  - {UNVERIFIED_LABEL}：（沒有紀錄）" in md
+    assert "原文句子" not in "".join(texts.values())
+
+
+def test_export_verified_quote_keeps_source_sentence_label(client):
+    numbers = [{"type": "成長率", "value": "5%", "quote": "Growth was 5%."}]
+    add_report(client, 1, summary_check="ok", key_numbers=json.dumps(numbers))
+    adopt(client, 1)
+    md = md_of(zip_texts(export_zip(client)), 1)
+    assert "- 成長率｜5%\n  - 原文句子：「Growth was 5%.」\n" in md and UNVERIFIED_LABEL not in md
 
 
 def test_export_flags(client):
@@ -980,7 +1007,7 @@ def test_export_flags(client):
     for rid, (_fields, flag) in cases.items():
         assert rows[rid]["注意事項"] == flag, rid
         assert md_of(texts, rid).startswith(f"> **注意事項**\n> - {flag}\n"), rid
-    assert "  - 原文句子：（沒有紀錄）" in md_of(texts, 11)
+    assert f"  - {UNVERIFIED_LABEL}：（沒有紀錄）" in md_of(texts, 11)
     assert "flagged=11" in activity(client, "export")[-1].reason
 
 
