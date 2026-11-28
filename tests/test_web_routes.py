@@ -7,6 +7,7 @@ Everything runs on a fake web/dist in tmp_path and a temporary database: no real
 from __future__ import annotations
 
 import http.client
+import socket
 import threading
 import time
 from pathlib import Path
@@ -293,13 +294,99 @@ def test_blocked_paths_on_a_real_server(live_web, web_app, logged_in):
     assert (status, body, got["cache-control"]) == (200, JS_BODY, LONG_CACHE)
 
 
-@pytest.mark.parametrize("path", ["/data/auth.db/", "/.env/", "/output/x.md/", "/uploads/x.pdf/", "/assets/.env/"])
-def test_trailing_slash_does_not_open_files(web, path):
-    """Starlette may redirect to the path without the slash; that path must be 404 too."""
-    r = web.get(path)
-    if r.status_code == 307:
-        r = web.get(r.headers["location"])
-    assert r.status_code == 404 and MARKER not in r.text
+# Behind a TLS proxy (proxy_headers=False) Starlette's slash redirect names an http:// address, so a
+# browser following it would leave https. Outside /api/ nothing may redirect.
+TRAILING_SLASH_PATHS = [
+    "/data/auth.db/", "/.env/", "/output/x.md/", "/uploads/x.pdf/", "/assets/.env/", "/login/", "/login//",
+    "/activity/", "/reports/", "/reports//", "/reports/1/", "/upload/", "/curate/", "/newsletter/",
+    "/settings/", "/assets/", "/assets/x/", "/assets/index-AbC_1.js/", "/assets/index-AbC_1.js//",
+    "/login%2F", "/docs/", "/openapi.json/", "/login/?next=%2Freports", "/nothing-here/",
+]
+
+
+@pytest.mark.parametrize("path", TRAILING_SLASH_PATHS)
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST"])
+def test_trailing_slash_is_404_without_a_redirect(web, method, path):
+    r = web.request(method, path)           # the client does not follow redirects
+    assert r.status_code == 404, f"{method} {path} -> {r.status_code} {r.headers.get('location')}"
+    assert "location" not in r.headers
+    assert MARKER not in r.text and '<div id="root">' not in r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_trailing_slash_behind_a_tls_proxy_on_a_real_server(live_web):
+    """What the proxy sends: the public host name and X-Forwarded-Proto. No answer may point to http://."""
+    headers = {"Host": "mir.example.test", "X-Forwarded-Proto": "https"}
+    for path in [*TRAILING_SLASH_PATHS, "//"]:      # "//" only on the wire: TestClient reads it as a URL
+        status, _body, got = raw_request(live_web, path, headers)
+        assert status == 404 and "location" not in got, f"{path} -> {status} {got.get('location')}"
+
+
+API_SLASH_REQUESTS = [
+    ("GET", "/api/health/"), ("GET", "/api/reports/"), ("GET", "/api/reports/1/"), ("GET", "/api/activity/"),
+    ("POST", "/api/auth/login/"), ("POST", "/api/auth/logout/"), ("GET", "/api/auth/me/"),
+    ("GET", "/api/"), ("GET", "/api/nothing/"), ("HEAD", "/api/health/"), ("GET", "/api/health//"),
+]
+
+
+def test_api_trailing_slash_requests_behave_as_without_web_mode(mir_db_path, tmp_path, dist, clock_and_sleeps):
+    """The slash rule is for pages and files only: /api/ answers exactly as on main."""
+    answers = []
+    for i, web_dist in enumerate((None, dist)):
+        settings = make_settings(mir_db_path, tmp_path, web_dist=web_dist, auth_db_path=tmp_path / f"slash{i}.db")
+        with TestClient(build_app(settings, *clock_and_sleeps), follow_redirects=False) as c:
+            answers.append([(m, p, r.status_code, r.headers.get("location"), r.content, dict(r.headers))
+                            for m, p in API_SLASH_REQUESTS for r in [c.request(m, p)]])
+    assert answers[0] == answers[1]
+    by_request = {(m, p): (status, location) for m, p, status, location, _b, _h in answers[1]}
+    # main redirects these (Starlette's redirect_slashes); that stays
+    assert by_request["GET", "/api/health/"] == (307, "http://testserver/api/health")
+    assert by_request["POST", "/api/auth/login/"] == (307, "http://testserver/api/auth/login")
+
+
+# ---------- HEAD (curl -I, uptime monitors) ----------
+
+def exchange(port: int, method: str, path: str) -> tuple[int, bytes, dict[str, str]]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path)
+        r = conn.getresponse()
+        headers = {k.lower(): v for k, v in r.getheaders() if k.lower() != "date"}
+        return r.status, r.read(), headers
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("path", ["/", "/login", "/activity", "/reports", "/reports/1", "/upload", "/curate",
+                                  "/newsletter", "/settings", "/assets/index-AbC_1.js",
+                                  "/assets/index-XyZ-2.css", "/assets/logo-1.svg"])
+def test_head_is_get_without_a_body(live_web, path):
+    got_status, got_body, got_headers = exchange(live_web, "GET", path)
+    status, body, headers = exchange(live_web, "HEAD", path)
+    assert (got_status, status) == (200, 200)
+    assert body == b"" and got_body != b""
+    assert headers == got_headers and headers["content-length"] == str(len(got_body))
+
+
+def test_head_nothing_follows_the_head_headers_on_the_wire(live_web):
+    with socket.create_connection(("127.0.0.1", live_web), timeout=10) as sock:
+        sock.sendall(b"HEAD /assets/index-AbC_1.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        raw = b""
+        while chunk := sock.recv(4096):
+            raw += chunk
+    assert raw.startswith(b"HTTP/1.1 200") and raw.endswith(b"\r\n\r\n") and raw.count(b"\r\n\r\n") == 1
+
+
+@pytest.mark.parametrize("path", ["/.env", "/assets/missing.js", "/assets/.env", "/reports/abc", "/data/mir.db"])
+def test_head_of_a_blocked_path_is_404(web, path):
+    assert web.head(path).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/login", "/", "/reports/1", "/assets/index-AbC_1.js"])
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_other_methods_stay_405(web, method, path):
+    assert web.request(method, path).status_code == 405
 
 
 # ---------- route list in web mode ----------
@@ -318,10 +405,11 @@ def test_web_mode_adds_only_public_get_routes(web_app, web):
     """Login protection of every API route is unchanged, and there is still no new write route."""
     routes = get_routes(web_app)
     assert {(m, p) for m, p in routes if m not in ("GET", "HEAD")} == WRITE_ROUTES
+    assert {(m, p) for m, p in routes if p in SPA_ROUTES | {ASSET_ROUTE}} == {
+        (m, p) for m in ("GET", "HEAD") for p in SPA_ROUTES | {ASSET_ROUTE}}
     open_api = set()
     for method, path in routes:
         if path in SPA_ROUTES or path == ASSET_ROUTE:
-            assert method == "GET"
             continue
         r = web.request(method, path.replace("{report_id}", "1"), json={} if method == "POST" else None)
         if r.status_code != 401:
