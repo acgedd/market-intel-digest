@@ -4,9 +4,10 @@
 
 1. Seeds a temporary report database and a random account (tests/e2e_seed.py), and a keyword workbook
    full of marker strings (tests/marker_workbook.py).
-2. Runs make_deploy_bundle.ps1 (also checks that it fails loudly on bad input and never changes the
-   database it is given). At the end it also builds an update bundle (-CodeOnly) and updates the
-   installation with it: the server's database must stay.
+2. Runs make_deploy_bundle.ps1 (also checks that it fails loudly on bad input, that a wrong -OutPath
+   deletes nothing, and that it never changes the database it is given). The "uncommitted change"
+   cases run in a temporary clone: no file of this project is edited. At the end it also builds an
+   update bundle (-CodeOnly) and updates the installation with it: the server's database must stay.
 3. Unpacks the bundle into a new temporary folder, builds a new virtual environment there and
    installs requirements.txt (downloads from PyPI).
 4. Writes .env from .env.server.example, starts the server from the unpacked folder on
@@ -25,6 +26,7 @@ import argparse
 import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -32,6 +34,7 @@ import secrets
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -89,12 +92,78 @@ def request(method: str, path: str, *, cookie: str | None = None, body: dict | N
         conn.close()
 
 
-def run_bundle_script(out: Path, *arguments: str) -> subprocess.CompletedProcess:
+def run_bundle_script(out: Path, *arguments: str, root: Path = ROOT) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-File", str(ROOT / "scripts" / "make_deploy_bundle.ps1"), *arguments, "-OutPath", str(out)],
+         "-File", str(root / "scripts" / "make_deploy_bundle.ps1"), *arguments, "-OutPath", str(out)],
         capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
         timeout=900)
+
+
+def check_out_path_never_deletes(work: Path, seed: dict) -> None:
+    """A wrong -OutPath must stop the script before it removes anything. Only copies in the work folder."""
+    folder = work / "out-path"
+    folder.mkdir()
+
+    def copy_of(source: str, name: str) -> Path:
+        return Path(shutil.copy2(source, folder / name))
+
+    database = copy_of(seed["db"], "report-copy.db")
+    keywords = copy_of(seed["keywords"], "keywords-copy.xlsx")
+    named_db = copy_of(seed["db"], "database-named.tar.gz")
+    named_words = copy_of(seed["keywords"], "keywords-named.tar.gz")
+    notes = folder / "notes.txt"
+    notes.write_text("keep me\n", encoding="utf-8")
+    cases = [
+        ("-OutPath 就是 -DbPath", database, database, keywords),
+        ("-OutPath 就是 -KeywordsPath", keywords, database, keywords),
+        ("-OutPath 就是 -DbPath（資料庫取名成 .tar.gz）", named_db, named_db, keywords),
+        ("-OutPath 就是 -KeywordsPath（清單取名成 .tar.gz）", named_words, database, named_words),
+        ("-OutPath 副檔名不是 .tar.gz", notes, database, keywords),
+        ("-OutPath 的資料夾不存在", folder / "no-such-folder" / "x.tar.gz", database, keywords),
+    ]
+    for label, out, db_path, words_path in cases:
+        files = sorted({p for p in (out, db_path, words_path) if p.is_file()})
+        before = {p: fingerprint(p) for p in files}
+        done = run_bundle_script(out, "-DbPath", str(db_path), "-KeywordsPath", str(words_path))
+        output = done.stdout + done.stderr
+        ok(done.returncode != 0 and "打包失敗" in output and "-OutPath" in output,
+           f"打包腳本應該拒絕：{label}\n{output}")
+        ok(all(p.is_file() and fingerprint(p) == before[p] for p in files), f"輸入檔被改到或刪掉：{label}")
+        say(f"  打包腳本遇到「{label}」：結束代碼 {done.returncode}，{len(files)} 個既有檔案都在，SHA-256 沒變")
+    ok(not (folder / "no-such-folder").exists(), "打包腳本不該建立 -OutPath 的資料夾")
+
+
+def check_uncommitted_changes_fail(work: Path, seed: dict) -> None:
+    """In a temporary clone: the working folder of this project is never edited."""
+    clone = work / "clone"
+    subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(clone)], check=True,
+                   capture_output=True, timeout=600)
+
+    def head(folder: Path) -> str:
+        return subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True, timeout=60).stdout.strip()
+
+    ok(head(clone) == head(ROOT), "複本的 HEAD 和這裡不一樣")
+    arguments = ("-DbPath", seed["db"], "-KeywordsPath", seed["keywords"], "-PythonExe", sys.executable)
+
+    def must_stop(label: str, path: Path, content: bytes) -> None:
+        original = path.read_bytes() if path.exists() else None
+        path.write_bytes((original or b"") + content)
+        out = work / "must-not-exist.tar.gz"
+        done = run_bundle_script(out, *arguments, root=clone)
+        output = done.stdout + done.stderr
+        ok(done.returncode != 0 and "還沒 commit" in output and path.name in output,
+           f"打包腳本應該停下來：{label}\n{output}")
+        ok(not out.exists(), f"失敗後不能留下打包檔：{label}")
+        if original is None:
+            path.unlink()
+        else:
+            path.write_bytes(original)
+        say(f"  打包腳本遇到「{label}」（暫存複本裡）：結束代碼 {done.returncode}，有訊息，沒有留下打包檔")
+
+    must_stop("web/ 有未 commit 的檔案", clone / "web" / "verify-stray-file.txt", b"temporary\n")
+    must_stop("已追蹤的檔案有未 commit 的變更", clone / "README.md", b"temporary change\n")
 
 
 def check_script_fails_loudly(work: Path, seed: dict) -> None:
@@ -121,19 +190,8 @@ def check_script_fails_loudly(work: Path, seed: dict) -> None:
     must_fail("沒給 -KeywordsPath", database, "KeywordsPath")
     must_fail("沒給 -DbPath 也沒給 -CodeOnly", words, "DbPath")
     must_fail("-CodeOnly 又給 -DbPath", ("-CodeOnly", *database, *words), "Parameter")
-    stray = ROOT / "web" / "verify-stray-file.txt"
-    stray.write_text("temporary\n", encoding="utf-8")
-    try:
-        must_fail("web/ 有未 commit 的檔案", (*database, *words), "還沒 commit")
-    finally:
-        stray.unlink()
-    readme = ROOT / "README.md"
-    original = readme.read_bytes()
-    readme.write_bytes(original + b"temporary change\n")
-    try:
-        must_fail("已追蹤的檔案有未 commit 的變更", (*database, *words), "還沒 commit")
-    finally:
-        readme.write_bytes(original)
+    check_out_path_never_deletes(work, seed)
+    check_uncommitted_changes_fail(work, seed)
 
 
 def fingerprint(path: Path) -> tuple[str, int]:
@@ -185,12 +243,24 @@ def check_against_git(bundle: Path, names: list[str], code_only: bool) -> None:
     ok(not any(n == k or n.startswith(k + "/") for n in entries for k in LEFT_OUT),
        "打包檔裡有 tests、docs 或 CLAUDE.md 的項目")
     ok(not any(n.rsplit("/", 1)[-1] == "CLAUDE.md" for n in entries), "打包檔裡有 CLAUDE.md")
-    attributes = git_items("check-attr", "-z", "export-ignore", "--", *LEFT_OUT)
-    ok(attributes[2::3] == ["unspecified"] * len(LEFT_OUT), f".gitattributes 還有 export-ignore：{attributes}")
     counts = "、".join(f"{e} {sum(matches(n, e) for n in left_out)} 個" for e in excluded)
     say(f"  內容 = git ls-files（{len(tracked)} 個）扣掉腳本清單（{counts}），"
         "加上 deploy/ 複本、web/dist、打包時產生的檔案；一個不多一個不少")
-    say("  .gitattributes 沒有 export-ignore（GitHub 下載 ZIP 不受影響）")
+    check_plain_archive()
+
+
+def check_plain_archive() -> None:
+    """GitHub's "Download ZIP" is a plain git archive: the exclusions must not apply to it."""
+    plain = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", "HEAD"], capture_output=True,
+                           check=True, timeout=300).stdout
+    with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+        complete = {m.name for m in tar if not m.isdir()}
+    in_head = set(git_items("ls-tree", "-r", "-z", "--name-only", "HEAD"))
+    ok(complete == in_head, f"git archive HEAD 少了檔案：{sorted(in_head - complete)[:10]}")
+    kept = {k: sum(n == k or n.startswith(k + "/") for n in complete) for k in LEFT_OUT}
+    ok(all(kept.values()), f"git archive HEAD 裡缺 tests/、docs/ 或 CLAUDE.md：{kept}")
+    say(f"  不加排除清單的 git archive HEAD：{len(complete)} 個檔案，和 HEAD 一樣多；"
+        f"tests/ {kept['tests']} 個、docs/ {kept['docs']} 個、CLAUDE.md 都在")
 
 
 def check_topic_names(unpacked: Path, names: list[str], seed: dict) -> None:
@@ -325,11 +395,16 @@ def server_env(app_dir: Path) -> dict[str, str]:
     return env | {"PYTHONPATH": str(app_dir / "src"), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
 
 
+def home_env(app_dir: Path) -> dict[str, str]:
+    """app_dir is <home>/mir, so the "~/mir/..." paths of .env.server.example work unchanged."""
+    home = str(app_dir.parent)
+    return {"HOME": home, "USERPROFILE": home}           # Linux reads HOME, Windows USERPROFILE
+
+
 def write_env(app_dir: Path, seed: dict) -> None:
+    """Only the login lines are filled in (and COOKIE_SECURE for plain http): the paths stay as shipped."""
     fill = {"MIR_ADMIN_USERNAME": f"'{seed['username']}'", "MIR_ADMIN_PASSWORD_HASH": f"'{seed['password_hash']}'",
-            "MIR_SESSION_PEPPER": f"'{seed['pepper']}'", "MIR_DB_PATH": "data/mir.db",
-            "MIR_WEB_DIST": "web/dist", "MIR_TOPIC_NAMES": "data/topic_names.json",
-            "COOKIE_SECURE": "false"}
+            "MIR_SESSION_PEPPER": f"'{seed['pepper']}'", "COOKIE_SECURE": "false"}
     lines = (app_dir / ".env.server.example").read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
         name = line.partition("=")[0]
@@ -364,6 +439,7 @@ def check_pages_and_assets(app_dir: Path) -> None:
     ok(b"<script>" not in index and b"<style" not in index, "index.html 有行內 script 或 style")
     say(f"  {len(pages)} 個頁面網址（含 / 和 /reports/1）回 index.html：no-store、有 CSP、沒有行內 script")
     assets = sorted((app_dir / "web" / "dist" / "assets").iterdir())
+    check_head_and_trailing_slash(pages, f"/assets/{assets[0].name}")
     for asset in assets:
         status, body, headers = request("GET", f"/assets/{asset.name}")
         ok(status == 200 and body == asset.read_bytes(), f"/assets/{asset.name} 得到 {status}")
@@ -372,6 +448,23 @@ def check_pages_and_assets(app_dir: Path) -> None:
             expected = "text/javascript" if asset.suffix == ".js" else "text/css"
             ok(headers["content-type"].startswith(expected), f"{asset.name} content-type {headers['content-type']}")
         say(f"  /assets/{asset.name}：200，{headers['content-type']}，{headers['cache-control']}")
+
+
+def check_head_and_trailing_slash(pages: tuple[str, ...], asset: str) -> None:
+    def without_date(headers: dict) -> dict:
+        return {k: v for k, v in headers.items() if k != "date"}
+
+    for path in (*pages, asset):
+        _status, _body, got = request("GET", path)
+        status, body, head = request("HEAD", path)
+        ok(status == 200 and body == b"" and without_date(head) == without_date(got), f"HEAD {path}：{status}")
+    say(f"  HEAD：{len(pages)} 個頁面和 1 個 asset 都是 200，標頭和 GET 一樣")
+    slashed = [f"{path}/" for path in (*pages, asset) if path != "/"]
+    for path in slashed:
+        for method in ("GET", "HEAD", "POST"):
+            status, _body, headers = request(method, path)
+            ok(status == 404 and "location" not in headers, f"{method} {path} 應該 404、不轉址，得到 {status}")
+    say(f"  結尾多一個斜線：{len(slashed)} 個網址（含 /login/、/reports/1/）GET、HEAD、POST 都是 404，沒有 Location")
 
 
 def check_blocked(cookie: str | None) -> None:
@@ -476,7 +569,8 @@ def running_server(app_dir: Path, python: Path, seed: dict):
         ok(probe.connect_ex((HOST, PORT)) != 0, f"連接埠 {PORT} 已經被占用")
     with log.open("wb") as handle:
         process = subprocess.Popen([str(python), "-m", "mir", "api", "--host", HOST, "--port", str(PORT)],
-                                   cwd=app_dir, env=server_env(app_dir), stdout=handle, stderr=subprocess.STDOUT)
+                                   cwd=app_dir, env=server_env(app_dir) | home_env(app_dir), stdout=handle,
+                                   stderr=subprocess.STDOUT)
     try:
         wait_for_server(process, log)
         started = log.read_text(encoding="utf-8", errors="replace")
@@ -598,9 +692,11 @@ def verify(work: Path, seed: dict, browser: bool) -> None:
     write_env(app_dir, seed)
     with running_server(app_dir, python, seed):
         say("  伺服器啟動（讀解壓資料夾裡的資料庫和前端）；環境裡沒有任何 Claude、Tavily key")
+        say("  .env 只填登入三行和 COOKIE_SECURE=false；四個 ~/mir 路徑照範本（家目錄指到暫存資料夾）")
         check_pages_and_assets(app_dir)
         check_blocked(None)
         server_row = check_login_flow(seed, app_dir, python)
+        ok((app_dir / "data" / "auth.db").is_file(), "登入資料庫沒有建在 ~/mir/data/auth.db")
         if browser:
             say("[6] 用真的瀏覽器（Chromium）在 CSP 下操作一次")
             browser_check(seed)
@@ -608,9 +704,17 @@ def verify(work: Path, seed: dict, browser: bool) -> None:
     check_update(work, seed, app_dir, python, server_row)
 
 
+def _remove_read_only(function, path, _error) -> None:
+    """Git marks its object files read-only, and Windows then refuses to delete them."""
+    with contextlib.suppress(OSError):       # whatever is left over is reported by remove_folder
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+
 def remove_folder(folder: Path) -> bool:
     for _ in range(10):                      # Windows releases the files of a stopped process slowly
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            shutil.rmtree(folder, onexc=_remove_read_only)
         if not folder.exists():
             return True
         time.sleep(1)

@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1 -DbPath 
 打包檔裡有報告資料庫。只上傳到自己的伺服器，不要寄給別人，不要放上 GitHub。
 
 想先確認打包流程是好的，可以執行下面的指令。它只用假資料，會下載 Python 套件，最後自己清掉暫存檔。
-執行前要先 commit：它會暫時改一下 `README.md` 來測「有沒 commit 的變更要停下來」，測完改回原樣。
+執行前要先 commit。測「有沒 commit 的變更要停下來」時，它改的是暫存資料夾裡的程式複本，不會動你的檔案。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py
