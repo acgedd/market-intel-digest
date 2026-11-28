@@ -817,6 +817,34 @@ def test_clip_quote_keeps_the_number_in_view():
     assert "1,250" in reworded                          # value not written the same way: find its digits
 
 
+@pytest.mark.parametrize("written, value", [
+    ("１２億元", "12億元"),                              # full-width digits, half-width stored value
+    ("１，２５０億元", "1,250億元"),                     # full-width comma
+    ("１２％", "12%"),
+    ("**12**億元", "12億元"),                            # Markdown bold in the quote
+    ("US$　５　million", "US$ 5 million"),               # ideographic spaces
+    ("62443–4–1", "62443-4-1"),                          # en dash
+    ("營收 １２ 億", "NT$12億"),                          # reworded: only the digits match
+])
+def test_clip_quote_finds_a_number_written_differently(written, value):
+    # "…" and "㎞" become longer after NFKC, so positions must be mapped back to the original
+    quote = "…㎞" * 450 + " " + written + " " + "尾" * 900
+    clipped = export.clip_quote(quote, value)
+    assert written in clipped and len(clipped) == 602 and clipped.strip("…㎞") != ""
+    assert clipped[1:-1] in quote                        # the original characters, not the normalized ones
+
+
+def test_clip_quote_digits_do_not_match_inside_another_number():
+    quote = "In 2025, 1.5 and 15 were seen. " + "x" * 900 + " share rose by 5 percent " + "y" * 900
+    assert "rose by 5 percent" in export.clip_quote(quote, "5%")
+
+
+@pytest.mark.parametrize("value", ["12億元", "", "約十二億"])
+def test_clip_quote_keeps_the_whole_quote_when_the_number_cannot_be_found(value):
+    quote = "甲" * 900 + "營收達十二億元" + "乙" * 900
+    assert export.clip_quote(quote, value) == quote
+
+
 @pytest.mark.parametrize("library, category, expected", [
     ("Public source", "Competitors", ("Public source", "Competitors")),
     ("Internal Insight", None, ("Internal Insight", "未分類")),

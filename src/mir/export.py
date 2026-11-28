@@ -48,6 +48,8 @@ _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
 _UNSAFE_IN_NAMES = str.maketrans({c: " " for c in '<>:"/\\|?*'})
 _BIDI_CONTROLS = set(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
 _MARKDOWN_BLOCK_STARTS = "#=-+*~`|"
+_FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None, "_": None, "`": None,
+                       **{dash: "-" for dash in "‐‑‒–—−"}})
 
 CSV_COLUMNS = ("編號", "檔案路徑", "標題", "原文連結", "來源網域", "發布者", "發布日期", "系統找到時間(UTC)", "文件庫",
                "子資料夾", "分類方式", "系統子題", "主題ID", "相關度", "主要讀者", "讀者分數", "摘要依據", "數字檢查",
@@ -168,14 +170,52 @@ def safe_url(url: object) -> str | None:
     return url
 
 
+def _folded(text: str) -> tuple[str, list[int]]:
+    """Text as summarize compares it (NFKC, straight quotes, "-" for dashes, no Markdown bold
+    or code marks, single spaces), plus the original index of every kept character. Done one
+    character at a time so a position can be mapped back."""
+    out: list[str] = []
+    positions: list[int] = []
+    for index, original in enumerate(text):
+        for ch in unicodedata.normalize("NFKC", original).translate(_FOLD):
+            if ch.isspace():
+                if out and out[-1] == " ":
+                    continue
+                ch = " "
+            out.append(ch)
+            positions.append(index)
+    return "".join(out), positions
+
+
+def _search_whole(token: str, text: str) -> int:
+    """Position of `token` in `text`, never inside a longer number ("5" is not in "1.5" or "2025")."""
+    if not token:
+        return -1
+    before = r"(?<!\d)(?<!\d[,.])" if token[0].isdigit() else ""
+    after = r"(?![,.]?\d)" if token[-1].isdigit() else ""
+    found = re.search(before + re.escape(token) + after, text)
+    return found.start() if found else -1
+
+
+def _find_number(quote: str, value: str) -> int:
+    """Where the value starts in the original quote, or -1."""
+    text, positions = _folded(quote)
+    wanted = _folded(value)[0].strip()
+    at = _search_whole(wanted, text)
+    if at < 0:                                   # the value was rewritten: look for its digits
+        digits = re.search(r"\d[\d,.]*", wanted)
+        at = _search_whole(digits.group().rstrip(",."), text) if digits else -1
+    return positions[at] if at >= 0 else -1
+
+
 def clip_quote(quote: str, value: str) -> str:
-    """At most MAX_QUOTE_CHARS of the source sentence, keeping the number in view."""
+    """At most MAX_QUOTE_CHARS of the quote, keeping the number in view. If the number cannot be
+    found, the quote is not cut: cutting could remove the very number it supports."""
     if len(quote) <= MAX_QUOTE_CHARS:
         return quote
-    at = quote.find(value) if value else -1
-    if at < 0:                                   # the value was rewritten: look for its digits
-        digits = re.search(r"\d[\d,.]*", value)
-        at = quote.find(digits.group().rstrip(",.")) if digits else -1
+    at = _find_number(quote, value)
+    if at < 0:
+        return quote
     start = max(0, at - MAX_QUOTE_CHARS // 2)
     end = start + MAX_QUOTE_CHARS
     return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
