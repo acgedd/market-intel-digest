@@ -1,0 +1,325 @@
+"""Zip export of the adopted reports (s21 plan, section 6): one Markdown file per report
+and metadata.csv, built in memory. No web framework, nothing written to disk.
+
+What goes in: summary, key points, key numbers (each with its source sentence),
+metadata and the original link. Never the full text, the search snippet,
+downloaded files or the reader reasons (hard rule 3). Numbers are copied as they
+are stored (hard rule 2). Every adopted report goes in; anything the client
+should know about it is written as a warning, never dropped silently.
+
+All text from web pages and the AI is untrusted: it never chooses a folder name,
+file names are cleaned, Markdown markup is escaped and CSV cells cannot run as
+formulas.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import unicodedata
+import zipfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
+
+from mir.api.timefmt import iso_date, iso_utc
+from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
+from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
+
+UNCLASSIFIED = "未分類"
+METADATA_NAME = "metadata.csv"
+NO_LINK = "無可用的原文連結"
+BAD_DATA = "資料格式錯誤，部分內容無法讀取"
+MAX_REPORTS = 1000
+MAX_BYTES = 50 * 1024 * 1024          # all files together, before compression
+MAX_NAME_CHARS = 80
+MAX_NAME_BYTES = 120                  # macOS allows 255 bytes; Windows limits the whole path to about 260
+MAX_QUOTE_CHARS = 600                 # same cut as the report detail page
+
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
+    f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
+_UNSAFE_IN_NAMES = str.maketrans({c: " " for c in '<>:"/\\|?*'})
+_BIDI_CONTROLS = set(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
+_MARKDOWN_BLOCK_STARTS = "#=-+*~`|"
+
+CSV_COLUMNS = ("編號", "檔案路徑", "標題", "原文連結", "來源網域", "發布者", "發布日期", "系統找到時間(UTC)", "文件庫",
+               "子資料夾", "分類方式", "系統子題", "主題ID", "相關度", "主要讀者", "讀者分數", "摘要依據", "數字檢查",
+               "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)")
+
+
+class ExportError(RuntimeError):
+    """The export cannot be made. No partial file is returned."""
+
+
+class ExportTooLarge(ExportError):
+    """Over a limit. The message says by how much and is shown to the user."""
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    data: bytes
+    count: int            # reports in the zip
+    flagged: int          # reports with at least one warning
+
+
+# ---------- names and paths ----------
+
+def _cut_name(name: str) -> str:
+    """At most MAX_NAME_CHARS characters and MAX_NAME_BYTES bytes, cut between characters."""
+    kept, size = [], 0
+    for ch in name[:MAX_NAME_CHARS]:
+        size += len(ch.encode("utf-8"))
+        if size > MAX_NAME_BYTES:
+            break
+        kept.append(ch)
+    return "".join(kept).strip(". ")
+
+
+def safe_title(title: str | None) -> str:
+    """A title turned into part of a file name that is safe on Windows and macOS."""
+    name = unicodedata.normalize("NFC", title or "")
+    name = re.sub(r"[\r\n\t]", " ", name)
+    name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")   # control and hidden characters
+    name = " ".join(name.translate(_UNSAFE_IN_NAMES).split())
+    name = _cut_name(name.strip(". ")) or "report"
+    if name.split(".")[0].rstrip().upper() in _RESERVED_NAMES:
+        name = _cut_name("_" + name)
+    return name
+
+
+def safe_filename(report_id: int, title: str | None) -> str:
+    """<id>_<title>.md. The id keeps names different even when titles are the same or differ
+    only in upper and lower case."""
+    return f"{report_id:04d}_{safe_title(title)}.md"
+
+
+def check_segment(segment: str) -> str:
+    """Last check on every part of a path inside the zip."""
+    if segment in ("", ".", "..") or any(c in segment for c in "/\\\x00"):
+        raise ExportError(f"匯出路徑不安全，已停止：{segment!r}")
+    return segment
+
+
+def folder_names(library: str | None, category: str | None) -> tuple[str, str]:
+    """Folder names come only from the fixed lists, never from stored or typed text."""
+    return (library if library in LIBRARIES else UNCLASSIFIED,
+            category if category in SHAREPOINT_SUBFOLDERS else UNCLASSIFIED)
+
+
+# ---------- text ----------
+
+def clean(text: str) -> str:
+    """Drops what cannot be encoded or can disguise text: control characters other than
+    newline and tab, lone surrogates and text direction overrides."""
+    return "".join(ch for ch in text
+                   if ch in "\n\t" or (ch not in _BIDI_CONTROLS and unicodedata.category(ch) not in ("Cc", "Cs")))
+
+
+def one_line(value: object) -> str:
+    return "" if value is None else clean(" ".join(str(value).split()))
+
+
+def _entities(text: str) -> str:
+    """No HTML tags, links or images can be formed."""
+    for old, new in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "&#91;"), ("]", "&#93;")):
+        text = text.replace(old, new)
+    return text
+
+
+def _no_block_start(line: str) -> str:
+    """A backslash stops a line from becoming a heading, list, rule, code fence or table."""
+    return "\\" + line if line and line[0] in _MARKDOWN_BLOCK_STARTS else line
+
+
+def escape_line(value: object) -> str:
+    """Untrusted text for a single line of Markdown."""
+    return _entities(one_line(value))
+
+
+def escape_block(value: object) -> str:
+    """Untrusted text that keeps its lines (the summary)."""
+    lines = "" if value is None else str(value).splitlines()
+    return "\n".join(_no_block_start(escape_line(line)) for line in lines).strip()
+
+
+def safe_url(url: object) -> str | None:
+    """Only http and https links with a host. Anything else is not written as a link."""
+    if not isinstance(url, str):
+        return None
+    url = url.strip()
+    if any(ch.isspace() or unicodedata.category(ch)[0] == "C" for ch in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    for old, new in (("<", "%3C"), (">", "%3E"), ('"', "%22"), ("`", "%60")):
+        url = url.replace(old, new)
+    return url
+
+
+def clip_quote(quote: str, value: str) -> str:
+    """At most MAX_QUOTE_CHARS of the source sentence, keeping the number in view."""
+    if len(quote) <= MAX_QUOTE_CHARS:
+        return quote
+    at = quote.find(value) if value else -1
+    if at < 0:                                   # the value was rewritten: look for its digits
+        digits = re.search(r"\d[\d,.]*", value)
+        at = quote.find(digits.group().rstrip(",.")) if digits else -1
+    start = max(0, at - MAX_QUOTE_CHARS // 2)
+    end = start + MAX_QUOTE_CHARS
+    return ("…" if start else "") + quote[start:end] + ("…" if end < len(quote) else "")
+
+
+def csv_cell(value: object) -> str:
+    """A spreadsheet runs a cell that starts with = + - @ (a tab or new line can hide it), so
+    such a cell gets a leading apostrophe."""
+    text = "" if value is None else str(value)
+    text = "".join(ch for ch in text if ch != "\x00" and unicodedata.category(ch) != "Cs")
+    body = text.lstrip()
+    lead = text[:len(text) - len(body)]
+    if any(c in lead for c in "\t\r\n") or body.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+# ---------- one report ----------
+
+def _entries(raw: str | None, kind: type, bad: list[str]) -> list:
+    """A stored JSON list whose items are all `kind`. Anything else counts as broken data."""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, list) and all(isinstance(x, kind) for x in data):
+        return data
+    bad.append(BAD_DATA)
+    return []
+
+
+@dataclass(frozen=True)
+class _Entry:
+    path: str
+    markdown: str
+    row: tuple
+    flagged: bool
+
+
+def _flags(r: Report, link: str | None) -> list[str]:
+    flags = []
+    if r.duplicate_of is not None:
+        flags.append(f"近似重複（保留的是 #{r.duplicate_of}）")
+    if r.content_insufficient:
+        flags.append("內容不足")
+    if r.status == STATUS_EXCLUDED:
+        flags.append("已被系統排除")
+    if not r.summary:
+        flags.append("尚未摘要")
+    if r.summary_check == CHECK_NEEDS_REVIEW:
+        note = one_line(r.summary_check_note)
+        flags.append(f"需人工確認（{note}）" if note else "需人工確認")
+    if (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY:
+        flags.append("僅依搜尋摘要")
+    if r.internal_only:
+        flags.append("僅限內部使用")
+    if link is None:
+        flags.append("沒有可用的原文連結")
+    return flags
+
+
+def _entry(r: Report, row: ReportCuration) -> _Entry:
+    library, category = folder_names(row.user_library or r.library, row.user_category or r.category)
+    path = "/".join(check_segment(s) for s in (library, category, safe_filename(r.id, r.title)))
+    link = safe_url(r.url)
+    bad: list[str] = []
+    points = _entries(r.key_points, str, bad)
+    numbers = _entries(r.key_numbers, dict, bad)
+    readers = _entries(r.readers, dict, bad)
+    if any(not (n.get("value") and n.get("quote")) for n in numbers):
+        bad.append(BAD_DATA)                       # a number without its value or source sentence
+    flags = _flags(r, link) + bad[:1]
+    scores = "；".join(f"{one_line(x.get('reader'))}:{one_line(x.get('score'))}" for x in readers)
+    topics = ", ".join(t.strip() for t in (r.topic_ids or "").split(",") if t.strip()) or r.keyword_id
+
+    lines: list[str] = []
+    if flags:
+        lines += ["> **注意事項**", *[f"> - {_entities(f)}" for f in flags], ""]
+    lines += [f"# {escape_line(r.title) or '（沒有標題）'}", ""]
+    for label, value in (("編號", r.id), ("發布者", r.publisher), ("發布日期", iso_date(r.published_at)),
+                         ("來源網域", r.source_domain), ("主題 ID", topics), ("相關度", r.relevance_level),
+                         ("主要讀者", r.primary_reader), ("讀者分數", scores), ("文件庫", library),
+                         ("子資料夾", category)):
+        lines.append(f"- {label}：{escape_line(value) or '-'}")
+    lines += ["", "## 摘要", "", escape_block(r.summary) or "（尚未摘要）", "", "## 重點", ""]
+    lines += [f"- {_no_block_start(escape_line(p))}" for p in points] or ["（無）"]
+    lines += ["", "## 關鍵數據", ""]
+    for n in numbers:
+        value = one_line(n.get("value"))
+        quote = clip_quote(one_line(n.get("quote")), value)
+        lines += [f"- {escape_line(n.get('type')) or '數據'}｜{_entities(value) or '（沒有數值）'}",
+                  f"  - 原文句子：「{_entities(quote)}」" if quote else "  - 原文句子：（沒有紀錄）"]
+    if not numbers:
+        lines.append("（無）")
+    lines += ["", "## 原文連結", "", f"<{link}>" if link else NO_LINK, ""]
+
+    check = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}.get(r.summary_check, "")
+    basis = r.summary_basis or r.filter_basis
+    basis_label = "" if not basis else "僅搜尋摘要" if basis == BASIS_SNIPPET_ONLY else "全文"
+    values = (r.id, path, one_line(r.title), link or NO_LINK, one_line(r.source_domain), one_line(r.publisher),
+              iso_date(r.published_at), iso_utc(r.created_at), library, category,
+              "人工" if row.user_library or row.user_category else "自動", one_line(r.subcategory),
+              one_line(topics), one_line(r.relevance_level), one_line(r.primary_reader), scores, basis_label,
+              check, "是" if r.internal_only else "否", "；".join(flags), one_line(row.decided_by),
+              iso_utc(row.decided_at))
+    return _Entry(path, "\n".join(lines), tuple(csv_cell(v) for v in values), bool(flags))
+
+
+# ---------- the zip ----------
+
+def _metadata_csv(entries: list[_Entry]) -> bytes:
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(CSV_COLUMNS)
+    writer.writerows(e.row for e in entries)
+    return out.getvalue().encode("utf-8-sig")          # the BOM lets Excel read the Chinese
+
+
+def build_zip(rows: Sequence[tuple[Report, ReportCuration]], *, created_at: datetime,
+              max_reports: int = MAX_REPORTS, max_bytes: int = MAX_BYTES) -> ExportResult:
+    """`rows` are the adopted reports with their curation rows. Raises ExportTooLarge over a
+    limit and ExportError for an unsafe path; either way no partial zip is returned."""
+    if len(rows) > max_reports:
+        raise ExportTooLarge(f"超過匯出上限：目前採用 {len(rows)} 篇，一次最多 {max_reports} 篇")
+    entries, files, total = [], [], 0
+
+    def add(path: str, content: bytes) -> None:
+        nonlocal total
+        total += len(content)
+        if total > max_bytes:
+            raise ExportTooLarge(f"超過匯出上限：壓縮前內容超過 {max_bytes / 1024 / 1024:.1f} MB"
+                                 f"（目前採用 {len(rows)} 篇）")
+        files.append((path, content))
+
+    for report, row in sorted(rows, key=lambda pair: pair[0].id):
+        entry = _entry(report, row)
+        entries.append(entry)
+        add(entry.path, entry.markdown.encode("utf-8"))
+    add(METADATA_NAME, _metadata_csv(entries))
+
+    stamp = created_at.astimezone(UTC).timetuple()[:6]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for path, content in [files[-1], *files[:-1]]:        # metadata.csv first
+            info = zipfile.ZipInfo(path, date_time=stamp)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16                  # readable after unzipping on macOS
+            archive.writestr(info, content)
+    return ExportResult(buffer.getvalue(), len(entries), sum(e.flagged for e in entries))
