@@ -615,9 +615,6 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
               "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS",
               "MIR_WEB_DIST", "MIR_TOPIC_NAMES")
-# The API reads the new name once the rename (another branch) is merged; see the test that skips until then.
-API_READS_NEW_ORIGINS_NAME = "MIR_ALLOWED_ORIGINS" in (ROOT / "src" / "mir" / "api" / "config.py").read_text(
-    encoding="utf-8")
 
 
 def env_example() -> dict[str, str]:
@@ -676,8 +673,6 @@ def test_server_env_template_needs_only_the_account_and_no_ai_key(tmp_path, monk
         load_api_settings(env)
 
 
-@pytest.mark.skipif(not API_READS_NEW_ORIGINS_NAME,
-                    reason="等 MIR_ALLOWED_ORIGINS 改名併進 main；併完之後這個測試不能再跳過")
 def test_the_api_reads_the_origins_name_of_the_server_env_example(tmp_path):
     (tmp_path / "mir.db").touch()
     settings = load_api_settings({
@@ -1416,6 +1411,10 @@ def test_the_acceptance_list_checks_the_https_login_and_says_what_to_do_on_403()
     for needed in ("server.log", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS", "停止伺服器", "post-restart.sh",
                    "再登入一次"):
         assert needed in help_text, needed
+    # the words of the server log line the steps tell the reader to look for are the API's own
+    security = (ROOT / "src" / "mir" / "api" / "security.py").read_text(encoding="utf-8")
+    for words in ("請求來源不符", "Origin=", "比對的主機="):
+        assert words in help_text and words in security, words
 
 
 # ---------- acceptance: adopt, export, undo, through the real API with curl ----------

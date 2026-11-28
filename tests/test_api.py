@@ -442,6 +442,149 @@ def test_login_needs_json(client):
     assert r.status_code == 415
 
 
+# ---------- login and logout: the Origin check (user decision 2026-11-28) ----------
+
+BAD_ORIGIN_BODY = {"detail": "請求來源不符，已拒絕"}
+FOREIGN = {"Origin": "https://evil.example"}
+PROXY_NET = (ipaddress.ip_network("10.0.0.0/8"),)
+FROM_PROXY = ("10.0.0.5", 5000)
+
+
+def auth_rows(settings) -> tuple[list, list]:
+    """(login_attempts, auth_events) rows of auth.db."""
+    con = sqlite3.connect(settings.auth_db_path)
+    try:
+        return (con.execute("SELECT ip, success FROM login_attempts ORDER BY id").fetchall(),
+                con.execute("SELECT event FROM auth_events ORDER BY id").fetchall())
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                   # no Origin (not a browser): as before
+    {"Origin": "http://testserver"},
+    {"Origin": "https://testserver"},                     # a proxy may end https
+    {"Origin": "http://testserver:80"},
+    {"Referer": "https://evil.example/page"},             # no Origin: login does not look at Referer
+])
+def test_login_and_logout_pass_with_same_or_no_origin(client, headers):
+    assert login(client, headers=headers).status_code == 204       # no X-MIR-Request needed
+    assert client.post("/api/auth/logout", json={}, headers=headers).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://other.testserver", "http://testserver:9999",
+                                    "http://testserver@evil.example", "ftp://testserver", "null", "",
+                                    "http://[broken"])
+def test_login_foreign_origin_rejected_before_the_password(client, settings, capsys, monkeypatch, origin):
+    from mir.api import routes_auth
+    checked = []
+    monkeypatch.setattr(routes_auth, "verify_password", lambda *a: checked.append(a) or True)
+    r = login(client, headers={"Origin": origin})                  # the right name and password
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+    assert "set-cookie" not in r.headers
+    assert checked == [] and auth_rows(settings) == ([], [])
+    assert "/api/auth/login" in capsys.readouterr().err            # never silent
+
+
+def test_rejected_origins_never_count_as_failed_logins(client, app, settings, sleeps):
+    for _ in range(6):                                             # one more than the per-IP limit
+        assert login(client, password="wrong-password-123", headers=FOREIGN).status_code == 403
+    assert auth_rows(settings) == ([], [])
+    assert login(client).status_code == 204                        # not locked
+    for _ in range(60):                                            # more than the global limit of 50
+        assert login(client, password="wrong-password-123", headers=FOREIGN).status_code == 403
+    assert app.state.auth.global_failures() == 0
+    assert login(client).status_code == 204
+    assert sleeps == []                                            # no global slow-down
+    attempts, events = auth_rows(settings)
+    assert [ok for _ip, ok in attempts] == [1, 1]
+    assert events == [("login_ok",), ("login_ok",)]
+
+
+def test_foreign_origin_is_403_even_while_locked(client, settings):
+    for _ in range(5):
+        login(client, password="wrong-password-123")
+    before = auth_rows(settings)
+    assert login(client, headers=FOREIGN).status_code == 403       # not 429
+    assert auth_rows(settings) == before                           # and no "locked" row
+
+
+@pytest.mark.parametrize("url", ["/api/auth/login", "/api/auth/logout"])
+@pytest.mark.parametrize("kwargs, content_type", [
+    ({"content": b"username=a"}, "text/plain"),
+    ({"data": {"username": "a"}}, None),
+    ({"json": {"unexpected": 1}}, None),
+])
+def test_origin_is_checked_before_content_type_and_body(client, url, kwargs, content_type):
+    headers = FOREIGN | ({"Content-Type": content_type} if content_type else {})
+    r = client.post(url, headers=headers, **kwargs)
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+
+
+def test_logout_foreign_origin_keeps_the_session(client, settings):
+    assert login(client).status_code == 204
+    before = auth_rows(settings)
+    r = client.post("/api/auth/logout", json={}, headers=FOREIGN)
+    assert (r.status_code, r.json()) == (403, BAD_ORIGIN_BODY)
+    assert "set-cookie" not in r.headers                           # the cookie is not cleared
+    assert client.get("/api/auth/me").status_code == 200
+    assert auth_rows(settings) == before
+
+
+def test_login_allowed_origins_fallback(mir_db, tmp_path, clock, sleeps):
+    app = build_app(make_settings(mir_db, tmp_path, allowed_origins=("https://mir.example.com",)), clock, sleeps)
+    allowed = {"Origin": "https://mir.example.com"}
+    with TestClient(app) as c:
+        assert login(c, headers=allowed).status_code == 204
+        assert c.post("/api/auth/logout", json={}, headers=allowed).status_code == 204
+        for origin in ("http://mir.example.com", "https://other.example.com"):   # the list includes the scheme
+            assert login(c, headers={"Origin": origin}).status_code == 403
+
+
+def proxy_client(mir_db, tmp_path, clock, sleeps, networks=PROXY_NET, peer=FROM_PROXY) -> TestClient:
+    return TestClient(build_app(make_settings(mir_db, tmp_path, trusted_proxies=networks), clock, sleeps), client=peer)
+
+
+@pytest.mark.parametrize("forwarded_host, origin, status", [
+    ("mir.example.com", "https://mir.example.com", 204),
+    ("MIR.example.com:443", "https://mir.example.com", 204),
+    ("mir.example.com", "https://evil.example", 403),
+    ("mir.example.com", "http://testserver", 403),                       # it replaces Host
+    ("evil.example, mir.example.com", "https://mir.example.com", 204),   # right-most: added by our proxy
+    ("evil.example, mir.example.com", "https://evil.example", 403),
+    ("mir.example.com,", "https://mir.example.com", 403),                # right-most is empty: refuse
+    ("", "http://testserver", 403),
+])
+def test_forwarded_host_from_trusted_proxy(mir_db, tmp_path, clock, sleeps, forwarded_host, origin, status):
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        headers = {"Origin": origin, "X-Forwarded-Host": forwarded_host}
+        assert login(c, headers=headers).status_code == status
+        assert c.post("/api/auth/logout", json={}, headers=headers).status_code == status
+
+
+def test_forwarded_host_on_two_header_lines_takes_the_last(mir_db, tmp_path, clock, sleeps):
+    lines = [("X-Forwarded-Host", "evil.example"), ("X-Forwarded-Host", "mir.example.com")]
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        assert login(c, headers=[("Origin", "https://evil.example"), *lines]).status_code == 403
+        assert login(c, headers=[("Origin", "https://mir.example.com"), *lines]).status_code == 204
+
+
+def test_trusted_proxy_without_forwarded_host_uses_host(mir_db, tmp_path, clock, sleeps):
+    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
+        assert login(c, headers={"Origin": "http://testserver"}).status_code == 204
+
+
+@pytest.mark.parametrize("networks, peer", [((), FROM_PROXY), (PROXY_NET, ("198.51.100.9", 5000))],
+                         ids=["no-trusted-proxies", "other-peer"])
+def test_forwarded_host_ignored_from_untrusted_peer(mir_db, tmp_path, clock, sleeps, networks, peer):
+    with proxy_client(mir_db, tmp_path, clock, sleeps, networks, peer) as c:
+        forged = {"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example"}
+        assert login(c, headers=forged).status_code == 403
+        ignored = {"Origin": "http://testserver", "X-Forwarded-Host": "evil.example"}
+        assert login(c, headers=ignored).status_code == 204
+
+
 def test_docs_need_login(client):
     """5. (section 4) and decision 3."""
     assert client.get("/docs").status_code == 401
@@ -511,7 +654,8 @@ def reports(app):
     e = app.state.engine
     full_text = ("The industrial Ethernet market reached USD 12.5 billion in 2025. "
                  f"{FULLTEXT_MARKER} this sentence has no data at all. "
-                 "Shipments grew 8% year over year, driven by 3 regions.")
+                 "Shipments grew 8% year over year, driven by 3 regions."
+                 + "\nBackground without any figures." * 20)        # long enough for the evidence limit
     add_report(e, 1, keyword_id="MT-08", topic_ids="MT-08", source_domain="marketsandmarkets.com",
                relevance_level="高", primary_reader="主管", category="Market Trend",
                published_at=d(2026, 3, 1), extracted_text=full_text,
@@ -647,6 +791,462 @@ def test_report_detail_snippet_only_and_404(authed, reports):
     assert authed.get("/api/reports/abc").status_code == 422
 
 
+PADDING = "\n" + "Background without any figures.\n" * 250     # makes the 30% limit on evidence irrelevant
+
+
+def long_sentence_report(app, sentence: str, number: str) -> None:
+    add_report(app.state.engine, 1, extracted_text=sentence + PADDING,
+               **summarized(n=1, cited_numbers=_json([{"number": number, "quote": sentence}])))
+
+
+def test_report_detail_cuts_long_sentences_like_the_export(authed, app):
+    """Same function as the zip export: no partial number, "…" only where text was cut,
+    and the stored text is not changed."""
+    from sqlalchemy.orm import Session
+    from mir import export
+    # a plain 600-character window around 77777 would start inside the first amount
+    sentence = "前" * 400 + "1,500億美元" + "中" * 292 + "77777" + "後" * 600
+    long_sentence_report(app, sentence, "77777")
+    [evidence] = [e for e in authed.get("/api/reports/1").json()["number_evidence"] if e["cited_by_ai"]]
+    shown = evidence["source_sentence"]
+    assert shown == export.clip_quote(sentence, "77777")
+    assert "77777" in shown and set(shown.strip("…")) <= set("前中後7")
+    assert evidence["ai_quote"] == shown                       # the AI's quote is cut the same way
+    with Session(app.state.engine) as s:
+        assert s.get(db.Report, 1).extracted_text == sentence + PADDING
+
+
+# --- the evidence must not hand out the full text ---
+
+OMITTED = "對照省略：請看原文連結"
+
+
+def article_report(app, article: str, summary: str, **fields) -> None:
+    add_report(app.state.engine, 1, extracted_text=article, status="summarized", summary=summary,
+               summary_basis="full_text", **fields)
+
+
+def evidence_of(client) -> dict:
+    body = client.get("/api/reports/1").json()
+    return {e["number"]: e for e in body["number_evidence"]}
+
+
+def returned_chars(evidence: dict) -> int:
+    return sum(len(s) for s in {e["source_sentence"] for e in evidence.values() if e["source_sentence"]})
+
+
+def chinese_sentence(text: str, length: int, ender: str = "。") -> str:
+    """A sentence of exactly this many characters, without any space."""
+    return text + "述" * (length - len(text) - len(ender)) + ender
+
+
+@pytest.mark.parametrize("ender", ["。", "！", "？", "；"])
+def test_chinese_article_without_spaces_is_split_into_sentences(authed, app, ender):
+    wanted = chinese_sentence("公司營收達1,250億元", 58, ender)
+    article = (chinese_sentence("本文介紹工業網路市場", 58, ender) + wanted
+               + chinese_sentence("廠商持續投入研發", 58, ender) + chinese_sentence("以下為結論", 58, ender))
+    assert len(article) == 232 and " " not in article
+    article_report(app, article, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["found"] is True and evidence["source_sentence"] == wanted
+    assert evidence["omitted"] is False and evidence["omitted_reason"] is None
+
+
+def test_closing_quote_stays_with_its_chinese_sentence(authed, app):
+    article = chinese_sentence("他表示：「市場很大", 40, "。」") + "營收達1,250億元。" + "結語" * 60 + "。"
+    article_report(app, article, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["source_sentence"] == "營收達1,250億元。"
+
+
+def test_article_without_any_sentence_end_is_not_returned_whole(authed, app):
+    article = "公司營收達1,250億元" + "述" * 220
+    article_report(app, article, "營收 1,250 億元")
+    r = authed.get("/api/reports/1")
+    [evidence] = r.json()["number_evidence"]
+    assert evidence["found"] is True and evidence["source_sentence"] is None
+    assert evidence["omitted"] is True and evidence["omitted_reason"] == OMITTED
+    assert "述述述" not in r.text
+
+
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 2000)], ids=["30 percent", "2000 characters"])
+def test_evidence_total_is_capped(authed, app, sentences, limit):
+    """A number in every sentence: together they would be the whole article."""
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
+    article = "".join(parts)
+    assert len(article) == 60 * sentences and min(len(article) * 30 // 100, 2000) == limit
+    article_report(app, article, "、".join(f"{3000 + i} 億元" for i in range(sentences)))
+    evidence = evidence_of(authed)
+    assert len(evidence) == sentences and returned_chars(evidence) == limit // 60 * 60    # whole sentences
+    shown = [e["source_sentence"] for e in evidence.values() if e["source_sentence"]]
+    assert shown == parts[:limit // 60]                            # the first ones in the article
+    left_out = [e for e in evidence.values() if e["source_sentence"] is None]
+    assert len(left_out) == sentences - limit // 60
+    assert all(e["found"] and e["omitted"] and e["omitted_reason"] == OMITTED for e in left_out)
+    assert all(not e["omitted"] and e["omitted_reason"] is None
+               for e in evidence.values() if e["source_sentence"])
+
+
+def test_evidence_is_filled_in_the_order_of_the_article(authed, app):
+    """Not in the order the numbers are listed: here the summary lists them backwards."""
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(10)]
+    article_report(app, "".join(parts), "、".join(f"{3009 - i} 億元" for i in range(10)))
+    evidence = evidence_of(authed)
+    assert [n for n, e in evidence.items() if e["source_sentence"]] == ["3002", "3001", "3000"]
+
+
+def test_evidence_counts_a_shared_sentence_once_and_still_takes_shorter_ones(authed, app):
+    shared = chinese_sentence("營收為3001億元，出貨3002台", 100)
+    too_long = chinese_sentence("毛利為3003億元", 80)
+    short = chinese_sentence("淨利為3004億元", 20)
+    article = shared + too_long + short + "述" * 199 + "。"                 # 400 characters: 120 allowed
+    assert len(article) == 400
+    article_report(app, article, "3001 億元、3002 台、3003 億元、3004 億元")
+    evidence = evidence_of(authed)
+    assert evidence["3001"]["source_sentence"] == evidence["3002"]["source_sentence"] == shared
+    assert evidence["3003"]["source_sentence"] is None and evidence["3003"]["omitted"] is True
+    assert evidence["3004"]["source_sentence"] == short and returned_chars(evidence) == 120
+
+
+def test_evidence_cap_includes_the_sentences_the_ai_cited(authed, app):
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(10)]
+    cited = [{"number": str(3000 + i), "quote": part} for i, part in enumerate(parts)]
+    article_report(app, "".join(parts), "營收", cited_numbers=_json(cited))
+    evidence = evidence_of(authed)
+    assert returned_chars(evidence) == 180 and sum(e["omitted"] for e in evidence.values()) == 7
+
+
+@pytest.mark.parametrize("length, shown", [(100, True), (99, False)])
+def test_short_report_evidence_stays_within_30_percent(authed, app, length, shown):
+    wanted = "營收達1,250億元，成長顯著，市場樂觀看待後續表現。"
+    assert len(wanted) <= 30
+    wanted = chinese_sentence(wanted[:-1], 30)
+    article_report(app, wanted + "述" * (length - 31) + "。", "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert (evidence["source_sentence"] == wanted) is shown and evidence["omitted"] is not shown
+
+
+def test_number_that_is_not_in_the_text_is_not_called_omitted(authed, app):
+    article_report(app, "公司沒有公布營收。" * 20, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["found"] is False and evidence["source_sentence"] is None
+    assert evidence["omitted"] is False and evidence["omitted_reason"] is None
+
+
+# --- the AI's quotes are original text too: same clipping, same limit ---
+
+def quote_strings(body: dict) -> list[str]:
+    """Every field of the detail that carries a quote or a source sentence."""
+    found = [e[key] for e in body["number_evidence"] for key in ("source_sentence", "ai_quote")]
+    found += [x["quote"] for key in ("cited_numbers", "key_numbers") for x in body[key]]
+    return [s for s in found if s]
+
+
+def strings_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(item)
+
+
+def copied_chars(body: dict, article: str) -> int:
+    """Whatever field it is in: the total of the distinct strings taken from the full text."""
+    return sum(len(s) for s in set(strings_in(body)) if len(s) >= 20 and s.strip("…") in article)
+
+
+def quoting_report(app, article: str, quotes: list[tuple[str, str]], **fields) -> None:
+    """The same quotes in cited_numbers and key_numbers, as summarize stores them."""
+    article_report(app, article, "營收",
+                   cited_numbers=_json([{"number": n, "quote": q} for n, q in quotes]),
+                   key_numbers=_json([{"type": "金額", "value": f"{n} 億元", "quote": q} for n, q in quotes]),
+                   **fields)
+
+
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 2000)], ids=["30 percent", "2000 characters"])
+@pytest.mark.parametrize("width", [1, 3, 12], ids=["one sentence", "3 sentences", "12 sentences"])
+def test_many_long_ai_quotes_cannot_pass_the_limit(authed, app, sentences, limit, width):
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
+    article = "".join(parts)
+    quotes = [(str(3000 + i), "".join(parts[i:i + width])) for i in range(60)]   # over the limit
+    quoting_report(app, article, quotes)
+    body = authed.get("/api/reports/1").json()
+    shown = quote_strings(body)
+    assert shown and sum(map(len, set(shown))) <= limit
+    assert copied_chars(body, article) <= limit
+    assert all(len(s) <= 602 for s in shown)
+    for item in body["cited_numbers"] + body["key_numbers"]:
+        assert {"quote", "omitted", "omitted_reason"} <= set(item)
+        assert item["omitted"] is (item["quote"] is None)
+        assert item["omitted_reason"] == (OMITTED if item["omitted"] else None)
+    assert any(item["omitted"] for item in body["cited_numbers"])
+    assert [x["number"] for x in body["cited_numbers"]] == [n for n, _q in quotes]   # nothing dropped
+    assert [x["value"] for x in body["key_numbers"]] == [f"{n} 億元" for n, _q in quotes]
+    assert all(e["omitted"] is True for e in body["number_evidence"]
+               if e["cited_by_ai"] and (e["ai_quote"] is None or e["source_sentence"] is None))
+
+
+def test_long_ai_quotes_are_clipped_like_source_sentences(authed, app):
+    import json
+    from sqlalchemy.orm import Session
+    from mir import export
+    sentence = "前" * 400 + "1,500億美元" + "中" * 292 + "77777" + "後" * 600
+    quoting_report(app, sentence + PADDING, [("77777", sentence)])
+    body = authed.get("/api/reports/1").json()
+    cut = export.clip_quote(sentence, "77777", always_cut=True)
+    assert len(cut) <= 602 and cut != sentence
+    [evidence] = [e for e in body["number_evidence"] if e["cited_by_ai"]]
+    assert evidence["ai_quote"] == evidence["source_sentence"] == cut
+    assert body["cited_numbers"] == [{"number": "77777", "quote": cut, "omitted": False, "omitted_reason": None}]
+    assert body["key_numbers"][0]["quote"] == export.clip_quote(sentence, "77777 億元", always_cut=True)
+    with Session(app.state.engine) as s:
+        report = s.get(db.Report, 1)
+        assert json.loads(report.cited_numbers)[0]["quote"] == sentence      # nothing stored changes
+        assert json.loads(report.key_numbers)[0]["quote"] == sentence
+
+
+def test_a_quote_shown_in_four_places_counts_once(authed, app):
+    wanted = chinese_sentence("項目營收為3001億元", 60)
+    article = wanted + "述" * 139 + "。"                                       # 200 characters: 60 allowed
+    quoting_report(app, article, [("3001", wanted)])
+    body = authed.get("/api/reports/1").json()
+    assert quote_strings(body) == [wanted] * 4 and copied_chars(body, article) == 60
+    assert not any(x["omitted"] for x in body["number_evidence"] + body["cited_numbers"] + body["key_numbers"])
+
+
+def test_source_sentences_come_before_other_quotes(authed, app):
+    """A quote that is not in the text is filled after every source sentence, even when its number
+    is listed first."""
+    wanted = chinese_sentence("毛利為3002億元", 100)
+    article = wanted + "述" * 299 + "。"                                       # 400 characters: 120 allowed
+    invented = chinese_sentence("原文沒有的引用3001億元", 100)
+    article_report(app, article, "3002 億元", cited_numbers=_json([{"number": "3001", "quote": invented}]))
+    body = authed.get("/api/reports/1").json()
+    evidence = {e["number"]: e for e in body["number_evidence"]}
+    assert evidence["3002"]["source_sentence"] == wanted and evidence["3002"]["omitted"] is False
+    first = evidence["3001"]
+    assert first["found"] is False and first["ai_quote"] is None
+    assert first["omitted"] is True and first["omitted_reason"] == OMITTED
+    assert body["cited_numbers"][0]["quote"] is None and body["cited_numbers"][0]["omitted"] is True
+    assert invented not in authed.get("/api/reports/1").text
+
+
+def test_snippet_only_report_has_the_2000_limit_only_and_keeps_its_marking(authed, app):
+    """No full text, so no 30% share. The 僅依搜尋摘要 marking is what it was."""
+    short = "Market grows 9% by 2030."
+    add_report(app.state.engine, 1, snippet=short, status="summarized", summary=SNIPPET_LABEL + "成長 9%",
+               summary_basis="snippet_only", cited_numbers=_json([{"number": "9%", "quote": short}]))
+    body = authed.get("/api/reports/1").json()
+    # the whole snippet is far more than 30% of itself, and it is shown
+    assert body["cited_numbers"][0]["quote"] == body["number_evidence"][0]["source_sentence"] == short
+    long_quotes = [{"number": str(i), "quote": f"{i} " + "x" * 500} for i in range(3000, 3012)]
+    add_report(app.state.engine, 2, snippet=short, status="summarized", summary=SNIPPET_LABEL + "摘要",
+               summary_basis="snippet_only", cited_numbers=_json(long_quotes))
+    capped = authed.get("/api/reports/2").json()
+    shown = set(quote_strings(capped))
+    assert 1500 < sum(map(len, shown)) <= 2000                  # three quotes of 505 characters fit
+    assert any(x["omitted"] for x in capped["cited_numbers"])
+    for detail, text in ((body, "成長 9%"), (capped, "摘要")):
+        assert detail["snippet_only"] is True and detail["summary_basis"] == "snippet_only"
+        assert detail["summary"] == SNIPPET_LABEL + text and SNIPPET_LABEL in detail["summary_preview"]
+        assert detail["warnings"] == []
+
+
+@pytest.mark.parametrize("field", ["cited_numbers", "key_numbers"])
+def test_quote_lists_with_unreadable_items_say_so(authed, app, field):
+    """An item that is not an object cannot be limited, so it is not returned, with a warning."""
+    leak = "原文" * 400
+    article_report(app, leak + PADDING, "摘要", **{field: _json([leak, {"number": "1", "value": "1"}])})
+    r = authed.get("/api/reports/1")
+    body = r.json()
+    assert r.status_code == 200 and leak not in r.text
+    assert len(body[field]) == 1 and body[field][0]["quote"] is None and body[field][0]["omitted"] is False
+    assert any(field in w for w in body["warnings"])
+
+
+# --- "found" is false only when the number really is not in the source ---
+
+@pytest.mark.parametrize("quote", ["公司的營收大約是1,250億元左右。", ""], ids=["miscopied quote", "no quote"])
+def test_cited_number_with_a_wrong_quote_is_still_found_in_the_text(authed, app, quote):
+    """The dashboard says 原文找不到這個數字 when found is false, so a quote the AI copied wrong
+    must not be enough: the code looks for the number itself."""
+    wanted = chinese_sentence("公司營收達1,250億元", 40)
+    article_report(app, wanted + "述" * 199 + "。", "營收",
+                   cited_numbers=_json([{"number": "1,250", "quote": quote}]))
+    body = authed.get("/api/reports/1").json()
+    [evidence] = body["number_evidence"]
+    assert evidence["cited_by_ai"] is True and evidence["found"] is True
+    assert evidence["source_sentence"] == wanted and evidence["omitted"] is False
+    assert evidence["ai_quote"] == (quote or None)             # what the AI wrote stays as it wrote it
+
+
+@pytest.mark.parametrize("number", ["7,777", "沒有數字"], ids=["not in the text", "value without digits"])
+def test_cited_number_that_is_not_in_the_text_is_not_found(authed, app, number):
+    article_report(app, chinese_sentence("公司營收達1,250億元", 40) + "述" * 199 + "。", "營收",
+                   cited_numbers=_json([{"number": number, "quote": "原文沒有這一句。"}]))
+    [evidence] = authed.get("/api/reports/1").json()["number_evidence"]
+    assert evidence["found"] is False and evidence["source_sentence"] is None and evidence["omitted"] is False
+
+
+# --- summary_check_note repeats the first 80 characters of each quote that failed the check ---
+
+NOTE_PREFIX = "引用句不在原文中：「"
+LEFT_OUT = "（內容省略）"
+
+
+def stored_note(quotes: list[str]) -> str:
+    """The note exactly as summarize.py stores it, for quotes that are not in the source."""
+    from types import SimpleNamespace
+    from mir.summarize import check_numbers
+    output = SimpleNamespace(summary="", key_points=[], readers=[],
+                             cited_numbers=[SimpleNamespace(number="1", quote=q) for q in quotes])
+    return "；".join(check_numbers(output, "no such text"))
+
+
+def noted_report(app, quotes: list[str], article: str = "", note: str | None = None, rid: int = 1) -> None:
+    add_report(app.state.engine, rid, extracted_text=article or "述" * 7000, status="summarized",
+               summary="摘要", summary_basis="full_text", summary_check="needs_review",
+               cited_numbers=_json([{"number": "1", "quote": q} for q in quotes]),
+               summary_check_note=stored_note(quotes) if note is None else note)
+
+
+@pytest.mark.parametrize("phrase", ["1,500億美元", "USD 1,500.25 million", "新台幣 3 500 萬元", "12.5%至20%"])
+def test_note_never_ends_inside_a_number_at_the_80_character_edge(authed, app, phrase):
+    for rid, inside in enumerate(range(-1, len(phrase) + 2), 1):
+        lead = 80 - inside                                     # the 80th character falls at `inside`
+        quote = "營收如下，" + "前" * (lead - 5) + phrase + "，其後的說明文字。" + "後" * 40
+        noted_report(app, [quote], rid=rid)
+        note = authed.get(f"/api/reports/{rid}").json()["summary_check_note"]
+        assert note.startswith(NOTE_PREFIX) and note.endswith("」"), note
+        shown = note[len(NOTE_PREFIX):-1]
+        body = shown.removesuffix("…")
+        assert quote.startswith(body) and len(shown) <= 81, (inside, shown)
+        assert phrase in body or not any(ch.isdigit() for ch in body), (inside, shown)
+        assert shown.endswith("…")                             # the quote goes on after what is shown
+
+
+def test_note_keeps_a_short_quote_and_the_other_messages(authed, app):
+    short = "原文沒有的「引用」；營收 1,500 億元。"             # has the note's own punctuation in it
+    note = stored_note([short]) + "；數字「9」不在原文中；讀者沒有評分：PM"
+    noted_report(app, [short], note=note)
+    assert authed.get("/api/reports/1").json()["summary_check_note"] == note
+
+
+def test_note_without_quotes_is_unchanged(authed, app):
+    noted_report(app, [], note="數字 3 在原文找不到")
+    assert authed.get("/api/reports/1").json()["summary_check_note"] == "數字 3 在原文找不到"
+
+
+def test_note_fragment_without_its_stored_quote_is_left_out(authed, app):
+    """Where it was cut cannot be known without the whole quote."""
+    note = NOTE_PREFIX + "某段對不上的原文 1,5」；摘要有 400 字，超過 300 字；" + NOTE_PREFIX + "沒有結尾 12"
+    noted_report(app, ["另一句引用。"], note=note)
+    shown = authed.get("/api/reports/1").json()["summary_check_note"]
+    assert shown == NOTE_PREFIX + LEFT_OUT + "」；摘要有 400 字，超過 300 字；" + NOTE_PREFIX + LEFT_OUT + "」"
+
+
+@pytest.mark.parametrize("in_article", [True, False], ids=["from the article", "invented"])
+def test_note_fragments_share_the_limit(authed, app, in_article):
+    """60 failed quotes: every message stays, the quoted text stays within the limit."""
+    import re
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 120) for i in range(60)]
+    article = "".join(parts) if in_article else "述" * 7200
+    noted_report(app, parts, article)
+    body = authed.get("/api/reports/1").json()
+    note = body["summary_check_note"]
+    assert note.count(NOTE_PREFIX) == 60 and LEFT_OUT in note
+    fragments = {f for f in re.findall(NOTE_PREFIX + "(.*?)」", note) if f != LEFT_OUT}
+    assert sum(map(len, set(quote_strings(body)) | fragments)) <= 2000
+    assert len(note) < 2000 + 60 * 25
+
+
+def test_note_fragments_are_filled_after_everything_else(authed, app):
+    wanted = chinese_sentence("公司營收達1,250億元", 60)
+    article = wanted + "述" * 139 + "。"                                       # 200 characters: 60 allowed
+    invented = "原文沒有的引用" * 4
+    article_report(app, article, "營收 1,250 億元", summary_check_note=stored_note([invented]),
+                   cited_numbers=_json([{"number": "1,250", "quote": wanted}]))
+    body = authed.get("/api/reports/1").json()
+    assert body["number_evidence"][0]["source_sentence"] == body["cited_numbers"][0]["quote"] == wanted
+    assert body["summary_check_note"] == NOTE_PREFIX + LEFT_OUT + "」"
+
+
+# --- a "number" the AI wrote is short; a long one is text in disguise ---
+
+def valued_report(app, number: str, quote: str, article: str) -> None:
+    """One good item and one whose number value is `number`, stored as summarize does."""
+    from types import SimpleNamespace
+    from mir.summarize import check_numbers
+    cited = [{"number": "1,250", "quote": quote}, {"number": number, "quote": quote}]
+    note = "；".join(check_numbers(SimpleNamespace(summary="", key_points=[], readers=[],
+                                                  cited_numbers=[SimpleNamespace(**c) for c in cited]), article))
+    article_report(app, article, "營收 1,250 億元", summary_check_note=note or None, cited_numbers=_json(cited),
+                   key_numbers=_json([{"type": "金額", "value": c["number"], "quote": quote} for c in cited]))
+
+
+def test_a_long_number_value_is_not_returned(authed, app):
+    quote = "公司營收達1,250億元。"
+    leak = "".join(chinese_sentence(f"分區營收為{5000 + i}億元", 60) for i in range(25))     # 1500 characters
+    article = quote + leak + "述" * 1000 + "。"
+    valued_report(app, leak, quote, article)
+    r = authed.get("/api/reports/1")
+    body = r.json()
+    assert r.status_code == 200 and leak[:60] not in r.text
+    assert [x["number"] for x in body["cited_numbers"]] == ["1,250"]
+    assert [x["value"] for x in body["key_numbers"]] == ["1,250"]
+    assert [e["number"] for e in body["number_evidence"]] == ["1,250"]
+    assert body["warnings"] == ["cited_numbers 有無法讀取的項目，沒有顯示", "key_numbers 有無法讀取的項目，沒有顯示"]
+    assert body["summary_check_note"] == f"數字「{LEFT_OUT}」不在它的引用句裡"      # the message stays
+    assert copied_chars(body, article) <= 2000
+
+
+@pytest.mark.parametrize("length, kept", [(50, True), (51, False)])
+def test_number_value_limit_is_50_characters(authed, app, length, kept):
+    number = "9" + "元" * (length - 1)
+    quote = "公司營收達1,250億元。"
+    valued_report(app, number, quote, quote + "述" * 1000 + "。")
+    body = authed.get("/api/reports/1").json()
+    for field, key in (("cited_numbers", "number"), ("key_numbers", "value"), ("number_evidence", "number")):
+        assert (number in [x[key] for x in body[field]]) is kept, field
+    assert bool(body["warnings"]) is not kept
+    assert (number in (body["summary_check_note"] or "")) is kept
+
+
+def test_english_sentence_split_is_unchanged():
+    """A full stop, ! or ? still only ends an English sentence when a space or line follows."""
+    from mir.review import find_source_sentence
+    text = "See v2.0!Now. Revenue rose 12% in 2025.It fell later? Yes.\nShipments reached 3,000 units"
+    assert find_source_sentence("12%", text) == "Revenue rose 12% in 2025.It fell later?"
+    assert find_source_sentence("3,000", text) == "Shipments reached 3,000 units"
+
+
+def test_report_detail_has_no_ellipsis_where_nothing_was_cut(authed, app):
+    sentence = "前" * 900 + "營收 77777 元"
+    long_sentence_report(app, sentence, "77777")
+    shown = authed.get("/api/reports/1").json()["number_evidence"][0]["source_sentence"]
+    assert shown.startswith("…") and shown.endswith("營收 77777 元")
+
+
+@pytest.mark.parametrize("sentence, number, shows", [
+    # appears twice: around the first place
+    ("前" * 900 + " 成長 5 倍 " + "中" * 900 + " 約 5 倍 " + "後" * 900, "5", "成長 5 倍"),
+    # not written that way anywhere: the start of the sentence
+    ("甲" * 900 + "營收達十二億元" + "乙" * 900, "12", "甲甲"),
+    # one "number" longer than the limit: dropped whole
+    ("前" * 900 + " " + "7-" * 400 + "7 " + "後" * 900, "7", "前前"),
+    # nothing but that long "number" around it: only the ellipsis is left
+    ("7-" * 900 + "7", "7", "…"),
+])
+def test_report_detail_never_returns_a_long_piece_of_the_text(authed, app, sentence, number, shows):
+    """A "sentence" without punctuation can be the whole text, so the detail always cuts at
+    600 characters, also when it cannot tell where the number is."""
+    long_sentence_report(app, sentence, number)
+    shown = authed.get("/api/reports/1").json()["number_evidence"][0]["source_sentence"]
+    assert len(shown) <= 602 and shown.strip("…") in sentence and shows in shown
+    if shows != "成長 5 倍":
+        assert "7" not in shown
+
+
 def test_checked_fields_match_stage1_review(app, reports):
     """The API evidence reads the same fields as the stage 1 manual spot-check list."""
     import json
@@ -717,6 +1317,38 @@ def test_activity_list_filters_and_paging(authed, app):
                          "cache_write_tokens", "cost_usd", "status", "error"}
     assert authed.get("/api/activity?page_size=101").status_code == 422
     assert authed.get("/api/activity?status=bad").status_code == 422
+
+
+MAX_ID = 9223372036854775807                 # the largest number SQLite can hold
+TOO_LARGE = [str(MAX_ID + 1), str(10 ** 30), "9" * 5000]
+
+
+def api_errors(app) -> list:
+    return [r for r in db.recent_activity(100, engine=app.state.engine) if r.step == "api_error"]
+
+
+@pytest.mark.parametrize("value", TOO_LARGE, ids=["max+1", "31 digits", "5000 digits"])
+@pytest.mark.parametrize("url", ["/api/activity?before_id={}", "/api/activity/stream?after_id={}"])
+def test_activity_ids_above_the_sqlite_maximum_are_422(authed, app, url, value):
+    """The stream answers 422 too: it never starts and takes no stream slot."""
+    r = authed.get(url.format(value))
+    name = url.split("?")[1].split("=")[0]
+    assert r.status_code == 422 and r.json()["detail"].startswith(f"參數錯誤：{name}："), r.text
+    assert app.state.open_streams == 0 and api_errors(app) == []
+
+
+@pytest.mark.parametrize("url", ["/api/activity?before_id=0", "/api/activity?before_id=-1",
+                                 f"/api/activity?before_id=-{10 ** 30}", "/api/activity/stream?after_id=-1",
+                                 f"/api/activity/stream?after_id=-{10 ** 30}"])
+def test_activity_id_lower_bounds_are_unchanged(authed, url):
+    """before_id starts at 1, after_id at 0."""
+    assert authed.get(url).status_code == 422
+
+
+def test_activity_before_id_at_the_maximum_works(authed, app):
+    written = log(app, "dev_fake")
+    r = authed.get(f"/api/activity?step=dev_fake&before_id={MAX_ID}")
+    assert r.status_code == 200 and [x["id"] for x in r.json()["items"]] == [written]
 
 
 def test_activity_masks_keys_again(authed, app):
@@ -874,6 +1506,39 @@ def test_stream_resumes_after_last_event_id(live):
                   params={"after_id": 0}) as r:
         events = read_events(r)
     assert [eid for _d, eid in activity_events(events)] == [third]
+
+
+@pytest.mark.parametrize("header", [
+    b"\xb2",                     # superscript two: str.isdigit() says yes, int() fails
+    b"1\xb3", str(MAX_ID + 1).encode(), b"9" * 5000, b"-1", b"abc", b"1.5", b"",
+], ids=["superscript", "digit+superscript", "max+1", "5000 digits", "negative", "letters", "decimal", "empty"])
+def test_stream_ignores_an_invalid_last_event_id(live, header, capsys):
+    """A browser only sends back ids the server sent. Anything else counts as not sent, so the
+    stream goes on from after_id (a 422 would make a browser stop reconnecting for good)."""
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    first, second = (log(app, "dev_fake") for _ in range(2))
+    with c.stream("GET", "/api/activity/stream", headers={"Last-Event-ID": header},
+                  params={"after_id": first}) as r:
+        assert r.status_code == 200
+        events = read_events(r)
+    assert [eid for _d, eid in activity_events(events)] == [second]
+    assert not any(kind == "error" for kind, *_ in events) and api_errors(app) == []
+    assert "Last-Event-ID" in capsys.readouterr().err          # not silently
+
+
+@pytest.mark.parametrize("header, params", [(str(MAX_ID), {"after_id": 0}), (None, {"after_id": MAX_ID})],
+                         ids=["Last-Event-ID", "after_id"])
+def test_stream_accepts_the_largest_id(live, header, params):
+    base, app = live(stream_max_seconds=0.5)
+    c = http_login(base)
+    log(app, "dev_fake")
+    headers = {} if header is None else {"Last-Event-ID": header}
+    with c.stream("GET", "/api/activity/stream", headers=headers, params=params) as r:
+        assert r.status_code == 200
+        events = read_events(r)
+    assert activity_events(events) == [] and not any(kind == "error" for kind, *_ in events)
+    assert api_errors(app) == []
 
 
 def test_stream_sends_250_rows_in_order(live):

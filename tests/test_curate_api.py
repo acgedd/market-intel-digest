@@ -11,7 +11,10 @@ import csv
 import dataclasses
 import hashlib
 import io
+import ipaddress
 import json
+import random
+import re
 import secrets
 import sqlite3
 import threading
@@ -34,6 +37,7 @@ from mir.api.config import ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password
 from mir.summarize import reset_summary
+from tests.test_api import LEFT_OUT, NOTE_PREFIX, stored_note
 
 NEW_TABLES = {"report_curation", "curation_history"}
 
@@ -257,9 +261,9 @@ def make_client(mir_db, tmp_path, account):
     """make_client(**setting changes) -> a logged-in TestClient on the temporary database."""
     opened = []
 
-    def build(*, log_in: bool = True, **changes) -> TestClient:
+    def build(*, log_in: bool = True, peer: tuple = ("testclient", 50000), **changes) -> TestClient:
         app = create_app(make_settings(mir_db, tmp_path, account, **changes))
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, client=peer)
         client.__enter__()
         opened.append(client)
         if log_in:
@@ -384,7 +388,7 @@ def test_write_wrong_origin_rejected(client, mir_db, url, body, headers):
     {"Origin": "http://testserver"},
     {"Origin": "https://testserver"},                        # a proxy may terminate https
     {"Origin": "http://testserver:80"},
-    {"Origin": "https://mir.example.com"},                   # listed in ALLOWED_ORIGINS
+    {"Origin": "https://mir.example.com"},                   # listed in MIR_ALLOWED_ORIGINS
     {"Referer": "http://testserver/curate"},
     {},
 ])
@@ -396,15 +400,33 @@ def test_write_allowed_origins(make_client, url, body, headers):
     assert r.status_code == 200, r.text
 
 
+@pytest.mark.parametrize("url, body", WRITE_CASES)
+@pytest.mark.parametrize("peer, headers, status", [
+    ("10.0.0.5", {"Origin": "https://mir.example.com"}, 200),
+    ("10.0.0.5", {"Referer": "https://mir.example.com/curate"}, 200),
+    ("10.0.0.5", {"Origin": "http://testserver"}, 403),            # X-Forwarded-Host replaces Host
+    ("10.0.0.5", {"Origin": "https://evil.example"}, 403),
+    ("198.51.100.9", {"Origin": "https://mir.example.com"}, 403),  # not the proxy: header ignored
+    ("198.51.100.9", {"Origin": "http://testserver"}, 200),
+])
+def test_write_forwarded_host_only_from_trusted_proxy(make_client, url, body, peer, headers, status):
+    client = make_client(peer=(peer, 5000), trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
+    add_report(client, 1)
+    r = client.put(url, json=body, headers={**CSRF, "X-Forwarded-Host": "mir.example.com", **headers})
+    assert r.status_code == status, r.text
+
+
 def settings_env(account: dict, **extra) -> dict:
     return {"MIR_ADMIN_USERNAME": account["username"], "MIR_ADMIN_PASSWORD_HASH": account["password_hash"],
             "MIR_SESSION_PEPPER": account["pepper"], **extra}
 
 
 def test_allowed_origins_setting(account):
-    env = settings_env(account, ALLOWED_ORIGINS=" https://MIR.example.com:443/ , http://127.0.0.1:5173")
+    env = settings_env(account, MIR_ALLOWED_ORIGINS=" https://MIR.example.com:443/ , http://127.0.0.1:5173")
     assert load_api_settings(env).allowed_origins == ("https://mir.example.com", "http://127.0.0.1:5173")
     assert load_api_settings(settings_env(account)).allowed_origins == ()
+    old_name = settings_env(account, ALLOWED_ORIGINS="https://mir.example.com")   # renamed, no alias
+    assert load_api_settings(old_name).allowed_origins == ()
 
 
 @pytest.mark.parametrize("value", ["*", "https://*.example.com", "mir.example.com", "ftp://mir.example.com",
@@ -412,8 +434,8 @@ def test_allowed_origins_setting(account):
                                    "https://mir.example.com?x=1", "https://", "null"])
 def test_allowed_origins_setting_rejects_bad_values(account, value):
     """10."""
-    with pytest.raises(ApiConfigError, match="ALLOWED_ORIGINS"):
-        load_api_settings(settings_env(account, ALLOWED_ORIGINS=value))
+    with pytest.raises(ApiConfigError, match="MIR_ALLOWED_ORIGINS"):
+        load_api_settings(settings_env(account, MIR_ALLOWED_ORIGINS=value))
 
 
 @pytest.mark.parametrize("url, body", WRITE_CASES)
@@ -484,6 +506,93 @@ def test_bad_report_ids_are_422(client, rid):
                       headers=CSRF).status_code == 422
     assert classify(client, {"category": "Competitors"}, rid).status_code == 422
     assert client.get(HISTORY_URL.format(rid)).status_code == 422
+
+
+MAX_ID = 9223372036854775807                 # the largest number SQLite can hold
+ID_ROUTES = [("GET", "/api/reports/{report_id}"),
+             ("PUT", "/api/reports/{report_id}/decision"),
+             ("PUT", "/api/reports/{report_id}/classification"),
+             ("GET", "/api/reports/{report_id}/curation")]
+ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}}
+
+
+def call_with_id(client, method: str, path: str, rid):
+    url = path.replace("{report_id}", str(rid))
+    if method == "GET":
+        return client.get(url)
+    return client.put(url, json=ID_BODIES[url.rsplit("/", 1)[-1]], headers=CSRF)
+
+
+def test_every_api_route_with_an_id_in_its_path_is_listed(client):
+    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it."""
+    found = {(method, route.path) for route in client.app.routes
+             if getattr(route, "path", "").startswith("/api/") and "{" in route.path
+             for method in route.methods}
+    assert found == set(ID_ROUTES)
+
+
+# every other input named like an id; the number ones have their bound tests in test_api.py
+OTHER_NUMBER_IDS = {("/api/activity", "query", "before_id"),                  # 1..MAX_ID
+                    ("/api/activity/stream", "query", "after_id"),            # 0..MAX_ID
+                    ("/api/activity/stream", "header", "last_event_id")}      # 0..MAX_ID, else ignored
+TEXT_IDS = {("/api/activity", "query", "run_id"), ("/api/activity", "query", "keyword_id"),
+            ("/api/activity/stream", "query", "run_id")}                      # never converted to numbers
+
+
+def test_every_input_named_like_an_id_is_listed(client):
+    """Path, query and header inputs of every API route. A new one has to be added here (and a
+    number needs the shared bound in mir.api.ids and a test)."""
+    def inputs(dependant):
+        for where in ("path", "query", "header", "cookie"):
+            yield from ((where, p.name) for p in getattr(dependant, where + "_params"))
+        for sub in dependant.dependencies:
+            yield from inputs(sub)
+
+    found = {(route.path, where, name)
+             for route in client.app.routes
+             if getattr(route, "path", "").startswith("/api/") and hasattr(route, "dependant")
+             for where, name in inputs(route.dependant) if name == "id" or name.endswith("_id")}
+    path_ids = {(path, "path", "report_id") for _method, path in ID_ROUTES}
+    assert found == path_ids | OTHER_NUMBER_IDS | TEXT_IDS
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [MAX_ID + 1, 10 ** 30, "9" * 5000], ids=["max+1", "31 digits", "5000 digits"])
+def test_id_above_the_sqlite_maximum_is_422(client, mir_db, method, path, rid):
+    add_report(client, 1)
+    before = snapshot(mir_db)
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"].startswith("參數錯誤：report_id：")
+    assert snapshot(mir_db) == before and activity(client, "api_error") == []
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [999, MAX_ID])
+def test_id_in_range_but_missing_is_404(client, method, path, rid):
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告"}
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+def test_valid_id_still_works(client, method, path):
+    add_report(client, 1)
+    assert call_with_id(client, method, path, 1).status_code == 200
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+@pytest.mark.parametrize("rid", [0, -1, -MAX_ID - 2, -10 ** 30], ids=["0", "-1", "below sqlite", "-31 digits"])
+def test_id_below_one_keeps_each_routes_answer(client, method, path, rid):
+    """Unchanged: the report detail says 404 (not found), the curation routes say 422."""
+    r = call_with_id(client, method, path, rid)
+    assert r.status_code == (404 if path == "/api/reports/{report_id}" else 422), r.text
+    assert activity(client, "api_error") == []
+
+
+@pytest.mark.parametrize("method, path", ID_ROUTES)
+def test_id_bound_is_checked_after_login(make_client, method, path):
+    r = call_with_id(make_client(log_in=False), method, path, MAX_ID + 1)
+    assert r.status_code == 401
 
 
 def test_unknown_report_404(client, mir_db):
@@ -982,6 +1091,151 @@ def test_clip_quote_keeps_the_whole_quote_when_the_number_cannot_be_found(value)
     assert export.clip_quote(quote, value) == quote
 
 
+CUT_TOKENS = ["1,500億美元", "3.5%", "v2-4", "12.5億美元", "１，５００億美元", "３．５％", "US$ 1.2 billion",
+              "NT$1,500", "-3.5%", "1兆2,000億美元", "3.5個百分點", "10%~20%", "百分之3.5", "2030年", "3成",
+              "5 million美元", "10GbE", "3.5 percentage points", "25 basis points",
+              # review of d763aa3: each of these was shown in part
+              "USD 5.2 Billion", "USD 15.6 Billion", "3 Million", "2 BILLION", "12 Percent", "4 Trillion", "6 Bn",
+              "1.5 B", "3 billions", "1,500多億美元", "1,500餘億元", "1,500余亿元", "20幾億元", "20几亿元",
+              "$.5 million", ".5%", "USD 500 crore", "Rs. 500 crore", "1 500 000", "1'500'000", "(3.5)%",
+              "USD (500) million", "百分之3.5", "成長百分之12", "新台幣1,500億元", "台幣 5億", "人民幣5億",
+              "美金5億", "美元 5億", "歐元5億", "日圓5億", "10%至20%", "10% - 20%", "10到20%", "5 to 10 million",
+              "US$ 5 billion to US$ 10 billion", "NT$ 1,500", "2025年3月15日", "約5百億元"]
+
+
+@pytest.mark.parametrize("token", CUT_TOKENS)
+def test_clip_quote_never_shows_part_of_a_number(token):
+    """The cut lands on every position in and around the number, at the start and at the end of
+    the 600 characters kept around 77777. The number is then there in full or not at all, and
+    it is there when the cut is well clear of it."""
+    def check(quote: str, shown: bool | None, where: str) -> None:
+        clipped = export.clip_quote(quote, "77777")
+        body = clipped.strip("…")
+        assert clipped == f"…{body}…" and body in quote and len(body) <= 600, where
+        assert "77777" in body, where
+        if token not in body:
+            assert shown is not True, where
+            assert set(body) <= set("前中後7"), f"{where}: part of {token} is shown: {body.strip('前中後')}"
+        else:
+            assert shown is not False, where
+
+    for k in [-30, *range(-8, len(token) + 9), len(token) + 30]:
+        # the window starts k characters after the first character of the token
+        check("前" * 400 + token + "中" * (297 + k - len(token)) + "77777" + "後" * 600,
+              True if k == -30 else False if k > 0 else None, f"start+{k}")
+        # the window ends k characters after the first character of the token
+        check("前" * 900 + "77777" + "中" * (298 - k) + token + "後" * 600,
+              True if k == len(token) + 30 else False if k < len(token) else None, f"end+{k}")
+
+
+@pytest.mark.parametrize("before, token", [
+    ("the market reached ", "USD 5.2 Billion"), ("worth ", "1.5 bazillion"), ("about Fr ", "500"),
+    ("approx. ", "500 crore"), ("營收為", "500盧比"), ("約合", "1,500泰銖"),
+])
+def test_clip_quote_takes_the_neighbouring_word_along(before, token):
+    """A safety net for units and currencies the rule does not know: a cut right next to a
+    number, or inside the word next to it, does not leave the number with half its meaning."""
+    phrase = before + token
+    digits = re.search(r"\d(?:[\d,. ]*\d)?", token).group()
+    for k in range(len(phrase) + 1):
+        for quote, side in (("前" * 400 + "，" + phrase + "。" + "中" * (297 + k - len(phrase) - 1) + "77777"
+                             + "後" * 600, "start"),
+                            ("前" * 900 + "77777" + "中" * (298 - k - 1) + "。" + phrase + "，" + "後" * 600, "end")):
+            body = export.clip_quote(quote, "77777").strip("…")
+            assert digits not in body or token in body, f"{side}+{k}: {body.strip('前中後')}"
+
+
+NUMBER_PARTS = {
+    "en_before": ["", "$", "US$", "US$ ", "USD ", "usd ", "NT$ ", "€", "£", "₹ ", "Rs. ", "INR ", "-", "+",
+                  "USD (", "~"],
+    "number": ["5", "15.6", "1,500", "3.5", ".5", "1 500 000", "1'500'000", "12,500.75", "2030"],
+    "en_after": ["", "%", "%", " percent", " Percent", " PERCENT", " billion", " Billion", " BILLION",
+                 " billions", " Million", " Trillion", " Bn", " B", " M", "M", " crore", " Crore", " lakh",
+                 " USD", " dollars", " Percentage Points", " basis points", "GbE", "x"],
+    "zh_before": ["", "新台幣", "台幣 ", "人民幣", "美金", "美元 ", "歐元", "日圓", "約", "近", "百分之",
+                  "超過新台幣", "新臺幣約 "],
+    "zh_after": ["", "億", "多億美元", "餘億元", "余亿元", "幾億元", "几亿", "萬元", "%", "個百分點", "億多元",
+                 "兆2,000億元", "成", "年", "百萬美元", "百億", "億美金", " 億元", "倍"],
+    "joiner": ["至", "到", " 至 ", "~", " ~ ", "-", " - ", " to ", "–", "～"],
+}
+
+
+def random_number_phrase(rng) -> str:
+    pick = lambda key: rng.choice(NUMBER_PARTS[key])  # noqa: E731
+
+    def one(language: str) -> str:
+        before, number, after = pick(language + "_before"), pick("number"), pick(language + "_after")
+        if before == "百分之":
+            after = ""
+        if "(" in before:
+            after = ")" + after
+        elif rng.random() < 0.08:
+            return before + "(" + number + ")" + after
+        return before + number + after
+
+    language = rng.choice(["en", "zh"])
+    phrase = one(language)
+    return phrase + pick("joiner") + one(language) if rng.random() < 0.25 else phrase
+
+
+def test_clip_quote_property_no_part_of_a_number_at_either_edge():
+    """Random sentences made of numeric phrases and Chinese or English text; the edges of the
+    window land at random places. No phrase is ever cut in two."""
+    rng = random.Random(20261128)
+    fillers = ["市場", "營收", "預計", "出貨量", "達到", "成長", "the market ", "revenue of ", " reached ",
+               " units", "，", "。", "、", "；", "（", "）", ", ", ". ", " ", "\n"]
+    failures = []
+    for run in range(3000):
+        dense = rng.random() < 0.5
+        sides = []
+        for _ in range(2):
+            pieces, size = [], 0
+            while size < 520:
+                text = "".join(rng.choice(fillers) for _ in range(rng.randint(1, 3 if dense else 12)))
+                phrase = random_number_phrase(rng)
+                gap = rng.choice(["", " ", "，", " of ", "為"])
+                last = (text + gap)[-1]
+                if last.isascii() and last.isalpha() and phrase[0].isascii() and phrase[0].isalpha():
+                    gap += " "                              # real text has no "unitsUSD"
+                pieces +=[(text + gap, False), (phrase, True), (rng.choice([" ", "，", "。", "的", " in "]), False)]
+                size += len(text) + len(gap) + len(phrase) + 2
+            sides.append(pieces)
+        quote, spans = "", []
+        for text, is_phrase in [*sides[0], ("。營收 ", False), ("77777", False), (" 元。", False), *sides[1]]:
+            if is_phrase:
+                spans.append((len(quote), len(quote) + len(text)))
+            quote += text
+        clipped = export.clip_quote(quote, "77777", always_cut=bool(run % 2))
+        body = clipped.removeprefix("…").removesuffix("…")
+        assert len(body) <= 600 and "77777" in body and body in quote, (run, clipped)
+        assert len(body) >= 300, (run, len(body))          # the safety net does not eat the window
+        start = quote.index("77777") - body.index("77777")
+        end = start + len(body)
+        for a, b in spans:
+            if a < start < b or a < end < b:
+                failures.append((run, quote[a:b], quote[max(a, start):min(b, end)]))
+    assert not failures, f"{len(failures)} cut phrases, first ones: {failures[:8]}"
+
+
+@pytest.mark.parametrize("quote", [
+    "100 200 300 400 500 600 700 800 900 " * 60 + "營收 77777 元 " + "2024 2025 2026 " * 100,
+    "5% 6% 7% 8% 9% " * 100 + "營收 77777 元 " + "1,000 2,000 " * 100,
+])
+def test_clip_quote_still_shows_text_around_the_number_in_a_table(quote):
+    """Numbers next to each other must not make the safety net drop the whole window."""
+    body = export.clip_quote(quote, "77777").strip("…")
+    assert 350 <= len(body) <= 600 and "營收 77777 元" in body
+
+
+@pytest.mark.parametrize("gap, cut", [(589, True), (591, False)])
+def test_clip_quote_keeps_the_units_of_the_numbers_it_is_about(gap, cut):
+    """The two numbers alone fit in 600 characters; with their units they just fit, or not."""
+    quote = "甲" * 900 + "12億美元" + "，" * gap + "15億美元" + "乙" * 900
+    clipped = export.clip_quote(quote, "12億美元至15億美元")
+    assert "12億美元" in clipped and "15億美元" in clipped
+    assert (len(clipped) <= 602) if cut else (clipped == quote)
+
+
 @pytest.mark.parametrize("library, category, expected", [
     ("Public source", "Competitors", ("Public source", "Competitors")),
     ("Internal Insight", None, ("Internal Insight", "未分類")),
@@ -1167,6 +1421,79 @@ def test_export_verified_quote_keeps_source_sentence_label(client):
     adopt(client, 1)
     md = md_of(zip_texts(export_zip(client)), 1)
     assert "- 成長率｜5%\n  - 原文句子：「Growth was 5%.」\n" in md and UNVERIFIED_LABEL not in md
+
+
+# The export shows summary_check_note by the same rule as the report detail (tests/test_api.py).
+
+def exported_notes(client: TestClient, rid: int) -> tuple[str, str]:
+    """The warnings of one report: in its .md and in metadata.csv."""
+    texts = zip_texts(export_zip(client))
+    return md_of(texts, rid), csv_rows(texts)[rid]["注意事項"]
+
+
+@pytest.mark.parametrize("phrase", ["1,500億美元", "USD 1,500.25 million", "新台幣 3 500 萬元", "12.5%至20%",
+                                    "3\n500 萬元"])
+def test_export_note_never_ends_inside_a_number_at_the_80_character_edge(client, phrase):
+    cases = {}
+    for rid, inside in enumerate(range(-1, len(phrase) + 2), 1):
+        lead = 80 - inside                                     # the 80th character falls at `inside`
+        quote = "營收如下，" + "前" * (lead - 5) + phrase + "，其後的說明文字。" + "後" * 40
+        add_report(client, rid, summary_check="needs_review", summary_check_note=stored_note([quote]),
+                   cited_numbers=json.dumps([{"number": "1", "quote": quote}]))
+        adopt(client, rid)
+        cases[rid] = (inside, quote)
+    texts = zip_texts(export_zip(client))
+    rows = csv_rows(texts)
+    for rid, (inside, quote) in cases.items():
+        for warnings in (md_of(texts, rid), rows[rid]["注意事項"]):
+            [shown] = re.findall(NOTE_PREFIX + "(.*?)」", warnings)
+            body = shown.removesuffix("…")
+            assert " ".join(quote.split()).startswith(body) and len(shown) <= 81, (inside, shown)
+            assert " ".join(phrase.split()) in body or not any(ch.isdigit() for ch in body), (inside, shown)
+            assert shown.endswith("…")
+
+
+@pytest.mark.parametrize("fragment", ["某段對不上的原文 1,5", "對不上的原文」；後半段營收 1,5"],
+                         ids=["plain", "holds the closing marks"])
+def test_export_note_fragment_without_its_stored_quote_is_left_out(client, fragment):
+    note = f"{NOTE_PREFIX}{fragment}」；摘要有 400 字，超過 300 字"
+    add_report(client, 1, summary_check="needs_review", summary_check_note=note,
+               cited_numbers=json.dumps([{"number": "1", "quote": "另一句引用。"}]))
+    adopt(client, 1)
+    for warnings in exported_notes(client, 1):
+        assert f"需人工確認（{NOTE_PREFIX}{LEFT_OUT}」；摘要有 400 字，超過 300 字）" in warnings
+        assert "1,5" not in warnings
+
+
+def test_export_has_no_total_limit_on_the_note(client):
+    quotes = [f"項目{i}的營收為{3000 + i}億元" + "述" * 100 + "。" for i in range(60)]
+    add_report(client, 1, summary_check="needs_review", summary_check_note=stored_note(quotes),
+               cited_numbers=json.dumps([{"number": "1", "quote": q} for q in quotes]))
+    adopt(client, 1)
+    for warnings in exported_notes(client, 1):
+        assert warnings.count(NOTE_PREFIX) == 60 and LEFT_OUT not in warnings
+
+
+@pytest.mark.parametrize("length, kept", [(50, True), (51, False), (1500, False)])
+def test_export_drops_a_long_number_value(client, length, kept):
+    number = "9" + "洩" * (length - 1)
+    quote = "公司營收達1,250億元。"
+    cited = [{"number": "1,250", "quote": quote}, {"number": number, "quote": quote}]
+    add_report(client, 1, summary_check="needs_review",
+               summary_check_note=f"數字「{number}」不在它的引用句裡",
+               cited_numbers=json.dumps(cited),
+               key_numbers=json.dumps([{"type": "金額", "value": c["number"], "quote": quote} for c in cited]))
+    adopt(client, 1)
+    texts = zip_texts(export_zip(client))
+    md, warnings = md_of(texts, 1), csv_rows(texts)[1]["注意事項"]
+    assert "- 金額｜1,250\n" in md                                        # the good item stays
+    assert (f"- 金額｜{number}\n" in md) is kept
+    assert (export.BAD_DATA in md, export.BAD_DATA in warnings) == (not kept, not kept)
+    shown = number if kept else LEFT_OUT
+    for text in (md, warnings):
+        assert f"數字「{shown}」不在它的引用句裡" in text
+    if not kept:
+        assert number[:51] not in "".join(texts.values())
 
 
 def test_export_flags(client):
