@@ -40,7 +40,7 @@ py -3.14 -m venv .venv
 
 ## 後端 API（階段 2，s16）
 
-只讀取；除了登入、登出，沒有會改資料的 API。計畫與決定：`docs/planning/stage2_backend_plan.md`。
+會改資料的 API 只有登入、登出，以及 s21「挑選與歸類」的採用／不採用、改分類（另有匯出 zip）。計畫與決定：`docs/planning/stage2_backend_plan.md`、`docs/planning/s21_backend_plan.md`。
 
 1. 產生帳號密碼（密碼不會顯示在畫面上），把印出的三行貼進 `.env`：
 
@@ -55,13 +55,30 @@ py -3.14 -m venv .venv
    ```powershell
    Copy-Item data\backups\mir-stage1-accepted-20261125.db $env:TEMP\mir-dev.db
    $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"
+   .\.venv\Scripts\python.exe -m mir.api migrate  # 加 s21 的兩個表（先自動備份；已是最新就不動）
    .\.venv\Scripts\python.exe -m mir api          # http://127.0.0.1:8000
    ```
+
+   2026-11-28 之前建立的資料庫沒跑過 `migrate` 時，API 會拒絕啟動並提示這個指令。
 
 4. 瀏覽器開 `http://127.0.0.1:8000/api/health` 看到 `{"ok":true}`。`/docs`（API 說明頁）要先登入。
 5. 測試即時動態：另一個視窗設好同樣的 `MIR_DB_PATH` 後執行 `python -m mir.api fake-activity`，每秒寫一筆假紀錄到複本（指向正式 `mir.db` 會拒絕）。
 
-登入資料存在 `data/auth.db`（不進 Git）。API 不提供任何檔案下載，也不回傳報告全文。
+登入資料存在 `data/auth.db`（不進 Git）。API 不回傳報告全文，也不提供專案裡的任何檔案。
+
+寫入 API（s21）：`PUT /api/reports/{id}/decision`、`PUT /api/reports/{id}/classification`，要登入，並帶標頭 `X-MIR-Request: 1`、`Content-Type: application/json`，來源網址要和伺服器相同（代理改寫 Host 時用 `.env` 的 `ALLOWED_ORIGINS`）。人工分類存在獨立的表，自動分類不會被覆蓋，可改回自動值。`GET /api/curation/export` 下載 zip：只含已採用的報告，依「文件庫／子資料夾」分資料夾，每篇一個 `.md`（摘要、重點、關鍵數據與引用句、原文連結），附 `metadata.csv`；不含全文。
+
+## 部署（s26 準備）
+
+正式環境由同一個 FastAPI 提供前端（`.env` 的 `MIR_WEB_DIST`），不用 StaticFiles。部署包與伺服器指令：
+
+```powershell
+.\scripts\make_deploy_bundle.ps1 -DbPath <資料庫> -KeywordsPath <關鍵字 Excel>   # 第一次上線（含資料庫複本）
+.\scripts\make_deploy_bundle.ps1 -CodeOnly -KeywordsPath <關鍵字 Excel>          # 之後更新（只有程式）
+.\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py --browser             # 用假資料驗證部署包
+```
+
+部署包不含 `tests/`、`docs/`、`CLAUDE.md`、`.env`、`auth.db`；關鍵字 Excel 不上伺服器，只帶主題 ID 與中文名稱（`data/topic_names.json`，`.env` 的 `MIR_TOPIC_NAMES`）。伺服器上每一行指令見 `docs/planning/deploy_agent37.md`。
 
 ## 前端儀表板（階段 2，s17）
 
@@ -77,7 +94,7 @@ npx playwright install chromium webkit   # 第一次跑端到端測試前
 npm run e2e            # 端到端測試（Chromium、WebKit），用暫存測試資料庫與隨機帳密，不碰正式 mir.db
 ```
 
-開發時先照上一節啟動後端（8000 埠），再 `npm run dev`，瀏覽器開 `http://127.0.0.1:5173` 登入。前後端看起來是同一個網址，所以不用 CORS。正式部署（s26）時由 FastAPI 直接提供 `web/dist/`。
+開發時先照上一節啟動後端（8000 埠），再 `npm run dev`，瀏覽器開 `http://127.0.0.1:5173` 登入。前後端看起來是同一個網址，所以不用 CORS。正式部署時由 FastAPI 直接提供 `web/dist/`（見下一節）。
 
 ## 約定
 
