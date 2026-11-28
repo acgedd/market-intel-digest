@@ -654,7 +654,8 @@ def reports(app):
     e = app.state.engine
     full_text = ("The industrial Ethernet market reached USD 12.5 billion in 2025. "
                  f"{FULLTEXT_MARKER} this sentence has no data at all. "
-                 "Shipments grew 8% year over year, driven by 3 regions.")
+                 "Shipments grew 8% year over year, driven by 3 regions."
+                 + "\nBackground without any figures." * 20)        # long enough for the evidence limit
     add_report(e, 1, keyword_id="MT-08", topic_ids="MT-08", source_domain="marketsandmarkets.com",
                relevance_level="高", primary_reader="主管", category="Market Trend",
                published_at=d(2026, 3, 1), extracted_text=full_text,
@@ -790,8 +791,11 @@ def test_report_detail_snippet_only_and_404(authed, reports):
     assert authed.get("/api/reports/abc").status_code == 422
 
 
+PADDING = "\n" + "Background without any figures.\n" * 250     # makes the 30% limit on evidence irrelevant
+
+
 def long_sentence_report(app, sentence: str, number: str) -> None:
-    add_report(app.state.engine, 1, extracted_text=sentence,
+    add_report(app.state.engine, 1, extracted_text=sentence + PADDING,
                **summarized(n=1, cited_numbers=_json([{"number": number, "quote": sentence}])))
 
 
@@ -809,7 +813,132 @@ def test_report_detail_cuts_long_sentences_like_the_export(authed, app):
     assert "77777" in shown and set(shown.strip("…")) <= set("前中後7")
     assert evidence["ai_quote"] == sentence
     with Session(app.state.engine) as s:
-        assert s.get(db.Report, 1).extracted_text == sentence
+        assert s.get(db.Report, 1).extracted_text == sentence + PADDING
+
+
+# --- the evidence must not hand out the full text ---
+
+OMITTED = "對照省略：請看原文連結"
+
+
+def article_report(app, article: str, summary: str, **fields) -> None:
+    add_report(app.state.engine, 1, extracted_text=article, status="summarized", summary=summary,
+               summary_basis="full_text", **fields)
+
+
+def evidence_of(client) -> dict:
+    body = client.get("/api/reports/1").json()
+    return {e["number"]: e for e in body["number_evidence"]}
+
+
+def returned_chars(evidence: dict) -> int:
+    return sum(len(s) for s in {e["source_sentence"] for e in evidence.values() if e["source_sentence"]})
+
+
+def chinese_sentence(text: str, length: int, ender: str = "。") -> str:
+    """A sentence of exactly this many characters, without any space."""
+    return text + "述" * (length - len(text) - len(ender)) + ender
+
+
+@pytest.mark.parametrize("ender", ["。", "！", "？", "；"])
+def test_chinese_article_without_spaces_is_split_into_sentences(authed, app, ender):
+    wanted = chinese_sentence("公司營收達1,250億元", 58, ender)
+    article = (chinese_sentence("本文介紹工業網路市場", 58, ender) + wanted
+               + chinese_sentence("廠商持續投入研發", 58, ender) + chinese_sentence("以下為結論", 58, ender))
+    assert len(article) == 232 and " " not in article
+    article_report(app, article, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["found"] is True and evidence["source_sentence"] == wanted
+    assert evidence["omitted"] is False and evidence["omitted_reason"] is None
+
+
+def test_closing_quote_stays_with_its_chinese_sentence(authed, app):
+    article = chinese_sentence("他表示：「市場很大", 40, "。」") + "營收達1,250億元。" + "結語" * 60 + "。"
+    article_report(app, article, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["source_sentence"] == "營收達1,250億元。"
+
+
+def test_article_without_any_sentence_end_is_not_returned_whole(authed, app):
+    article = "公司營收達1,250億元" + "述" * 220
+    article_report(app, article, "營收 1,250 億元")
+    r = authed.get("/api/reports/1")
+    [evidence] = r.json()["number_evidence"]
+    assert evidence["found"] is True and evidence["source_sentence"] is None
+    assert evidence["omitted"] is True and evidence["omitted_reason"] == OMITTED
+    assert "述述述" not in r.text
+
+
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 3000)], ids=["30 percent", "3000 characters"])
+def test_evidence_total_is_capped(authed, app, sentences, limit):
+    """A number in every sentence: together they would be the whole article."""
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
+    article = "".join(parts)
+    assert len(article) == 60 * sentences and min(len(article) * 30 // 100, 3000) == limit
+    article_report(app, article, "、".join(f"{3000 + i} 億元" for i in range(sentences)))
+    evidence = evidence_of(authed)
+    assert len(evidence) == sentences and returned_chars(evidence) == limit
+    shown = [e["source_sentence"] for e in evidence.values() if e["source_sentence"]]
+    assert shown == parts[:limit // 60]                            # the first ones in the article
+    left_out = [e for e in evidence.values() if e["source_sentence"] is None]
+    assert len(left_out) == sentences - limit // 60
+    assert all(e["found"] and e["omitted"] and e["omitted_reason"] == OMITTED for e in left_out)
+    assert all(not e["omitted"] and e["omitted_reason"] is None
+               for e in evidence.values() if e["source_sentence"])
+
+
+def test_evidence_is_filled_in_the_order_of_the_article(authed, app):
+    """Not in the order the numbers are listed: here the summary lists them backwards."""
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(10)]
+    article_report(app, "".join(parts), "、".join(f"{3009 - i} 億元" for i in range(10)))
+    evidence = evidence_of(authed)
+    assert [n for n, e in evidence.items() if e["source_sentence"]] == ["3002", "3001", "3000"]
+
+
+def test_evidence_counts_a_shared_sentence_once_and_still_takes_shorter_ones(authed, app):
+    shared = chinese_sentence("營收為3001億元，出貨3002台", 100)
+    too_long = chinese_sentence("毛利為3003億元", 80)
+    short = chinese_sentence("淨利為3004億元", 20)
+    article = shared + too_long + short + "述" * 199 + "。"                 # 400 characters: 120 allowed
+    assert len(article) == 400
+    article_report(app, article, "3001 億元、3002 台、3003 億元、3004 億元")
+    evidence = evidence_of(authed)
+    assert evidence["3001"]["source_sentence"] == evidence["3002"]["source_sentence"] == shared
+    assert evidence["3003"]["source_sentence"] is None and evidence["3003"]["omitted"] is True
+    assert evidence["3004"]["source_sentence"] == short and returned_chars(evidence) == 120
+
+
+def test_evidence_cap_includes_the_sentences_the_ai_cited(authed, app):
+    parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(10)]
+    cited = [{"number": str(3000 + i), "quote": part} for i, part in enumerate(parts)]
+    article_report(app, "".join(parts), "營收", cited_numbers=_json(cited))
+    evidence = evidence_of(authed)
+    assert returned_chars(evidence) == 180 and sum(e["omitted"] for e in evidence.values()) == 7
+
+
+@pytest.mark.parametrize("length, shown", [(100, True), (99, False)])
+def test_short_report_evidence_stays_within_30_percent(authed, app, length, shown):
+    wanted = "營收達1,250億元，成長顯著，市場樂觀看待後續表現。"
+    assert len(wanted) <= 30
+    wanted = chinese_sentence(wanted[:-1], 30)
+    article_report(app, wanted + "述" * (length - 31) + "。", "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert (evidence["source_sentence"] == wanted) is shown and evidence["omitted"] is not shown
+
+
+def test_number_that_is_not_in_the_text_is_not_called_omitted(authed, app):
+    article_report(app, "公司沒有公布營收。" * 20, "營收 1,250 億元")
+    [evidence] = evidence_of(authed).values()
+    assert evidence["found"] is False and evidence["source_sentence"] is None
+    assert evidence["omitted"] is False and evidence["omitted_reason"] is None
+
+
+def test_english_sentence_split_is_unchanged():
+    """A full stop, ! or ? still only ends an English sentence when a space or line follows."""
+    from mir.review import find_source_sentence
+    text = "See v2.0!Now. Revenue rose 12% in 2025.It fell later? Yes.\nShipments reached 3,000 units"
+    assert find_source_sentence("12%", text) == "Revenue rose 12% in 2025.It fell later?"
+    assert find_source_sentence("3,000", text) == "Shipments reached 3,000 units"
 
 
 def test_report_detail_has_no_ellipsis_where_nothing_was_cut(authed, app):

@@ -106,8 +106,32 @@ def list_item(r: Report) -> dict:
 def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: str | None, fields) -> dict:
     return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": ai_quote,
             "source_sentence": None if sentence is None else clip_quote(sentence, number, always_cut=True),
-            "found": sentence is not None,
+            "found": sentence is not None, "omitted": False, "omitted_reason": None,
             "places": [{"field": f, "text": t} for f, t in number_places(number, fields)]}
+
+
+# All source sentences of one report together: at most this share of its stored full text, and at
+# most this many characters. A report with only a search snippet has no full text: the second limit.
+EVIDENCE_PERCENT = 30
+EVIDENCE_MAX_CHARS = 3000
+EVIDENCE_OMITTED = "對照省略：請看原文連結"
+
+
+def _cap_evidence(entries: list[dict], sentences: list[str | None], document: str, limit: int) -> None:
+    """Fill in the order of the article; a sentence that no longer fits is left out and says so.
+    A sentence shown for several numbers counts once."""
+    with_sentence = [i for i, s in enumerate(sentences) if s is not None]
+    shown: set[str] = set()
+    used = 0
+    for i in sorted(with_sentence, key=lambda i: document.find(sentences[i])):
+        text = entries[i]["source_sentence"]
+        if text in shown:
+            continue
+        if used + len(text) > limit:
+            entries[i].update(source_sentence=None, omitted=True, omitted_reason=EVIDENCE_OMITTED)
+            continue
+        shown.add(text)
+        used += len(text)
 
 
 def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str, str]]:
@@ -122,14 +146,20 @@ def number_evidence(r: Report, cited: list, fields: list[tuple[str, str]]) -> li
     """Every data number in the checked fields with its source sentence. Never the full text."""
     source = r.extracted_text or r.snippet or ""
     valid = [c for c in cited if isinstance(c, dict) and "number" in c]
-    out = []
+    out, sentences = [], []
     for c in valid:
         number, quote = str(c["number"]), str(c.get("quote") or "")
         sentence = source_sentence(quote, source) if source and quote else None
         out.append(_evidence(number, True, quote or None, sentence, fields))
+        sentences.append(sentence)
     for number in uncited_numbers(fields, valid):
         sentence = find_source_sentence(number, source, r.title) if source else None
         out.append(_evidence(number, False, None, sentence, fields))
+        sentences.append(sentence)
+    limit = EVIDENCE_MAX_CHARS
+    if r.extracted_text:
+        limit = min(limit, len(r.extracted_text) * EVIDENCE_PERCENT // 100)
+    _cap_evidence(out, sentences, f"{r.title or ''}\n{source}", limit)
     return out
 
 
