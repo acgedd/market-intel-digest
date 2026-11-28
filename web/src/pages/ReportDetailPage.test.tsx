@@ -40,6 +40,51 @@ describe("ReportDetailPage", () => {
     expect(screen.queryByTestId("warnings")).toBeNull();
   });
 
+  it("number table: an omitted sentence is grey text, a missing number stays red, others are unchanged", async () => {
+    const shown = detail(1).number_evidence[0];
+    const gone = { ...shown, source_sentence: null, ai_quote: null };
+    const omitted = { omitted: true, omitted_reason: "對照省略：請看原文連結" };
+    setup(() =>
+      json(200, detail(1, {
+        number_evidence: [
+          shown,
+          { ...gone, number: "99", ...omitted },
+          { ...gone, number: "98", omitted: true, omitted_reason: null },
+          { ...gone, number: "7", found: false },
+          { ...gone, number: "5", found: false, ...omitted },
+          { ...shown, ai_quote: null, ...omitted },
+        ],
+      })),
+    );
+    renderApp("/reports/1");
+    const table = await screen.findByTestId("number-evidence");
+    const rows = within(table).getAllByTestId("evidence-row");
+    const cell = (i: number) => rows[i].querySelectorAll("td")[3];
+    for (const i of [0, 5]) {
+      // the sentence is there (in row 5 only the AI's quote was left out): shown as before
+      expect(cell(i)).toHaveTextContent("全球市場規模達 12.5 億美元。");
+      expect(cell(i).querySelector("mark")?.textContent).toBe("12.5");
+      expect(cell(i)).not.toHaveTextContent("對照省略");
+    }
+    for (const i of [1, 2]) {
+      expect(cell(i).textContent).toBe("對照省略：請看原文連結");
+      expect(cell(i).querySelector("span")).toHaveClass("text-slate-500");
+      expect(cell(i).querySelector(".text-red-700")).toBeNull();
+    }
+    for (const i of [3, 4]) {
+      expect(cell(i).textContent).toBe("原文找不到這個數字");
+      expect(cell(i).querySelector("span")).toHaveClass("text-red-700");
+    }
+  });
+
+  it("number table: the reason from the API is the grey text", async () => {
+    const row = { ...detail(1).number_evidence[0], source_sentence: null, omitted: true, omitted_reason: "其他原因" };
+    setup(() => json(200, detail(1, { number_evidence: [row] })));
+    renderApp("/reports/1");
+    const table = await screen.findByTestId("number-evidence");
+    expect(within(table).getByTestId("evidence-row")).toHaveTextContent("其他原因");
+  });
+
   it("warning area for snippet only, needs review, duplicate, insufficient, excluded and API warnings", async () => {
     setup(() =>
       json(

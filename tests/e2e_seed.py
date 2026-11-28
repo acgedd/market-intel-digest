@@ -65,9 +65,15 @@ def _remove_stale(base: Path) -> None:
 NUMBER_TEXT = ("根據 2026 年調查，全球工業乙太網路交換器市場規模達 12.5 億美元。"
                "分析師預估未來五年年成長 8.2%。其他段落與數字無關。")
 
+# For web/e2e/evidence.spec.ts (checked by tests/test_e2e_seed.py). About 100 characters, so 30% of
+# it holds the first sentence but not both.
+CAP_FIRST = "甲公司年營收達 1,250 億元。"
+CAP_SECOND = "乙公司年出貨 3,400 台交換器。"
+CAP_TEXT = CAP_FIRST + CAP_SECOND + "其他段落與數字無關。" * 6
+
 
 def _reports() -> list[dict]:
-    """12 reports covering every filter and every warning the dashboard shows."""
+    """Reports covering every filter and every warning the dashboard shows."""
     readers = json.dumps([
         {"reader": "PM", "score": 3, "reason": "市場規模可用於產品規劃"},
         {"reader": "主管", "score": 2, "reason": "了解市場成長"},
@@ -124,6 +130,17 @@ def _reports() -> list[dict]:
              summary_pending=True, extract_status="ok", extracted_text="尚未摘要的全文。"),
         dict(title="E2E 12 還沒篩選的報告", keyword_id="TE-02", topic_ids="TE-02", relevance_level=None,
              source_domain="unfiltered.example.net", published_at=None),
+        # 13 and 14 are 低, so the list counts of 高 and 中 reports stay the same
+        dict(title="E2E 13 對照超過上限的短文", keyword_id="MT-08", topic_ids="MT-08", relevance_level="低",
+             category="Market Trend", source_domain="short-article.example.com",
+             published_at=date(2026, 5, 3), summary="甲公司營收 1,250 億元，乙公司出貨 3,400 台。",
+             cited_numbers=json.dumps([{"number": "1,250 億元", "quote": CAP_FIRST},
+                                       {"number": "3,400 台", "quote": CAP_SECOND}], ensure_ascii=False),
+             extracted_text=CAP_TEXT, **full),
+        dict(title="E2E 14 原文沒有的數字", keyword_id="MT-08", topic_ids="MT-08", relevance_level="低",
+             category="Market Trend", source_domain="short-article.example.com",
+             published_at=date(2026, 5, 4), summary="丙公司毛利為 7,777 億元。",
+             extracted_text=CAP_TEXT, **full),
     ]
     out = []
     for i, row in enumerate(rows, 1):
