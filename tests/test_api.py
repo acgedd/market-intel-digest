@@ -869,15 +869,15 @@ def test_article_without_any_sentence_end_is_not_returned_whole(authed, app):
     assert "述述述" not in r.text
 
 
-@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 3000)], ids=["30 percent", "3000 characters"])
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 2000)], ids=["30 percent", "2000 characters"])
 def test_evidence_total_is_capped(authed, app, sentences, limit):
     """A number in every sentence: together they would be the whole article."""
     parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
     article = "".join(parts)
-    assert len(article) == 60 * sentences and min(len(article) * 30 // 100, 3000) == limit
+    assert len(article) == 60 * sentences and min(len(article) * 30 // 100, 2000) == limit
     article_report(app, article, "、".join(f"{3000 + i} 億元" for i in range(sentences)))
     evidence = evidence_of(authed)
-    assert len(evidence) == sentences and returned_chars(evidence) == limit
+    assert len(evidence) == sentences and returned_chars(evidence) == limit // 60 * 60    # whole sentences
     shown = [e["source_sentence"] for e in evidence.values() if e["source_sentence"]]
     assert shown == parts[:limit // 60]                            # the first ones in the article
     left_out = [e for e in evidence.values() if e["source_sentence"] is None]
@@ -963,7 +963,7 @@ def quoting_report(app, article: str, quotes: list[tuple[str, str]], **fields) -
                    **fields)
 
 
-@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 3000)], ids=["30 percent", "3000 characters"])
+@pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 2000)], ids=["30 percent", "2000 characters"])
 @pytest.mark.parametrize("width", [1, 3, 12], ids=["one sentence", "3 sentences", "12 sentences"])
 def test_many_long_ai_quotes_cannot_pass_the_limit(authed, app, sentences, limit, width):
     parts = [chinese_sentence(f"項目營收為{3000 + i}億元", 60) for i in range(sentences)]
@@ -1031,17 +1031,25 @@ def test_source_sentences_come_before_other_quotes(authed, app):
     assert invented not in authed.get("/api/reports/1").text
 
 
-def test_snippet_only_quotes_have_the_3000_limit_only(authed, app):
+def test_snippet_only_report_has_the_2000_limit_only_and_keeps_its_marking(authed, app):
+    """No full text, so no 30% share. The 僅依搜尋摘要 marking is what it was."""
     short = "Market grows 9% by 2030."
-    add_report(app.state.engine, 1, snippet=short, status="summarized", summary="成長 9%",
+    add_report(app.state.engine, 1, snippet=short, status="summarized", summary=SNIPPET_LABEL + "成長 9%",
                summary_basis="snippet_only", cited_numbers=_json([{"number": "9%", "quote": short}]))
     body = authed.get("/api/reports/1").json()
+    # the whole snippet is far more than 30% of itself, and it is shown
     assert body["cited_numbers"][0]["quote"] == body["number_evidence"][0]["source_sentence"] == short
     long_quotes = [{"number": str(i), "quote": f"{i} " + "x" * 500} for i in range(3000, 3012)]
-    add_report(app.state.engine, 2, snippet=short, status="summarized", summary="摘要",
+    add_report(app.state.engine, 2, snippet=short, status="summarized", summary=SNIPPET_LABEL + "摘要",
                summary_basis="snippet_only", cited_numbers=_json(long_quotes))
-    shown = set(quote_strings(authed.get("/api/reports/2").json()))
-    assert shown and sum(map(len, shown)) <= 3000
+    capped = authed.get("/api/reports/2").json()
+    shown = set(quote_strings(capped))
+    assert 1500 < sum(map(len, shown)) <= 2000                  # three quotes of 505 characters fit
+    assert any(x["omitted"] for x in capped["cited_numbers"])
+    for detail, text in ((body, "成長 9%"), (capped, "摘要")):
+        assert detail["snippet_only"] is True and detail["summary_basis"] == "snippet_only"
+        assert detail["summary"] == SNIPPET_LABEL + text and SNIPPET_LABEL in detail["summary_preview"]
+        assert detail["warnings"] == []
 
 
 @pytest.mark.parametrize("field", ["cited_numbers", "key_numbers"])

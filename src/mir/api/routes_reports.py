@@ -119,7 +119,7 @@ def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: st
 # text, and at most this many characters. A report with only a search snippet has no full text:
 # the second limit.
 EVIDENCE_PERCENT = 30
-EVIDENCE_MAX_CHARS = 3000
+EVIDENCE_MAX_CHARS = 2000
 EVIDENCE_OMITTED = "對照省略：請看原文連結"
 
 
