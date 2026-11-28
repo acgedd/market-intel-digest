@@ -1,7 +1,7 @@
 # 開發進度表
 
-最後更新時間：2026-11-28 16:35
-目前在做什麼：fix/pre-deploy（登入 Origin 檢查、數字截短、編號上限、每篇原文上限 2,000 字、前端灰字）已完成，最新 `f64f061`，reviewer 審查中；deploy 的 feat/deploy-migrate 等 fix/pre-deploy merge 後再併 main。
+最後更新時間：2026-11-28 18:10
+目前在做什麼：部署準備全部 merge 並 push（`db48fa6`）；等使用者產生首次上線部署包並在 Agent37 上線（s25、s26）。
 
 步驟內容依 `docs/planning/PROMPTS_ClaudeCode.html`；產品範圍依 `ROADMAP_市場情資自動化系統_v2.md`。
 
@@ -24,8 +24,8 @@
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
 | s24 | PWA | 未開始 | 未指定 | | manifest、圖示、service worker |
 | s25 | 開 Agent37 沙盒 | 未開始 | 使用者 | | 使用者自己操作 |
-| n3 | 部署前資安修正 | 進行中 | deploy | `81d3788` | 對外網址讀不到 .env、資料庫、上傳檔、output（已審查並 merge）；DNS rebinding 延到 s20，見下方資安待辦 |
-| s26 | 部署到 Agent37 | 進行中 | deploy（只做準備） | `81d3788` | 部署準備已審查並 merge（正式模式提供 web/dist、打包腳本、驗證腳本、deploy_agent37.md）；s21 的 migrate 步驟待補；上線由使用者操作 |
+| n3 | 部署前資安修正 | 完成 | deploy、s21-backend | `055ad4c` | 對外網址讀不到 .env、資料庫、上傳檔、output（`81d3788`）；斜線 404（`cf51ff1`）；登入 Origin 檢查、編號上限、數字截短、每篇原文上限（`055ad4c`）；都經審查。DNS rebinding 延到 s20，見下方資安待辦 |
+| s26 | 部署到 Agent37 | 進行中 | 使用者（上線）；deploy（準備完成） | `db48fa6` | 準備已審查並 merge：正式模式、打包與驗證腳本（含資料庫副本 migrate）、deploy_agent37.md（更新防呆、Safari 驗收清單）；等使用者上線 |
 | s27 | 階段 2 驗收 | 未開始 | 未指定 | | 依路線圖完成標準逐條檢查 |
 
 ## 階段 3
