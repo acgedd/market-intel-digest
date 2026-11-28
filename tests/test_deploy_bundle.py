@@ -1,0 +1,337 @@
+"""Tests for the deployment bundle tools (scripts/bundle_tools.py) and the server files in deploy/.
+
+Temporary files and fake data only: no real .env or mir.db is read, nothing goes to the internet.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from mir import db
+from mir.api.config import ApiConfigError, load_api_settings
+from mir.api.passwords import hash_password, new_pepper
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "deploy"
+SHELL_FILES = ("run.sh", "post-restart.sh")
+
+_spec = importlib.util.spec_from_file_location("bundle_tools", ROOT / "scripts" / "bundle_tools.py")
+bundle_tools = importlib.util.module_from_spec(_spec)
+sys.modules["bundle_tools"] = bundle_tools            # dataclass needs the module to be importable
+_spec.loader.exec_module(bundle_tools)
+
+
+# ---------- database copy ----------
+
+def make_mir_db(path: Path) -> Path:
+    engine = db.init_db(db.get_engine(f"sqlite:///{path.as_posix()}"))
+    db.log_activity("search_query", reason="假資料", engine=engine)
+    engine.dispose()
+    return path
+
+
+def test_copy_db_includes_rows_still_in_the_wal(tmp_path):
+    """The backup API copies committed rows even before they reach the main file."""
+    source = make_mir_db(tmp_path / "source.db")
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        with writer:
+            writer.execute("INSERT INTO reports (url, status, internal_only, created_at, updated_at) "
+                           "VALUES ('https://example.com/wal', 'new', 0, '2026-11-01', '2026-11-01')")
+        target = tmp_path / "out" / "mir.db"
+        counts = bundle_tools.copy_db(source, target)
+    assert counts == {"reports": 1, "activity_log": 1}
+    with closing(sqlite3.connect(target)) as con:
+        assert con.execute("SELECT url FROM reports").fetchall() == [("https://example.com/wal",)]
+        assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    assert [p.name for p in target.parent.iterdir()] == ["mir.db"]
+
+
+def test_copy_db_refuses_missing_source(tmp_path):
+    with pytest.raises(bundle_tools.BundleError, match="找不到"):
+        bundle_tools.copy_db(tmp_path / "nope.db", tmp_path / "out.db")
+    assert not (tmp_path / "nope.db").exists() and not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_refuses_a_database_that_is_not_mir(tmp_path):
+    other = tmp_path / "auth.db"
+    with closing(sqlite3.connect(other)) as con, con:
+        con.execute("CREATE TABLE sessions (token_hash TEXT)")
+    with pytest.raises(bundle_tools.BundleError, match="reports"):
+        bundle_tools.copy_db(other, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_refuses_a_broken_file(tmp_path):
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"this is not a database" * 200)
+    with pytest.raises(bundle_tools.BundleError):
+        bundle_tools.copy_db(broken, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+def test_copy_db_fails_when_integrity_check_is_not_ok(tmp_path, monkeypatch):
+    source = make_mir_db(tmp_path / "source.db")
+    monkeypatch.setattr(bundle_tools, "integrity_check", lambda _con: ["row 1 missing from index"])
+    with pytest.raises(bundle_tools.BundleError, match="integrity_check"):
+        bundle_tools.copy_db(source, tmp_path / "out.db")
+    assert not (tmp_path / "out.db").exists()
+
+
+# ---------- bundle check ----------
+
+def good_entries() -> dict[str, tuple[bytes, int]]:
+    names = ["requirements.txt", ".env.example", ".env.server.example", ".gitignore", "src/mir/api/routes_web.py",
+             "web/dist/index.html", "web/dist/assets/index-a1.js", "web/dist/assets/index-b2.css", "data/mir.db"]
+    entries = {name: (b"x\n", 0o644) for name in names}
+    for name in SHELL_FILES:
+        entries[name] = (b"#!/bin/sh\necho ok\n", 0o755)
+    return entries
+
+
+def make_tar(path: Path, entries: dict[str, tuple[bytes, int]]) -> Path:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, (data, mode) in entries.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def test_check_accepts_a_good_bundle(tmp_path):
+    report = bundle_tools.check_bundle(make_tar(tmp_path / "good.tar.gz", good_entries()))
+    assert report.problems == []
+    assert report.files == len(good_entries())
+
+
+@pytest.mark.parametrize("name", [
+    ".env", "web/.env", ".env.local", "deploy/.env.production", "auth.db", "data/auth.db", "mir.db",
+    "data/backups/x.db", "src/old.sqlite", "data/mir.db-wal", "data/MIR_keywords.xlsx", "data/notes.txt",
+    "uploads/a.pdf", "output/review.md", "docs/requirements/a.md", "docs/competition/a.pdf",
+    "docs/Confidential/a.txt", "web/node_modules/x/index.js", ".venv/pyvenv.cfg", ".git/config",
+    "server.log", "server.pid", "old/mir-bundle.tar.gz", "../outside.txt", "/etc/passwd",
+])
+def test_check_refuses_forbidden_files(name, tmp_path):
+    entries = good_entries() | {name: (b"x", 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(name.lstrip("/") in p for p in problems), problems
+
+
+@pytest.mark.parametrize("prefix", ["sk-" + "ant-", "tv" + "ly-"])
+@pytest.mark.parametrize("where", ["data/mir.db", "web/dist/assets/index-a1.js", "src/mir/api/routes_web.py"])
+def test_check_finds_key_like_strings_without_printing_them(prefix, where, tmp_path):
+    secret = prefix + "Ab3dEf6h" * 4
+    entries = good_entries() | {where: (f"head {secret} tail".encode(), 0o644)}
+    problems = bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+    assert any(where in p for p in problems)
+    assert all(secret not in p and "Ab3dEf6h" not in p for p in problems)
+
+
+def test_check_allows_the_bare_prefix_used_by_the_masking_code(tmp_path):
+    """db.py holds the masking patterns themselves; a prefix without key characters is not a key."""
+    text = ("sk-" + "ant-[A-Za-z0-9_]+ and " + "tv" + "ly- keys").encode()
+    entries = good_entries() | {"src/mir/db.py": (text, 0o644)}
+    report = bundle_tools.check_bundle(make_tar(tmp_path / "ok.tar.gz", entries))
+    assert report.problems == []
+    assert report.bare_prefix_files == ["src/mir/db.py"]
+
+
+@pytest.mark.parametrize("missing", ["run.sh", "post-restart.sh", ".env.server.example", "requirements.txt",
+                                     "web/dist/index.html", "data/mir.db", "web/dist/assets/index-a1.js"])
+def test_check_requires_the_needed_files(missing, tmp_path):
+    entries = good_entries()
+    del entries[missing]
+    assert bundle_tools.check_bundle(make_tar(tmp_path / "bad.tar.gz", entries)).problems
+
+
+@pytest.mark.parametrize("data, mode", [(b"#!/bin/sh\r\necho ok\r\n", 0o755), (b"#!/bin/sh\necho ok\n", 0o644)])
+def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
+    entries = good_entries() | {"run.sh": (data, mode)}
+    assert any("run.sh" in p for p in bundle_tools.check_bundle(make_tar(tmp_path / "b.tar.gz", entries)).problems)
+
+
+# ---------- server files ----------
+
+ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
+              "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_WEB_DIST")
+
+
+def env_example() -> dict[str, str]:
+    values = {}
+    for line in (DEPLOY / ".env.server.example").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, value = line.partition("=")
+            values[name] = value
+    return values
+
+
+def test_server_env_example_has_only_server_settings():
+    values = env_example()
+    assert tuple(sorted(values)) == tuple(sorted(ENV_FIELDS))
+    assert values.pop("COOKIE_SECURE") == "true"
+    assert values.pop("DOCS_ENABLED") == "false"
+    assert set(values.values()) == {""}
+    text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
+    assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
+
+
+def test_server_env_filled_in_starts_without_any_ai_key(tmp_path):
+    """The dashboard needs no Claude or Tavily key."""
+    env = env_example()
+    with pytest.raises(ApiConfigError):          # empty account: the API refuses to start
+        load_api_settings(env)
+    env |= {"MIR_ADMIN_USERNAME": "someone", "MIR_ADMIN_PASSWORD_HASH": hash_password("x" * 16, n=2 ** 10),
+            "MIR_SESSION_PEPPER": new_pepper(), "MIR_DB_PATH": str(tmp_path / "mir.db")}
+    settings = load_api_settings(env)
+    assert (settings.cookie_secure, settings.docs_enabled, settings.web_dist) == (True, False, None)
+
+
+def test_gitignore_keeps_env_files_out_but_not_the_two_examples():
+    def ignored(name: str) -> bool:
+        return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", name]).returncode == 0
+    assert ignored(".env") and ignored("deploy/.env") and ignored("deploy/.env.server")
+    assert not ignored(".env.example") and not ignored("deploy/.env.server.example")
+
+
+@pytest.mark.parametrize("name", SHELL_FILES + (".env.server.example",))
+def test_server_files_use_lf(name):
+    assert b"\r" not in (DEPLOY / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", SHELL_FILES)
+def test_shell_files_are_executable_in_git(name):
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-s", f"deploy/{name}"],
+                         capture_output=True, text=True, check=True).stdout
+    assert out.startswith("100755 "), out or "not tracked by git"
+
+
+def test_run_sh_keeps_proxy_headers_off():
+    """run.sh starts the API through its own command line, which sets proxy_headers=False, one worker."""
+    text = (DEPLOY / "run.sh").read_text(encoding="utf-8")
+    assert "-m mir api" in text and "uvicorn mir" not in text and "--workers" not in text
+
+
+# ---------- run.sh and post-restart.sh (needs a POSIX shell; Git Bash on Windows) ----------
+
+def find_sh() -> str | None:
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    if git:
+        for base in Path(git).resolve().parents:
+            candidate = base / "usr" / "bin" / "sh.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+SH = find_sh()
+needs_sh = pytest.mark.skipif(SH is None, reason="沒有 POSIX shell（Windows 要裝 Git Bash）")
+
+FAKE_PYTHON = """#!/bin/sh
+echo "fake server $* PYTHONPATH=$PYTHONPATH" >> "$MIR_APP_DIR/started.txt"
+if [ -f "$MIR_APP_DIR/crash" ]; then echo "fake config error"; exit 2; fi
+i=0
+while [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+"""
+
+
+class FakeApp:
+    def __init__(self, folder: Path):
+        self.dir = folder
+        python = folder / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_PYTHON, encoding="utf-8", newline="\n")
+        python.chmod(0o755)
+        (folder / ".env").write_text("# fake\n", encoding="utf-8")
+        for name in SHELL_FILES:
+            shutil.copyfile(DEPLOY / name, folder / name)
+        bin_dir = str(Path(SH).parent)
+        self.env = os.environ | {"MIR_APP_DIR": folder.as_posix(), "MIR_START_WAIT": "2",
+                                 "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+
+    def sh(self, *args: str) -> subprocess.CompletedProcess:
+        # output goes to a file: a pipe would stay open as long as the background server holds it
+        out = self.dir / "call.out"
+        with out.open("wb") as handle:
+            done = subprocess.run([SH, *args], env=self.env, stdout=handle, stderr=subprocess.STDOUT, timeout=60)
+        done.stdout = out.read_text(encoding="utf-8", errors="replace")
+        return done
+
+    def starts(self) -> list[str]:
+        path = self.dir / "started.txt"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def stop(self) -> None:
+        if (self.dir / "server.pid").exists():
+            subprocess.run([SH, "-c", 'kill "$(cat "$MIR_APP_DIR/server.pid")" 2>/dev/null || true'],
+                           env=self.env, timeout=20)
+            time.sleep(0.5)
+
+    def log(self) -> str:
+        return (self.dir / "server.log").read_text(encoding="utf-8", errors="replace")
+
+
+@pytest.fixture
+def fake_app(tmp_path):
+    app = FakeApp(tmp_path / "mir")
+    yield app
+    app.stop()
+
+
+@needs_sh
+def test_post_restart_starts_once_and_returns_quickly(fake_app):
+    began = time.monotonic()
+    first = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    assert first.returncode == 0, first.stdout
+    assert time.monotonic() - began < 15
+    second = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    third = fake_app.sh((fake_app.dir / "run.sh").as_posix())
+    assert (second.returncode, third.returncode) == (0, 0), second.stdout + third.stdout
+    assert "已經在執行" in third.stdout
+    assert len(fake_app.starts()) == 1
+    assert "-m mir api --host 0.0.0.0 --port 8000" in fake_app.starts()[0]
+    assert "/src" in fake_app.starts()[0]
+    assert "start" in fake_app.log()
+
+
+@needs_sh
+def test_stale_pid_file_does_not_block_a_start(fake_app):
+    """After a reboot the pid file is left over; the number may belong to nothing or to another program."""
+    (fake_app.dir / "server.pid").write_text("999999\n", encoding="utf-8")
+    done = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1
+    assert (fake_app.dir / "server.pid").read_text(encoding="utf-8").strip() != "999999"
+
+
+@needs_sh
+def test_post_restart_reports_a_server_that_died(fake_app):
+    (fake_app.dir / "crash").write_text("", encoding="utf-8")
+    done = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    assert done.returncode == 1
+    assert "沒有啟動" in done.stdout and "fake config error" in done.stdout
+
+
+@needs_sh
+@pytest.mark.parametrize("missing", [".env", ".venv/bin/python"])
+def test_run_sh_fails_loudly(fake_app, missing):
+    (fake_app.dir / missing).unlink()
+    done = fake_app.sh((fake_app.dir / "run.sh").as_posix())
+    assert done.returncode != 0 and Path(missing).name in done.stdout
+    assert fake_app.starts() == []
