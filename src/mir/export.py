@@ -404,6 +404,64 @@ def clip_head(text: str, limit: int) -> str:
     return text[:_safe_cut(text, limit, -1, 0, numbers, halos)] + "…"
 
 
+# ---------- text the AI wrote: one rule for the report detail and the export ----------
+
+# A "number" the AI wrote (cited_numbers number, key_numbers value) is short. A longer one is text
+# that the limit on original text does not cover, so it is not shown.
+MAX_VALUE_CHARS = 50
+# summarize.check_numbers writes this for each quote it cannot find: the quote's first 80 characters.
+NOTE_QUOTE_PREFIX = "引用句不在原文中：「"
+NOTE_QUOTE_CHARS = 80
+NOTE_LEFT_OUT = "（內容省略）"
+_NOTE_QUOTE_END = re.compile(r"」(?=；|$)")
+
+
+def short_value(item: dict, key: str) -> bool:
+    return len(str(item.get(key, ""))) <= MAX_VALUE_CHARS
+
+
+def note_parts(note: str, cited: list) -> tuple[list[str], list[dict]]:
+    """summary_check_note split around its quoted fragments: len(texts) == len(fragments) + 1.
+    A number the note repeats that is too long to show is already replaced in texts.
+
+    A fragment is found by comparing with the stored quotes (a quote can hold 」 and ； itself).
+    From the whole quote it can be cut again without splitting a number. A fragment with no
+    stored quote cannot be checked, so it is left out ({"quote": None})."""
+    quotes = [str(c["quote"]) for c in cited if isinstance(c, dict) and c.get("quote") is not None]
+    texts, fragments = [], []
+    done = 0
+    while (at := note.find(NOTE_QUOTE_PREFIX, done)) >= 0:
+        start = at + len(NOTE_QUOTE_PREFIX)
+        matches = [q for q in quotes if note.startswith(q[:NOTE_QUOTE_CHARS] + "」", start)]
+        if matches:
+            whole = max(matches, key=len)
+            end = start + len(whole[:NOTE_QUOTE_CHARS])
+            shown = clip_head(whole, NOTE_QUOTE_CHARS)
+        else:                    # leave out as far as the fragment could reach, not past the next one
+            following = note.find(NOTE_QUOTE_PREFIX, start)
+            bound = min(len(note) if following < 0 else following, start + NOTE_QUOTE_CHARS + 2)
+            closings = [m.start() for m in _NOTE_QUOTE_END.finditer(note, start, bound)]
+            end = closings[-1] if closings else bound
+            shown = None
+        texts.append(note[done:start])
+        fragments.append({"quote": shown})
+        done = end
+    texts.append(note[done:])
+    if fragments:                                  # a fragment without a closing mark still gets one
+        for i in range(1, len(texts)):
+            if not texts[i].startswith("」"):
+                texts[i] = "」" + texts[i]
+    for c in cited:
+        if isinstance(c, dict) and not short_value(c, "number"):
+            texts = [t.replace(f"數字「{c.get('number')}」", f"數字「{NOTE_LEFT_OUT}」") for t in texts]
+    return texts, fragments
+
+
+def join_note(texts: list[str], fragments: list[dict]) -> str:
+    shown = [NOTE_LEFT_OUT if f["quote"] is None else f["quote"] for f in fragments]
+    return "".join(t + s for t, s in zip(texts, shown)) + texts[-1]
+
+
 def csv_cell(value: object) -> str:
     """A spreadsheet runs a cell that starts with = + - @ (a tab or new line can hide it), so
     such a cell gets a leading apostrophe."""
@@ -440,7 +498,7 @@ class _Entry:
     flagged: bool
 
 
-def _flags(r: Report, link: str | None) -> list[str]:
+def _flags(r: Report, link: str | None, cited: list) -> list[str]:
     flags = []
     if r.duplicate_of is not None:
         flags.append(f"近似重複（保留的是 #{r.duplicate_of}）")
@@ -451,7 +509,7 @@ def _flags(r: Report, link: str | None) -> list[str]:
     if not r.summary:
         flags.append("尚未摘要")
     if r.summary_check == CHECK_NEEDS_REVIEW:
-        note = one_line(r.summary_check_note)
+        note = one_line(join_note(*note_parts(r.summary_check_note or "", cited)))
         flags.append(f"需人工確認（{note}）" if note else "需人工確認")
     if (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY:
         flags.append("僅依搜尋摘要")
@@ -478,9 +536,14 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
     points = _entries(r.key_points, str, bad)
     numbers = _entries(r.key_numbers, dict, bad)
     readers = _entries(r.readers, dict, bad)
+    cited = _entries(r.cited_numbers, object, bad)     # not exported, but the check note repeats it
+    if not (all(isinstance(c, dict) and short_value(c, "number") for c in cited)
+            and all(short_value(n, "value") for n in numbers)):
+        bad.append(BAD_DATA)                       # the same items the report detail does not show
+    numbers = [n for n in numbers if short_value(n, "value")]
     if any(not (n.get("value") and n.get("quote")) for n in numbers):
         bad.append(BAD_DATA)                       # a number without its value or source sentence
-    flags = _flags(r, link) + bad[:1]
+    flags = _flags(r, link, cited) + bad[:1]
     scores = "；".join(f"{one_line(x.get('reader'))}:{one_line(x.get('score'))}" for x in readers)
     topics = ", ".join(t.strip() for t in (r.topic_ids or "").split(",") if t.strip()) or r.keyword_id
 

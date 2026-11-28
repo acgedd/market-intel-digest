@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal
@@ -24,7 +23,7 @@ from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
-from mir.export import clip_head, clip_quote
+from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
@@ -124,18 +123,9 @@ EVIDENCE_MAX_CHARS = 2000
 EVIDENCE_OMITTED = "對照省略：請看原文連結"
 
 
-# A "number" the AI wrote (cited_numbers number, key_numbers value) is short. A longer one is text
-# that the limit on original text does not cover.
-MAX_VALUE_CHARS = 50
-
-
-def _short_value(item: dict, key: str) -> bool:
-    return len(str(item.get(key, ""))) <= MAX_VALUE_CHARS
-
-
 def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
     """cited_numbers / key_numbers with each quote clipped like a source sentence."""
-    readable = [x for x in items if isinstance(x, dict) and _short_value(x, value_key)]
+    readable = [x for x in items if isinstance(x, dict) and short_value(x, value_key)]
     if len(readable) != len(items):                    # text that cannot be limited is not returned
         warnings.append(f"{field} 有無法讀取的項目，沒有顯示")
     out = []
@@ -173,49 +163,6 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
         used += len(text)
 
 
-# summarize.check_numbers writes this for each quote it cannot find: the quote's first 80 characters.
-NOTE_QUOTE_PREFIX = "引用句不在原文中：「"
-NOTE_QUOTE_CHARS = 80
-NOTE_LEFT_OUT = "（內容省略）"
-_NOTE_QUOTE_END = re.compile(r"」(?=；|$)")
-
-
-def _note_parts(note: str, cited: list) -> tuple[list[str], list[dict]]:
-    """summary_check_note split around its quoted fragments: len(texts) == len(fragments) + 1.
-
-    A fragment is found by comparing with the stored quotes (a quote can hold 」 and ； itself).
-    From the whole quote it can be cut again without splitting a number. A fragment with no
-    stored quote cannot be checked, so it is left out."""
-    quotes = [str(c["quote"]) for c in cited if isinstance(c, dict) and c.get("quote") is not None]
-    texts, fragments = [], []
-    done = 0
-    while (at := note.find(NOTE_QUOTE_PREFIX, done)) >= 0:
-        start = at + len(NOTE_QUOTE_PREFIX)
-        matches = [q for q in quotes if note.startswith(q[:NOTE_QUOTE_CHARS] + "」", start)]
-        if matches:
-            whole = max(matches, key=len)
-            end = start + len(whole[:NOTE_QUOTE_CHARS])
-            shown = clip_head(whole, NOTE_QUOTE_CHARS)
-        else:
-            closing = _NOTE_QUOTE_END.search(note, start, start + NOTE_QUOTE_CHARS + 2)
-            end = closing.start() if closing else min(len(note), start + NOTE_QUOTE_CHARS)
-            shown = None
-        texts.append(note[done:start])
-        fragments.append({"quote": shown})
-        done = end
-    texts.append(note[done:])
-    if fragments:                                  # a fragment without a closing mark still gets one
-        for i in range(1, len(texts)):
-            if not texts[i].startswith("」"):
-                texts[i] = "」" + texts[i]
-    return texts, fragments
-
-
-def _join_note(texts: list[str], fragments: list[dict]) -> str:
-    shown = [NOTE_LEFT_OUT if f["quote"] is None else f["quote"] for f in fragments]
-    return "".join(t + s for t, s in zip(texts, shown)) + texts[-1]
-
-
 def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str, str]]:
     """Same (label, text) list as review.field_texts, built from lists already parsed safely."""
     fields = [("摘要", (r.summary or "").removeprefix(SNIPPET_LABEL))]
@@ -229,7 +176,7 @@ def number_evidence(r: Report, cited: list,
     """Every data number in the checked fields with its source sentence, and those sentences as
     they are in the article. The caller applies _limit_original_text before returning them."""
     source = r.extracted_text or r.snippet or ""
-    valid = [c for c in cited if isinstance(c, dict) and "number" in c and _short_value(c, "number")]
+    valid = [c for c in cited if isinstance(c, dict) and "number" in c and short_value(c, "number")]
     out, sentences = [], []
     for c in valid:
         number, quote = str(c["number"]), str(c.get("quote") or "")
@@ -256,10 +203,7 @@ def detail_item(r: Report) -> dict:
     cited_shown = _quote_items(cited, "cited_numbers", "number", warnings)
     keys_shown = _quote_items(json_list(r.key_numbers, "key_numbers", warnings), "key_numbers", "value",
                               warnings)
-    note_texts, note_quotes = _note_parts(r.summary_check_note or "", cited)
-    for c in cited:                                    # the note repeats numbers too
-        if isinstance(c, dict) and not _short_value(c, "number"):
-            note_texts = [t.replace(f"數字「{c['number']}」", f"數字「{NOTE_LEFT_OUT}」") for t in note_texts]
+    note_texts, note_quotes = note_parts(r.summary_check_note or "", cited)
     _limit_original_text(r, evidence, sentences, cited_shown + keys_shown + note_quotes)
     item = list_item(r)
     item.update({
@@ -274,7 +218,7 @@ def detail_item(r: Report) -> dict:
         "filter_basis": r.filter_basis,
         "summary_basis": r.summary_basis,
         "summary_check": r.summary_check,
-        "summary_check_note": None if r.summary_check_note is None else _join_note(note_texts, note_quotes),
+        "summary_check_note": None if r.summary_check_note is None else join_note(note_texts, note_quotes),
         "category_note": r.category_note,
         "duplicate_reason": r.duplicate_reason,
         "date_status": r.date_status,
