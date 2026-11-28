@@ -23,6 +23,7 @@ FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
 QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
+LIBRARIES = ("Public source", "Internal Insight")   # SharePoint document libraries (top folder level)
 EFFORT_LEVELS = ("low", "medium", "high")
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
 

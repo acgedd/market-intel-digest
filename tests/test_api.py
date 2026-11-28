@@ -27,7 +27,8 @@ from mir.api.security import COOKIE_NAME, rate_limit_key
 
 ALLOWED_NON_API = {"/docs", "/openapi.json"}
 PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")}
-WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout")}
+WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
+                ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification")}
 
 TEST_USER = "client"
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -460,8 +461,8 @@ def test_docs_can_be_switched_off(mir_db, tmp_path, clock, sleeps):
         assert c.get("/openapi.json").status_code == 404
 
 
-def test_only_login_and_logout_write(app):
-    """27."""
+def test_only_known_routes_write(app):
+    """27. Login, logout and the s21 curation writes; any other write route fails here."""
     writes = {(m, p) for m, p in get_routes(app) if m not in ("GET", "HEAD")}
     assert writes == WRITE_ROUTES
 
@@ -1048,5 +1049,8 @@ def test_unprotected_routes_are_exactly_known(app, client):
             open_routes.add((method, path))
     assert open_routes == PUBLIC_ROUTES
     expected_protected = {"/api/reports", "/api/reports/filters", "/api/reports/{report_id}", "/api/activity",
-                          "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json"}
+                          "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json",
+                          "/api/reports/{report_id}/decision", "/api/reports/{report_id}/curation",
+                          "/api/reports/{report_id}/classification", "/api/curation/reports",
+                          "/api/curation/export"}
     assert expected_protected <= {p for _m, p in get_routes(app)}

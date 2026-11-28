@@ -33,6 +33,7 @@ from sqlalchemy import (
     DateTime,
     Engine,
     Float,
+    ForeignKey,
     Integer,
     String,
     Text,
@@ -42,7 +43,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +80,13 @@ STATUS_FILTERED_OUT = "filtered_out"
 STATUS_SUMMARIZED = "summarized"
 CHECK_OK = "ok"
 CHECK_NEEDS_REVIEW = "needs_review"   # 需人工確認: numbers still not found after one rewrite
+
+# The client's choice on the 挑選與歸類 page (s21). Stored in report_curation, never in
+# reports.status: the quality check, summary step and newsletter rule rely on status.
+DECISION_ADOPTED = "adopted"       # 採用
+DECISION_REJECTED = "rejected"     # 不採用
+DECISION_UNDECIDED = "undecided"   # 未決定: stored as NULL
+DECISIONS = (DECISION_ADOPTED, DECISION_REJECTED, DECISION_UNDECIDED)
 
 # Strings that look like API keys are masked before they reach the log.
 _SECRET_PATTERNS = [
@@ -201,6 +209,37 @@ class ActivityLog(Base):
     error: Mapped[str | None] = mapped_column(Text)                   # 錯誤
 
 
+# ---------- curation (s21) ----------
+# Separate tables, so the pipeline (which only writes `reports`) can never overwrite
+# what the client chose, and the automatic classification is always kept.
+# Columns added later must be nullable (see _add_missing_columns).
+
+class ReportCuration(Base):
+    """At most one row per report. No row = undecided, no user classification."""
+    __tablename__ = "report_curation"
+
+    report_id: Mapped[int] = mapped_column(Integer, ForeignKey("reports.id"), primary_key=True)
+    decision: Mapped[str | None] = mapped_column(String(16))        # adopted / rejected; NULL = undecided
+    user_library: Mapped[str | None] = mapped_column(String(64))    # NULL = use reports.library
+    user_category: Mapped[str | None] = mapped_column(String(64))   # NULL = use reports.category
+    decided_by: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+
+
+class CurationHistory(Base):
+    """Audit trail: rows are only added, never changed or deleted."""
+    __tablename__ = "curation_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(Integer, ForeignKey("reports.id"), index=True)
+    field: Mapped[str] = mapped_column(String(16))                  # decision / library / category
+    old_value: Mapped[str | None] = mapped_column(String(64))       # user value; NULL = undecided / automatic
+    new_value: Mapped[str | None] = mapped_column(String(64))
+    changed_by: Mapped[str] = mapped_column(String(200))
+    changed_at: Mapped[datetime] = mapped_column(DateTime)          # UTC
+
+
 # ---------- engine ----------
 
 _engines: dict[str, Engine] = {}
@@ -243,23 +282,23 @@ def init_db(engine: Engine | None = None) -> Engine:
     """Create tables if they do not exist, and add columns added since. Safe to call many times."""
     engine = engine or get_engine()
     Base.metadata.create_all(engine)
-    _add_missing_columns(engine)
+    with engine.begin() as conn:
+        add_missing_columns(conn)
     return engine
 
 
-def _add_missing_columns(engine: Engine) -> None:
+def add_missing_columns(conn: Connection) -> None:
     """create_all() never alters existing tables; add new nullable columns by hand."""
-    insp = inspect(engine)
-    with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            existing = {c["name"] for c in insp.get_columns(table.name)}
-            for col in table.columns:
-                if col.name in existing:
-                    continue
-                if not col.nullable:
-                    raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
-                col_type = col.type.compile(engine.dialect)
-                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
+    insp = inspect(conn)
+    for table in Base.metadata.sorted_tables:
+        existing = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in existing:
+                continue
+            if not col.nullable:
+                raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
+            col_type = col.type.compile(conn.dialect)
+            conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
 
 
 def new_run_id() -> str:

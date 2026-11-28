@@ -3,7 +3,8 @@
   run      whole pipeline: keywords, search, extract, date check, filter, summary (costs money)
   quality  quality checks: number recheck, key data, competitor category, duplicates, 內容不足 (free)
   review   write output/review_stage1.md with every summary and a spot check (free)
-  api      start the backend API on http://127.0.0.1:8000 (see python -m mir.api --help)
+  api      start the backend API on http://127.0.0.1:8000 (see python -m mir.api --help;
+           an older database needs one run of: python -m mir.api migrate)
 """
 
 import sys

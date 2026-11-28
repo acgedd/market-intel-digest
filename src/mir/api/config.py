@@ -21,6 +21,8 @@ mode: without an account the API does not start.
                             filters then take the Chinese topic names from it and never read the keyword
                             workbook. Relative = from the project root. A missing or wrong file stops the API.
                             Default empty: names come from the keyword workbook in data/
+  ALLOWED_ORIGINS           extra origins allowed to send writes. Only needed behind a proxy that
+                            changes the Host header. Default: none (Origin must match Host)
 """
 
 from __future__ import annotations
@@ -31,11 +33,13 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 from mir import topic_names
 from mir.db import PROJECT_ROOT
+from mir.export import MAX_BYTES, MAX_REPORTS
 
 ENV_PATH = PROJECT_ROOT / ".env"
 BACKUPS_DIR = PROJECT_ROOT / "data" / "backups"
@@ -62,6 +66,35 @@ def parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     if raw in FALSE_WORDS:
         return False
     raise ApiConfigError(f"{name} 只能是 true 或 false，目前是 {raw!r}")
+
+
+DEFAULT_PORTS = {"http": "80", "https": "443"}
+
+
+def host_port(netloc: str, scheme: str) -> str:
+    """Lower-case host[:port] without the scheme's default port, so equal addresses compare equal."""
+    netloc = netloc.lower()
+    port = DEFAULT_PORTS.get(scheme)
+    return netloc.removesuffix(f":{port}") if port else netloc
+
+
+def parse_origins(raw: str, name: str = "ALLOWED_ORIGINS") -> tuple[str, ...]:
+    """Comma separated origins (scheme://host[:port]). No wildcard, path, query or user name."""
+    origins = []
+    for part in (p.strip() for p in raw.split(",")):
+        if not part:
+            continue
+        try:
+            u = urlsplit(part)
+            u.port                                   # raises on a port that is not a number
+            ok = (u.scheme in DEFAULT_PORTS and bool(u.hostname) and "*" not in part and "@" not in u.netloc
+                  and u.path in ("", "/") and not u.query and not u.fragment)
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ApiConfigError(f"{name} 有看不懂的來源：{part!r}（要像 https://mir.example.com，不能有路徑或 *）")
+        origins.append(f"{u.scheme}://{host_port(u.netloc, u.scheme)}")
+    return tuple(origins)
 
 
 def parse_networks(raw: str, name: str = "TRUSTED_PROXIES") -> tuple[IpNetwork, ...]:
@@ -125,6 +158,12 @@ class ApiSettings:
     web_dist: Path | None = None             # None = web mode off (no pages served)
     topic_names_path: Path | None = None     # None = topic names come from the keyword workbook
 
+    # write API (s21)
+    allowed_origins: tuple[str, ...] = ()    # extra origins allowed to send writes (proxy that rewrites Host)
+    write_busy_seconds: float = 5.0          # wait this long for mir.db's write lock, then 503
+    export_max_reports: int = MAX_REPORTS    # export zip limits (413 above them); tests lower them
+    export_max_bytes: int = MAX_BYTES        # all files together, before compression
+
     # login (decisions 1 and 2, 2026-11-25)
     session_idle_seconds: int = 12 * 3600
     session_max_seconds: int = 7 * 24 * 3600
@@ -184,6 +223,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         cookie_secure=parse_bool(env, "COOKIE_SECURE", True),
         docs_enabled=parse_bool(env, "DOCS_ENABLED", True),
         trusted_proxies=parse_networks(get("TRUSTED_PROXIES")),
+        allowed_origins=parse_origins(get("ALLOWED_ORIGINS")),
         db_path=Path(raw_db).expanduser().resolve() if raw_db else None,
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
         web_dist=parse_project_path(get("MIR_WEB_DIST")),
