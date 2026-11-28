@@ -880,3 +880,192 @@ def test_run_sh_fails_loudly(fake_app, missing):
     done = fake_app.sh((fake_app.dir / "run.sh").as_posix())
     assert done.returncode != 0 and Path(missing).name in done.stdout
     assert fake_app.starts() == []
+
+
+# ---------- the shell blocks of the deployment document, run as written in a pretend home folder ----------
+
+DEPLOY_DOC = ROOT / "docs" / "planning" / "deploy_agent37.md"
+SERVER_DATA = {".env": b"server settings", "data/mir.db": b"server database", "data/mir.db-wal": b"server wal",
+               "data/auth.db": b"server logins"}
+
+
+def doc_block(marker: str) -> str:
+    """The one sh block of the document that contains `marker`."""
+    blocks = re.findall(r"^```sh\n(.*?)^```", DEPLOY_DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    found = [block for block in blocks if marker in block]
+    assert len(found) == 1, f"{len(found)} blocks contain {marker!r}"
+    return found[0]
+
+
+FIRST_INSTALL, SWAP = "tar -xzf ~/mir-bundle.tar.gz", "tar -xzf ~/mir-update.tar.gz"
+HALF_DONE, ROLLBACK = "mir-half-", "mir-bad"
+
+
+class FakeHome:
+    def __init__(self, folder: Path):
+        self.scripts = folder
+        self.home = folder / "home"
+        self.home.mkdir()
+
+    def install(self, name: str = "mir", *, venv: bool = True, files: dict[str, bytes] = SERVER_DATA) -> None:
+        app = self.home / name
+        app.mkdir(exist_ok=True)
+        for relative, content in files.items():
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_bytes(content)
+        if venv:
+            python = app / ".venv" / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+            python.chmod(0o755)
+
+    def tarball(self, name: str, entries: dict[str, bytes]) -> None:
+        make_tar(self.home / name, {key: (value, 0o644) for key, value in entries.items()})
+
+    def update_tarball(self, extra: dict[str, bytes] | None = None) -> None:
+        self.tarball("mir-update.tar.gz",
+                     {"data/topic_names.json": b"new names", "src/new.py": b"new code"} | (extra or {}))
+
+    def run(self, marker: str) -> str:
+        script = self.scripts / "block.sh"
+        script.write_text(doc_block(marker), encoding="utf-8", newline="\n")
+        env = os.environ | {"HOME": self.home.as_posix(),
+                            "PATH": str(Path(SH).parent) + os.pathsep + os.environ.get("PATH", "")}
+        done = subprocess.run([SH, script.as_posix()], env=env, capture_output=True, timeout=60,
+                              cwd=self.scripts)
+        return (done.stdout + done.stderr).decode("utf-8", "replace")
+
+    def tree(self) -> dict[str, bytes]:
+        return snapshot_files(self.home)
+
+    def data_of(self, name: str) -> dict[str, bytes]:
+        return {relative: (self.home / name / relative).read_bytes() for relative in SERVER_DATA
+                if (self.home / name / relative).is_file()}
+
+
+@pytest.fixture
+def fake_home(tmp_path):
+    return FakeHome(tmp_path)
+
+
+@needs_sh
+def test_doc_first_install_unpacks_once_and_stops_if_the_folder_exists(fake_home):
+    assert "停止" in fake_home.run(FIRST_INSTALL)                     # nothing uploaded yet
+    assert not (fake_home.home / "mir").exists()
+    fake_home.tarball("mir-bundle.tar.gz", {"data/mir.db": b"first database"})
+    assert "解壓完成" in fake_home.run(FIRST_INSTALL)
+    (fake_home.home / "mir" / "data" / "mir.db").write_bytes(b"the server has written since")
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(FIRST_INSTALL)
+    assert fake_home.tree() == before
+
+
+@needs_sh
+@pytest.mark.parametrize("has_auth_db", [True, False])
+def test_doc_update_keeps_the_server_data(has_auth_db, fake_home):
+    files = {k: v for k, v in SERVER_DATA.items() if has_auth_db or k != "data/auth.db"}
+    fake_home.install(files=files)
+    fake_home.update_tarball()
+    output = fake_home.run(SWAP)
+    assert "換好了" in output, output
+    assert fake_home.data_of("mir") == files and fake_home.data_of("mir-old") == files
+    assert (fake_home.home / "mir" / "src" / "new.py").read_bytes() == b"new code"
+
+
+@needs_sh
+def test_doc_update_run_again_does_not_move_anything(fake_home):
+    """Run twice by mistake: the new folder has no virtual environment yet, so nothing may move."""
+    fake_home.install()
+    fake_home.update_tarball()
+    assert "換好了" in fake_home.run(SWAP)
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(SWAP)
+    assert fake_home.tree() == before
+    assert fake_home.data_of("mir-old") == SERVER_DATA
+
+
+@needs_sh
+@pytest.mark.parametrize("state", ["no database", "no .env", "no venv", "no update file", "broken update file",
+                                   "update file with a database"])
+def test_doc_update_stops_before_moving_anything(state, fake_home):
+    missing = {"no database": "data/mir.db", "no .env": ".env"}.get(state)
+    fake_home.install(venv=state != "no venv", files={k: v for k, v in SERVER_DATA.items() if k != missing})
+    fake_home.install("mir-old", files={"data/mir.db": b"an older backup"})
+    if state == "broken update file":
+        (fake_home.home / "mir-update.tar.gz").write_bytes(b"cut off upload")
+    elif state != "no update file":
+        fake_home.update_tarball({"data/mir.db": b"bundle database"}
+                                 if state == "update file with a database" else None)
+    before = fake_home.tree()
+    output = fake_home.run(SWAP)
+    assert "停止" in output and "換好了" not in output, output
+    assert fake_home.tree() == before
+
+
+@needs_sh
+def test_doc_update_stops_while_the_server_runs(fake_home):
+    fake_home.install()
+    fake_home.update_tarball()
+    env = os.environ | {"PATH": str(Path(SH).parent) + os.pathsep + os.environ.get("PATH", "")}
+    pid_file = (fake_home.home / "mir" / "server.pid").as_posix()
+    subprocess.run([SH, "-c", f'sleep 30 > /dev/null 2>&1 & echo $! > "{pid_file}"'], env=env, check=True,
+                   timeout=30)
+    try:
+        before = fake_home.tree()
+        output = fake_home.run(SWAP)
+        assert "停止" in output and "還在執行" in output, output
+        assert fake_home.tree() == before
+    finally:
+        subprocess.run([SH, "-c", f'kill "$(cat "{pid_file}")" 2>/dev/null || true'], env=env, timeout=30)
+
+
+@needs_sh
+def test_doc_half_done_update_puts_the_old_folder_back(fake_home):
+    fake_home.install("mir-old")
+    fake_home.install(venv=False, files={"data/topic_names.json": b"new names"})   # stopped before the copies
+    output = fake_home.run(HALF_DONE)
+    assert "放回" in output, output
+    assert fake_home.data_of("mir") == SERVER_DATA and not (fake_home.home / "mir-old").exists()
+    assert (fake_home.home / "mir" / ".venv" / "bin" / "python").exists()
+
+
+@needs_sh
+def test_doc_half_done_update_with_no_mir_folder_at_all(fake_home):
+    fake_home.install("mir-old")
+    assert "放回" in fake_home.run(HALF_DONE)
+    assert fake_home.data_of("mir") == SERVER_DATA
+
+
+@needs_sh
+@pytest.mark.parametrize("state", ["complete install", "old folder without a database", "no old folder"])
+def test_doc_half_done_recovery_refuses_other_states(state, fake_home):
+    fake_home.install(venv=state == "complete install")
+    if state == "complete install":
+        fake_home.install("mir-old")
+    elif state == "old folder without a database":
+        fake_home.install("mir-old", files={".env": b"x"})
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(HALF_DONE)
+    assert fake_home.tree() == before
+
+
+@needs_sh
+def test_doc_rollback_restores_the_old_folder(fake_home):
+    fake_home.install("mir-old")
+    fake_home.install(files={k: b"newer " + v for k, v in SERVER_DATA.items()})
+    output = fake_home.run(ROLLBACK)
+    assert "退回" in output, output
+    assert fake_home.data_of("mir") == SERVER_DATA
+    assert fake_home.data_of("mir-bad")["data/mir.db"] == b"newer server database"
+
+
+@needs_sh
+@pytest.mark.parametrize("old_files", [None, {".env": b"x"}])
+def test_doc_rollback_refuses_without_a_complete_old_folder(old_files, fake_home):
+    """Rolling back twice, or after a half-done update, must not move the real database away."""
+    fake_home.install()
+    if old_files is not None:
+        fake_home.install("mir-old", files=old_files)
+    before = fake_home.tree()
+    assert "停止" in fake_home.run(ROLLBACK)
+    assert fake_home.tree() == before

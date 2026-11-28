@@ -110,17 +110,29 @@ df -h ~             # 磁碟剩餘空間
 scp dist\mir-bundle.tar.gz 帳號@主機:~/
 ```
 
-第一次安裝時，`~/mir` 應該還不存在。已經有的話，改看第 11 節「更新版本」。
+把下面這一段**整段**貼到伺服器的終端機。`~/mir` 已經存在時，它會停下來，不解壓，
+避免第一次安裝用的打包檔蓋掉伺服器的資料庫。
 
 ```sh
-ls -d ~/mir                      # 第一次安裝應該顯示「找不到」
-mkdir -p ~/mir
-tar -xzf ~/mir-bundle.tar.gz -C ~/mir
+if [ -e ~/mir ]; then
+    echo "停止：~/mir 已經存在，沒有解壓。改看第 11 節「更新版本」。"
+elif [ ! -f ~/mir-bundle.tar.gz ]; then
+    echo "停止：家目錄裡沒有 mir-bundle.tar.gz，先上傳。"
+else
+    mkdir ~/mir && tar -xzf ~/mir-bundle.tar.gz -C ~/mir && echo "解壓完成"
+fi
+```
+
+看到「解壓完成」才繼續：
+
+```sh
 cd ~/mir
 cat BUNDLE_INFO.txt              # 看版本
 ls -l run.sh post-restart.sh     # 開頭應該是 -rwxr-xr-x
 ls -l data/                      # 應該有 mir.db 和 topic_names.json
 ```
+
+如果出現「停止」以外的錯誤（例如解壓到一半失敗），不要自己重來，先回報。
 
 ## 4. 建立虛擬環境
 
@@ -180,18 +192,20 @@ MIR_SESSION_PEPPER=...
 nano .env
 ```
 
-沒有 `nano` 就用平台提供的檔案編輯器。要改的地方：
-
-1. 用剛剛印出的三行，取代檔案裡同名的三行。單引號要保留。
-2. `MIR_DB_PATH=data/mir.db`
-3. `MIR_WEB_DIST=web/dist`
-4. `MIR_TOPIC_NAMES=data/topic_names.json`（網頁上的主題中文名稱）
+沒有 `nano` 就用平台提供的檔案編輯器。要改的地方只有一個：
+用剛剛印出的三行，取代檔案裡同名的三行。單引號要保留。
 
 其他保持原樣：
 
+- 四個路徑已經填好。裡面的 `~` 是「執行伺服器的那個帳號」的家目錄，帳號叫什麼都適用。
+  只要照第 3 節解壓到 `~/mir` 就不用改；解壓到別的地方才要改。
+  - `MIR_DB_PATH=~/mir/data/mir.db`：報告資料庫。
+  - `MIR_AUTH_DB_PATH=~/mir/data/auth.db`：登入資料庫，伺服器會自己建立。
+  - `MIR_WEB_DIST=~/mir/web/dist`：網頁。資料夾裡沒有 `index.html` 時，伺服器不會啟動。
+  - `MIR_TOPIC_NAMES=~/mir/data/topic_names.json`：網頁上的主題中文名稱。
+- 開機指令（第 7 節）要用同一個帳號執行，否則 `~` 會指到別的資料夾。
 - `COOKIE_SECURE=true`：登入 cookie 只走 HTTPS。伺服器上不要改成 false。
 - `DOCS_ENABLED=false`：關掉 API 說明頁。
-- `MIR_AUTH_DB_PATH=`：留空，伺服器會自己建立 `data/auth.db`。
 - `TRUSTED_PROXIES=`：先留空，第 9 節再決定。
 
 伺服器的 `.env` **不需要**放 Claude 或 Tavily 的 API key。儀表板不呼叫 AI，也不做搜尋。
@@ -203,23 +217,28 @@ cd ~/mir
 sh post-restart.sh
 ```
 
-成功時會印出「伺服器在執行」和 PID（程式編號）。
-失敗時會印出紀錄的最後 20 行。常見原因：
+成功時會印出「伺服器在執行」和 PID（程式編號），通常幾秒就回來。
+它每秒問一次 `http://127.0.0.1:8000/api/health`（伺服器的「還活著嗎」網址），最多等約 20 秒。
+失敗時會印出原因和紀錄的最後 20 行。常見原因：
 
 | 訊息 | 怎麼處理 |
 | --- | --- |
 | `登入設定不完整` | 第 5.1 節的三行沒有貼好 |
-| `找不到資料庫檔案` | `MIR_DB_PATH` 要填 `data/mir.db` |
-| `MIR_WEB_DIST ...` | `MIR_WEB_DIST` 要填 `web/dist` |
-| `MIR_TOPIC_NAMES ...` | `MIR_TOPIC_NAMES` 要填 `data/topic_names.json`；檔案壞掉就重新打包 |
+| `找不到資料庫檔案` | `~/mir/data/mir.db` 不在。檢查是不是解壓到別的資料夾，或 `MIR_DB_PATH` 被改過 |
+| `MIR_WEB_DIST ...` | 保持 `~/mir/web/dist`。資料夾裡缺檔案就重新上傳打包檔 |
+| `MIR_TOPIC_NAMES ...` | 保持 `~/mir/data/topic_names.json`。檔案壞掉就重新打包 |
 | `資料庫的 ... 表缺欄位` | 打包用的資料庫是舊結構，回電腦更新後重新打包 |
-| `address already in use` | 8000 連接埠被別的程式占用 |
+| `address already in use` 或「連接埠被別的程式占用」 | 8000 連接埠被別的程式占用 |
+| 「沒有回應：等了 20 秒」 | 程式可能還在啟動。過一分鐘再執行一次 `sh post-restart.sh`；還是一樣就看 `server.log` 並回報 |
+| 「一直沒有放開 ... server.lock.d」 | 伺服器沒有 `flock` 工具時才會出現。用 `ps -ef \| grep "[r]un.sh"` 確認沒有其他啟動在跑，再刪掉這個資料夾 |
 
 兩個腳本的分工：
 
 - `run.sh`：啟動伺服器本身。它會一直佔住終端機，輸出寫到 `~/mir/server.log`。
-- `post-restart.sh`：在背景執行 `run.sh`，幾秒後回報有沒有成功。平常用這個。
-- 伺服器已經在跑的時候，再執行任何一個都不會開第二個。
+- `post-restart.sh`：在背景執行 `run.sh`，確認伺服器有回應後回報。平常用這個。
+- 伺服器已經在跑的時候，再執行任何一個都不會開第二個；兩個同時啟動也只會開一個。
+  `run.sh` 用 `flock`（Linux 內建的鎖定工具）做到這點；沒有 `flock` 時改用 `server.lock.d` 資料夾當鎖。
+  資料夾裡的 `server.lock` 檔案不用刪。
 
 在伺服器上檢查（右邊是應該看到的數字）：
 
@@ -379,27 +398,70 @@ cd ~
 
 ### 11.3 換上新程式，把伺服器的設定和資料庫放回去
 
-下面一行一行執行。有任何一行出錯就停下來。
+把下面這一段**整段**貼到伺服器的終端機（包含最前面的 `(` 和最後面的 `)`，不要一行一行貼）。
+它先做檢查，全部通過才搬資料夾；任何一項不通過就印出「停止」，什麼都不搬。
 
 ```sh
-# 上次更新留下的 ~/mir-old 先改名。沒有這個資料夾時，下一行什麼都不做。
+(
+set -eu
+stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
+
+# 現在的 ~/mir 要是完整的安裝。上次更新做到一半時，這裡會停下來，真正的資料庫不會被搬走。
+for f in mir/data/mir.db mir/.env mir/.venv/bin/python; do
+    [ -f "$HOME/$f" ] || stop "找不到 ~/$f（上次更新可能做到一半，看下面「更新做到一半」）。"
+done
+if [ -f ~/mir/server.pid ] && kill -0 "$(cat ~/mir/server.pid)" 2>/dev/null; then
+    stop "~/mir/server.pid 記的程式還在執行，先照 11.2 停止伺服器。"
+fi
+[ -f ~/mir-update.tar.gz ] || stop "找不到 ~/mir-update.tar.gz。"
+names=$(tar -tzf ~/mir-update.tar.gz) || stop "~/mir-update.tar.gz 打不開（可能沒有上傳完整）。"
+if echo "$names" | grep -qxE '(\./)?data/mir\.db'; then
+    stop "這個打包檔裡有資料庫，拿錯檔案了。"
+fi
+
+# 上次更新留下的 ~/mir-old 先改名。
 if [ -d ~/mir-old ]; then mv ~/mir-old ~/mir-old-$(date +%Y%m%d-%H%M%S); fi
 mv ~/mir ~/mir-old
-
-mkdir -p ~/mir
+mkdir ~/mir
 tar -xzf ~/mir-update.tar.gz -C ~/mir
-ls ~/mir/data/                     # 這時只能看到 topic_names.json
+mkdir -p ~/mir/data
 
 cp -p ~/mir-old/.env ~/mir/.env
 cp -p ~/mir-old/data/mir.db* ~/mir/data/
-cp -p ~/mir-old/data/auth.db* ~/mir/data/
-ls -l ~/mir/data/                  # 要看到 mir.db、auth.db、topic_names.json
+if [ -f ~/mir-old/data/auth.db ]; then cp -p ~/mir-old/data/auth.db* ~/mir/data/; fi
+ls -l ~/mir/data/
+echo "換好了。接著做 11.4。"
+)
 ```
+
+最後要看到「換好了」。`ls` 要列出 `mir.db`、`topic_names.json`，登入過的話還有 `auth.db`。
 
 `mir.db*` 的星號會一起複製 `mir.db-wal`、`mir.db-shm`、`mir.db-journal`（有的話）。
 這些輔助檔一定要和同一份 `mir.db` 放在一起，而且要在伺服器停止時複製。
 
 如果新版本的 `.env.server.example` 比你的 `.env` 多了欄位，把新欄位補進 `~/mir/.env`。
+
+#### 更新做到一半
+
+情況：上面那段開始搬資料夾了，但沒有看到「換好了」（例如磁碟滿了、連線斷了）。
+這時真正的資料庫在 `~/mir-old/data/`。**不要**刪任何資料夾，也不要做 11.4。
+把下面整段貼上，它會把舊版放回 `~/mir`：
+
+```sh
+(
+set -eu
+stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
+
+[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] ||
+    stop "~/mir-old 不是完整的舊版（要有資料庫和虛擬環境）。先回報。"
+if [ -f ~/mir/data/mir.db ] && [ -f ~/mir/.venv/bin/python ]; then
+    stop "~/mir 是完整的安裝，不是做到一半的狀態。要退回上一版請看 11.5。"
+fi
+if [ -e ~/mir ]; then mv ~/mir ~/mir-half-$(date +%Y%m%d-%H%M%S); fi
+mv ~/mir-old ~/mir
+echo "舊版放回 ~/mir 了。解決原因後，從 11.2 重新做。"
+)
+```
 
 ### 11.4 安裝套件並啟動
 
@@ -417,15 +479,33 @@ sh post-restart.sh
 
 ### 11.5 退回上一版
 
-新版本有問題時：
+新版本有問題時，先停止伺服器：
 
 ```sh
 kill "$(cat ~/mir/server.pid)"                  # 新版本沒啟動成功的話，這行報錯可以忽略
 sleep 5
 ps -ef | grep "[m]ir api"                       # 應該沒有任何輸出
+```
+
+再把下面整段貼上。`~/mir-old` 沒有完整的舊版時（例如已經退回過一次），它會停下來，不搬任何東西。
+
+```sh
+(
+set -eu
+stop() { echo "停止：$1 什麼都沒有搬動。"; exit 1; }
+
+[ -f ~/mir-old/data/mir.db ] && [ -f ~/mir-old/.venv/bin/python ] ||
+    stop "~/mir-old 沒有完整的舊版（要有資料庫和虛擬環境）。不要再搬任何資料夾，先回報。"
 if [ -d ~/mir-bad ]; then mv ~/mir-bad ~/mir-bad-$(date +%Y%m%d-%H%M%S); fi
-mv ~/mir ~/mir-bad
+if [ -e ~/mir ]; then mv ~/mir ~/mir-bad; fi
 mv ~/mir-old ~/mir
+echo "退回上一版了。"
+)
+```
+
+看到「退回上一版了」之後啟動：
+
+```sh
 sh ~/mir/post-restart.sh
 ```
 
