@@ -54,6 +54,26 @@ class SecurityHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
+class NoSlashRedirect:
+    """A path ending in "/" is 404: under /api/ always, and in web mode every path except "/".
+
+    Starlette would otherwise answer 307 with the address without the slash. Behind a TLS proxy
+    (proxy_headers=False) that Location starts with http://, so the client would leave https: a POST to
+    /api/auth/login/ would send the password again, unencrypted. Pure ASGI, so SSE is not buffered.
+    """
+
+    def __init__(self, app, *, pages: bool):
+        self.app = app
+        self.pages = pages             # web mode: the rule covers page and file paths too
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope["path"]
+            if path != "/" and path.endswith("/") and (self.pages or path.startswith("/api/")):
+                return await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 def _validation_message(exc: RequestValidationError) -> str:
     parts = []
     for err in exc.errors():
@@ -89,8 +109,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.clock = clock
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
-    if settings.web_dist is not None:
-        app.add_middleware(routes_web.NoSlashRedirect)      # added first, so SecurityHeaders wraps it
+    app.add_middleware(NoSlashRedirect, pages=settings.web_dist is not None)  # first: SecurityHeaders wraps it
     app.add_middleware(SecurityHeaders)
 
     @app.exception_handler(RequestValidationError)
