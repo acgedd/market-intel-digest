@@ -10,12 +10,15 @@ import io
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -475,26 +478,56 @@ def env_example() -> dict[str, str]:
     return values
 
 
+SERVER_PATHS = {                              # "~" = home of the account that runs the server
+    "MIR_DB_PATH": "~/mir/data/mir.db",
+    "MIR_AUTH_DB_PATH": "~/mir/data/auth.db",
+    "MIR_WEB_DIST": "~/mir/web/dist",
+    "MIR_TOPIC_NAMES": "~/mir/data/topic_names.json",
+}
+
+
 def test_server_env_example_has_only_server_settings():
     values = env_example()
     assert tuple(sorted(values)) == tuple(sorted(ENV_FIELDS))
     assert values.pop("COOKIE_SECURE") == "true"
     assert values.pop("DOCS_ENABLED") == "false"
-    assert set(values.values()) == {""}
+    assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
+    assert set(values.values()) == {""}          # the three login lines and TRUSTED_PROXIES
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
 
 
-def test_server_env_filled_in_starts_without_any_ai_key(tmp_path):
-    """The dashboard needs no Claude or Tavily key."""
+def test_server_env_template_needs_only_the_account_and_no_ai_key(tmp_path, monkeypatch):
+    """With the bundle unpacked to ~/mir, filling in the three login lines is enough."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    app_dir = tmp_path / "mir"
+    (app_dir / "web" / "dist" / "assets").mkdir(parents=True)
+    (app_dir / "web" / "dist" / "assets" / "index-a1.js").write_text("x", encoding="utf-8")
+    index = app_dir / "web" / "dist" / "index.html"
+    index.write_text('<script src="/assets/index-a1.js"></script>', encoding="utf-8")
+    (app_dir / "data").mkdir()
+    (app_dir / "data" / "topic_names.json").write_text('[{"id": "MT-08", "name_zh": "a"}]', encoding="utf-8")
     env = env_example()
-    with pytest.raises(ApiConfigError):          # empty account: the API refuses to start
+    with pytest.raises(ApiConfigError, match="登入設定"):     # empty account: the API refuses to start
         load_api_settings(env)
     env |= {"MIR_ADMIN_USERNAME": "someone", "MIR_ADMIN_PASSWORD_HASH": hash_password("x" * 16, n=2 ** 10),
-            "MIR_SESSION_PEPPER": new_pepper(), "MIR_DB_PATH": str(tmp_path / "mir.db")}
+            "MIR_SESSION_PEPPER": new_pepper()}
     settings = load_api_settings(env)
-    assert (settings.cookie_secure, settings.docs_enabled, settings.web_dist) == (True, False, None)
-    assert settings.topic_names_path is None
+    assert (settings.cookie_secure, settings.docs_enabled) == (True, False)
+    assert settings.db_path == (app_dir / "data" / "mir.db").resolve()
+    assert settings.auth_db_path == (app_dir / "data" / "auth.db").resolve()
+    assert settings.web_dist == (app_dir / "web" / "dist").resolve()
+    assert settings.topic_names_path == (app_dir / "data" / "topic_names.json").resolve()
+    index.unlink()                                # a web folder without index.html: refuse to start
+    with pytest.raises(ApiConfigError, match="MIR_WEB_DIST.*index.html"):
+        load_api_settings(env)
+
+
+def test_gitignore_has_no_repeated_line():
+    lines = [line for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    assert sorted(lines) == sorted(set(lines))
 
 
 def test_root_env_example_leaves_the_deployment_settings_empty():
@@ -547,12 +580,45 @@ def find_sh() -> str | None:
 SH = find_sh()
 needs_sh = pytest.mark.skipif(SH is None, reason="沒有 POSIX shell（Windows 要裝 Git Bash）")
 
+# "-c" is the health probe of post-restart.sh: it runs in a real Python. Everything else is "the server".
 FAKE_PYTHON = """#!/bin/sh
+if [ "$1" = "-c" ]; then exec "$MIR_TEST_PYTHON" "$@"; fi
 echo "fake server $* PYTHONPATH=$PYTHONPATH" >> "$MIR_APP_DIR/started.txt"
 if [ -f "$MIR_APP_DIR/crash" ]; then echo "fake config error"; exit 2; fi
 i=0
 while [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
 """
+
+
+class HealthServer:
+    """Answers /api/health on 127.0.0.1 whenever `ready()` is true, else 503."""
+
+    def __init__(self, port: int, ready=lambda: True):
+        paths: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):                                    # noqa: N802 (name set by http.server)
+                paths.append(self.path)
+                answer = 200 if ready() else 503
+                self.send_response(answer if self.path == "/api/health" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.paths = paths
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, args=(0.1,), daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 class FakeApp:
@@ -566,8 +632,17 @@ class FakeApp:
         for name in SHELL_FILES:
             shutil.copyfile(DEPLOY / name, folder / name)
         bin_dir = str(Path(SH).parent)
-        self.env = os.environ | {"MIR_APP_DIR": folder.as_posix(), "MIR_START_WAIT": "2",
+        self.port = free_port()
+        self.health: HealthServer | None = None
+        self.env = os.environ | {"MIR_APP_DIR": folder.as_posix(), "MIR_START_WAIT": "8",
+                                 "MIR_PORT": str(self.port), "MIR_TEST_PYTHON": Path(sys.executable).as_posix(),
                                  "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+
+    def script(self, name: str) -> str:
+        return (self.dir / name).as_posix()
+
+    def has_flock(self) -> bool:
+        return subprocess.run([SH, "-c", "command -v flock"], env=self.env, capture_output=True).returncode == 0
 
     def sh(self, *args: str) -> subprocess.CompletedProcess:
         # output goes to a file: a pipe would stay open as long as the background server holds it
@@ -576,6 +651,23 @@ class FakeApp:
             done = subprocess.run([SH, *args], env=self.env, stdout=handle, stderr=subprocess.STDOUT, timeout=60)
         done.stdout = out.read_text(encoding="utf-8", errors="replace")
         return done
+
+    def serve_health(self, after: float = 0.0) -> None:
+        """The fake server's health address: answers `after` seconds after the fake server has started."""
+        first_seen: list[float] = []
+
+        def ready() -> bool:
+            if not self.starts():
+                return False
+            first_seen.append(time.monotonic())
+            return time.monotonic() - first_seen[0] >= after
+
+        self.health = HealthServer(self.port, ready)
+
+    def timed(self, name: str) -> tuple[subprocess.CompletedProcess, float]:
+        began = time.monotonic()
+        done = self.sh(self.script(name))
+        return done, time.monotonic() - began
 
     def starts(self) -> list[str]:
         path = self.dir / "started.txt"
@@ -595,29 +687,176 @@ class FakeApp:
 def fake_app(tmp_path):
     app = FakeApp(tmp_path / "mir")
     yield app
+    if app.health:
+        app.health.close()
     app.stop()
 
 
 @needs_sh
 def test_post_restart_starts_once_and_returns_quickly(fake_app):
-    began = time.monotonic()
-    first = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    del fake_app.env["MIR_START_WAIT"]                   # default: wait up to 20 s, return as soon as healthy
+    fake_app.serve_health()
+    first, seconds = fake_app.timed("post-restart.sh")
     assert first.returncode == 0, first.stdout
-    assert time.monotonic() - began < 15
-    second = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
-    third = fake_app.sh((fake_app.dir / "run.sh").as_posix())
+    assert seconds < 15
+    second = fake_app.sh(fake_app.script("post-restart.sh"))
+    third = fake_app.sh(fake_app.script("run.sh"))
     assert (second.returncode, third.returncode) == (0, 0), second.stdout + third.stdout
     assert "已經在執行" in third.stdout
     assert len(fake_app.starts()) == 1
-    assert "-m mir api --host 0.0.0.0 --port 8000" in fake_app.starts()[0]
+    assert f"-m mir api --host 0.0.0.0 --port {fake_app.port}" in fake_app.starts()[0]
     assert "/src" in fake_app.starts()[0]
     assert "start" in fake_app.log()
+
+
+def test_server_scripts_default_to_port_8000_and_20_seconds():
+    run = (DEPLOY / "run.sh").read_text(encoding="utf-8")
+    after_boot = (DEPLOY / "post-restart.sh").read_text(encoding="utf-8")
+    assert 'PORT="${MIR_PORT:-8000}"' in run and 'PORT="${MIR_PORT:-8000}"' in after_boot
+    assert 'WAIT="${MIR_START_WAIT:-20}"' in after_boot
+    assert "http://127.0.0.1:$PORT/api/health" in after_boot
+
+
+@needs_sh
+def test_post_restart_waits_until_health_answers(fake_app):
+    fake_app.serve_health(after=4.0)
+    done, seconds = fake_app.timed("post-restart.sh")
+    assert done.returncode == 0, done.stdout
+    assert seconds >= 4
+    assert fake_app.health.paths and set(fake_app.health.paths) == {"/api/health"}
+
+
+@needs_sh
+def test_post_restart_fails_when_health_never_answers(fake_app):
+    """The program is alive but serves nothing: a command line check alone would call this a success."""
+    fake_app.env["MIR_START_WAIT"] = "3"
+    done, seconds = fake_app.timed("post-restart.sh")
+    assert done.returncode == 1, done.stdout
+    assert seconds >= 3
+    assert "沒有回應" in done.stdout and "start" in done.stdout          # the last lines of server.log
+
+
+@needs_sh
+def test_post_restart_refuses_a_port_another_program_answers_on(fake_app):
+    fake_app.health = HealthServer(fake_app.port)
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    assert done.returncode == 1, done.stdout
+    assert "別的程式" in done.stdout
+    assert fake_app.starts() == []
+
+
+@needs_sh
+def test_run_sh_called_by_a_short_path_shows_the_full_path(fake_app):
+    """The pid check looks for "$APP_DIR/run.sh", so run.sh restarts itself under that name."""
+    short = fake_app.sh("-c", 'cd "$MIR_APP_DIR" && sh run.sh > short.out 2>&1 & echo $!')
+    assert short.returncode == 0, short.stdout
+    deadline = time.monotonic() + 20
+    while not fake_app.starts() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert len(fake_app.starts()) == 1
+    again = fake_app.sh(fake_app.script("run.sh"))
+    assert again.returncode == 0 and "已經在執行" in again.stdout, again.stdout
+
+
+@needs_sh
+def test_another_folders_run_sh_is_not_taken_for_this_server(fake_app):
+    other = fake_app.dir / "other" / "run.sh"
+    other.parent.mkdir()
+    other.write_text("i=0\nwhile [ $i -lt 150 ]; do sleep 0.2; i=$((i + 1)); done\n", encoding="utf-8",
+                     newline="\n")
+    fake_app.sh("-c", 'sh "$MIR_APP_DIR/other/run.sh" > /dev/null 2>&1 & echo $! > "$MIR_APP_DIR/server.pid"')
+    number = (fake_app.dir / "server.pid").read_text(encoding="utf-8").strip()
+    assert fake_app.sh("-c", f"kill -0 {number}").returncode == 0, "the other script is not running"
+    fake_app.serve_health()
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    fake_app.sh("-c", f"kill {number} 2>/dev/null || true")
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1
+
+
+@needs_sh
+def test_run_sh_started_many_times_at_once_starts_one_server(fake_app):
+    (fake_app.dir / "server.pid").write_text("999999\n", encoding="utf-8")     # left over, as after a reboot
+    outputs = [fake_app.dir / f"run{i}.out" for i in range(6)]
+    handles = [path.open("wb") for path in outputs]
+    running = [subprocess.Popen([SH, fake_app.script("run.sh")], env=fake_app.env, stdout=handle,
+                                stderr=subprocess.STDOUT) for handle in handles]
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            if fake_app.starts() and sum(p.poll() is None for p in running) <= 1:
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        assert len(fake_app.starts()) == 1, fake_app.starts()
+        finished = [(p.returncode, o.read_text(encoding="utf-8", errors="replace"))
+                    for p, o in zip(running, outputs) if p.poll() is not None]
+        assert len(finished) == 5, finished
+        assert all(code == 0 and "已經在執行" in text for code, text in finished), finished
+        assert fake_app.has_flock() or not (fake_app.dir / "server.lock.d").exists()
+    finally:
+        fake_app.stop()
+        for process in running:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=20)
+        for handle in handles:
+            handle.close()
+
+
+@needs_sh
+def test_a_lock_that_is_in_use_stops_a_second_start(fake_app):
+    if fake_app.has_flock():
+        pytest.skip("this system has flock; this is the fallback without it")
+    (fake_app.dir / "server.lock.d").mkdir()
+    fake_app.env["MIR_LOCK_WAIT"] = "2"
+    done = fake_app.sh(fake_app.script("run.sh"))
+    assert done.returncode != 0 and "server.lock.d" in done.stdout, done.stdout
+    assert fake_app.starts() == [] and (fake_app.dir / "server.lock.d").exists()
+
+
+@needs_sh
+def test_a_lock_left_over_from_a_crash_is_cleared(fake_app):
+    if fake_app.has_flock():
+        pytest.skip("this system has flock; this is the fallback without it")
+    lock = fake_app.dir / "server.lock.d"
+    lock.mkdir()
+    old = time.time() - 600
+    os.utime(lock, (old, old))
+    fake_app.serve_health()
+    done = fake_app.sh(fake_app.script("post-restart.sh"))
+    assert done.returncode == 0, done.stdout
+    assert len(fake_app.starts()) == 1 and not lock.exists()
+
+
+@needs_sh
+@pytest.mark.parametrize("flock_status, starts", [(1, 0), (0, 1)])
+def test_run_sh_uses_flock_when_the_system_has_it(fake_app, flock_status, starts):
+    """With a stand-in for flock: only which way run.sh goes, not the real locking."""
+    fake_bin = fake_app.dir / "fake-bin"
+    fake_bin.mkdir()
+    flock = fake_bin / "flock"
+    flock.write_text(f'#!/bin/sh\nprintf "%s %s" "$1" "$2" >> "$MIR_APP_DIR/flock.txt"\nexit {flock_status}\n',
+                     encoding="utf-8", newline="\n")
+    flock.chmod(0o755)
+    fake_app.env["PATH"] = str(fake_bin) + os.pathsep + fake_app.env["PATH"]
+    if starts:
+        fake_app.serve_health()
+        done = fake_app.sh(fake_app.script("post-restart.sh"))
+    else:
+        done = fake_app.sh(fake_app.script("run.sh"))
+        assert "已經在執行" in done.stdout
+    assert done.returncode == 0, done.stdout
+    assert (fake_app.dir / "flock.txt").read_text(encoding="utf-8").split() == ["-n", "9"]
+    assert len(fake_app.starts()) == starts
+    assert (fake_app.dir / "server.lock").exists() and not (fake_app.dir / "server.lock.d").exists()
 
 
 @needs_sh
 def test_stale_pid_file_does_not_block_a_start(fake_app):
     """After a reboot the pid file is left over; the number may belong to nothing or to another program."""
     (fake_app.dir / "server.pid").write_text("999999\n", encoding="utf-8")
+    fake_app.serve_health()
     done = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
     assert done.returncode == 0, done.stdout
     assert len(fake_app.starts()) == 1
@@ -627,9 +866,11 @@ def test_stale_pid_file_does_not_block_a_start(fake_app):
 @needs_sh
 def test_post_restart_reports_a_server_that_died(fake_app):
     (fake_app.dir / "crash").write_text("", encoding="utf-8")
-    done = fake_app.sh((fake_app.dir / "post-restart.sh").as_posix())
+    fake_app.env["MIR_START_WAIT"] = "30"
+    done, seconds = fake_app.timed("post-restart.sh")
     assert done.returncode == 1
     assert "沒有啟動" in done.stdout and "fake config error" in done.stdout
+    assert seconds < 20                                  # it does not sit out the whole wait
 
 
 @needs_sh
