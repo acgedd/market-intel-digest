@@ -630,9 +630,10 @@ grep -E '^(TRUSTED_PROXIES|MIR_DEBUG_LOGIN_IP)=' ~/mir/.env
 登入、登出，以及「採用」等會存檔的動作，伺服器會比對兩件事：瀏覽器說自己在哪個網址（`Origin`），
 和這個請求要送到哪個主機名稱。對不上就拒絕，回應是 403 `請求來源不符`，防止別的網站借用你的登入。
 
-主機名稱看 `Host`。有些代理會把 `Host` 改成內部名稱，另外用 `X-Forwarded-Host` 帶原本的名稱。
-伺服器只相信 `TRUSTED_PROXIES` 裡的代理帶來的 `X-Forwarded-Host`。
-`MIR_ALLOWED_ORIGINS` 填了公開網址，就算代理改了 `Host`、又沒有帶可信的 `X-Forwarded-Host`，
+主機名稱只看 `Host`。Agent37 的代理會把 `Host` 改成內部名稱（例如 `10.90.0.101:8000`），
+而且不帶 `X-Forwarded-Host`。伺服器**從不讀** `X-Forwarded-Host`（就算設了 `TRUSTED_PROXIES` 也不讀），
+因為那個值只可能是使用者自己帶的。
+`MIR_ALLOWED_ORIGINS` 填了公開網址，就算代理改了 `Host`，
 從公開網址登入和存檔也不會因為來源不符被擋。
 
 格式：`https://` 加主機名稱，不要有路徑，結尾不要斜線，不能用 `*`
@@ -846,8 +847,8 @@ echo "採用與匯出驗收通過。"
    MIR_ALLOWED_ORIGINS=https://xxx.agent37.example
    ```
 
-4. `TRUSTED_PROXIES` 不用為了這個問題改。Agent37 的代理不帶 `X-Forwarded-Host`（2026-11-29 實測），
-   所以來源比對靠的是 `MIR_ALLOWED_ORIGINS`。`TRUSTED_PROXIES` 只照第 9 節 9-A 到 9-E 的驗收結果設定，不要猜。
+4. `TRUSTED_PROXIES` 不用為了這個問題改：伺服器不讀 `X-Forwarded-Host`，Agent37 的代理也不帶它
+   （2026-11-29 實測），所以來源比對只靠 `Host` 和 `MIR_ALLOWED_ORIGINS`。`TRUSTED_PROXIES` 只照第 9 節 9-A 到 9-E 的驗收結果設定，不要猜。
 
 5. 重新啟動的做法：照第 6 節「停止伺服器」貼那一段，看到「伺服器停好了」再執行
    `sh ~/mir/post-restart.sh`。`.env` 只在啟動時讀取，沒有重新啟動就不會生效。

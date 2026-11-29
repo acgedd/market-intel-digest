@@ -129,3 +129,6 @@
 | 2026-11-28 | client 的登入密碼在驗收全部通過後，由使用者親口告訴 client，不用訊息或檔案；GitHub 儲存庫 `acgedd/market-intel-digest` 使用者已確認是 Private | 使用者決定；明文密碼不經過任何 AI、不留紀錄 |
 | 2026-11-27 | 前端受控勾選框用 `key` 帶入目前值並加 `autoComplete="off"` | Chromium 端到端測試發現畫面上的勾和網址篩選條件不一致、重新整理後還原舊值 |
 | 2026-11-29 | 首次上線的伺服器操作（上傳、建環境、啟動、檢查、重開機測試）由 Claude 透過 SSH 做；秘密（密碼、三行、pepper）仍只由使用者在自己的 PowerShell 產生，經 SSH stdin 直接送進伺服器 .env，不顯示、不寫檔、不經過 AI | 使用者要求用 CLI 代替手動點選；第一次手動貼三行時誤貼進聊天，改成程式直送 |
+
+| 2026-11-29 | 程式完全不讀 `X-Forwarded-Host`（設了 `TRUSTED_PROXIES` 也不讀），來源檢查只靠 `Host` 與 `MIR_ALLOWED_ORIGINS`；測試確認用戶端帶假的 `X-Forwarded-Host` 不影響結果 | 使用者決定。實測 Agent37 代理不設這個標頭，設了 `TRUSTED_PROXIES` 後它的值只可能來自用戶端；部署靠 `MIR_ALLOWED_ORIGINS` 就夠 |
+| 2026-11-29 | 登入鎖定改讀可信代理的 `X-Real-IP`（只在連線來自 `TRUSTED_PROXIES` 時，預設空）；`X-Forwarded-For` 一律不讀；`MIR_DEBUG_LOGIN_IP` 除錯日誌；`TRUSTED_PROXIES` 由使用者照部署文件第 9 節驗收通過才設 | 使用者決定。實測 Agent37 代理會蓋掉 `X-Real-IP`、但原樣傳入用戶端的 `X-Forwarded-For` |

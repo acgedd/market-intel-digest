@@ -11,8 +11,8 @@ mode: without an account the API does not start.
   MIR_SESSION_PEPPER        random string, at least 32 characters (hash-password prints one)
   COOKIE_SECURE             false on this computer (http), true when deployed (https). Default true
   DOCS_ENABLED              /docs and /openapi.json (login required). false = switched off. Default true
-  TRUSTED_PROXIES           proxy IPs or networks whose X-Real-IP (client IP for the login limit) and
-                            X-Forwarded-Host are believed. X-Forwarded-For is never read. Default: none
+  TRUSTED_PROXIES           proxy IPs or networks whose X-Real-IP (client IP for the login limit) is
+                            believed. X-Forwarded-For and X-Forwarded-Host are never read. Default: none
   MIR_DEBUG_LOGIN_IP        true = print the IP each failed login is counted under to the log
                             (deployment check only; never the name or password). Default false
   MIR_DB_PATH               report database the API reads (default: DATABASE_URL, else mir.db)
@@ -24,9 +24,9 @@ mode: without an account the API does not start.
                             filters then take the Chinese topic names from it and never read the keyword
                             workbook. Relative = from the project root. A missing or wrong file stops the API.
                             Default empty: names come from the keyword workbook in data/
-  MIR_ALLOWED_ORIGINS       extra origins allowed to log in, log out and save changes. Only needed
-                            behind a proxy that changes the Host header and sends no trusted
-                            X-Forwarded-Host. Default: none (the Origin header must match the host)
+  MIR_ALLOWED_ORIGINS       extra origins allowed to log in, log out and save changes. Needed behind a
+                            proxy that changes the Host header (X-Forwarded-Host is never read).
+                            Default: none (the Origin header must match Host)
 """
 
 from __future__ import annotations

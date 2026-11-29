@@ -190,7 +190,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 - API：新路由用 `app.add_api_route` 直接掛在 app 上（新版 FastAPI 的 include_router 會把路由藏起來，路由清單測試看不到）；資料路由一律加 `Depends(require_session)`。不加 StaticFiles、不開 CORS、不回傳 `extracted_text`。
-- 寫入路由：依序 `require_session`、`require_same_origin`（標頭 `X-MIR-Request: 1`，Origin／Referer 要等於 Host 或在 `MIR_ALLOWED_ORIGINS`；Host 只有連線來自 `TRUSTED_PROXIES` 時才用 X-Forwarded-Host）、`require_json`；用寫入專用 engine（`BEGIN IMMEDIATE`，等不到鎖回 503）；修改和歷史在同一交易；每次寫入寫動態紀錄。新增寫入路由要同步改 `tests/test_api.py` 的寫入路由清單測試。
+- 寫入路由：依序 `require_session`、`require_same_origin`（標頭 `X-MIR-Request: 1`，Origin／Referer 要等於 Host 或在 `MIR_ALLOWED_ORIGINS`；X-Forwarded-Host 一律不讀）、`require_json`；用寫入專用 engine（`BEGIN IMMEDIATE`，等不到鎖回 503）；修改和歷史在同一交易；每次寫入寫動態紀錄。新增寫入路由要同步改 `tests/test_api.py` 的寫入路由清單測試。
 - 登入、登出：先做同一個 Origin 檢查再驗帳密（不用 `X-MIR-Request`）；被 403 擋的不計入 IP 鎖定；沒帶 Origin 照常處理。
 - 帶編號的參數（路徑、查詢參數、`Last-Event-ID` 標頭）一律用 `mir.api.ids`（`ReportId`、`BoundedId`、`header_id`）：超過 SQLite 整數上限回 422（標頭則忽略），範圍內找不到回 404。
 - `/api/` 網址結尾多斜線一律 404，不轉址。
