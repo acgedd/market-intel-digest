@@ -128,3 +128,4 @@
 | 2026-11-28 | 「抓取全文時對像 key 的字串做遮蔽」列入 n2 前待決定；ROADMAP 新增最後階段「資安加固」（s31、s32 之後、V3 定稿之前）：pip-audit、npm audit、bandit、semgrep、gitleaks、OWASP ZAP 基本掃描、只讀 reviewer 依 OWASP Top 10 審查、安全標頭與限流、「做了／沒做」清單；DNS rebinding 維持跟 s20 | 使用者決定；n2 可能再遇到同類網頁或真的外洩 key |
 | 2026-11-28 | client 的登入密碼在驗收全部通過後，由使用者親口告訴 client，不用訊息或檔案；GitHub 儲存庫 `acgedd/market-intel-digest` 使用者已確認是 Private | 使用者決定；明文密碼不經過任何 AI、不留紀錄 |
 | 2026-11-27 | 前端受控勾選框用 `key` 帶入目前值並加 `autoComplete="off"` | Chromium 端到端測試發現畫面上的勾和網址篩選條件不一致、重新整理後還原舊值 |
+| 2026-11-29 | 首次上線的伺服器操作（上傳、建環境、啟動、檢查、重開機測試）由 Claude 透過 SSH 做；秘密（密碼、三行、pepper）仍只由使用者在自己的 PowerShell 產生，經 SSH stdin 直接送進伺服器 .env，不顯示、不寫檔、不經過 AI | 使用者要求用 CLI 代替手動點選；第一次手動貼三行時誤貼進聊天，改成程式直送 |

@@ -4,7 +4,7 @@
 #   To stop the server use the "stop the server" block of the deployment steps (section 6): it kills
 #   the process in server.pid only when its command line shows it is this server.
 # One worker. "python -m mir api" starts uvicorn with proxy_headers=False: only TRUSTED_PROXIES in .env
-# decides when X-Forwarded-For is believed.
+# decides when X-Real-IP is believed (X-Forwarded-For never is).
 #
 # Never two servers, also when two run.sh start at the same moment:
 #   - A lock lets only one run.sh at a time past the check of server.pid.

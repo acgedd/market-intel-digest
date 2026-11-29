@@ -614,7 +614,7 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
               "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS",
-              "MIR_WEB_DIST", "MIR_TOPIC_NAMES")
+              "MIR_WEB_DIST", "MIR_TOPIC_NAMES", "MIR_DEBUG_LOGIN_IP")
 
 
 def env_example() -> dict[str, str]:
@@ -639,6 +639,7 @@ def test_server_env_example_has_only_server_settings():
     assert tuple(sorted(values)) == tuple(sorted(ENV_FIELDS))
     assert values.pop("COOKIE_SECURE") == "true"
     assert values.pop("DOCS_ENABLED") == "false"
+    assert values.pop("MIR_DEBUG_LOGIN_IP") == "false"
     assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
     assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and MIR_ALLOWED_ORIGINS
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
@@ -1338,13 +1339,21 @@ esac
 
 
 def fake_new_version(fake_home: FakeHome) -> Path:
-    """~/mir right after unpacking: no venv yet. "python3 -m venv" makes a fake one that logs calls."""
+    """~/mir right after unpacking: no venv yet. "uv python find 3.14" names a fake python3.14 whose
+    "-m venv" makes a fake venv that logs calls. The system python3 (3.11 on Agent37) must not be used."""
     fake_home.install(venv=False)
     stub(fake_home.home / "mir" / "post-restart.sh", 'echo "post-restart" >> "$HOME/calls.log"\n')
     stub(fake_home.scripts / "fake-python", LOGGING_PYTHON)
-    stub(fake_home.scripts / "bin" / "python3",
+    tools = fake_home.scripts / "bin"
+    stub(tools / "python3.14",
          'mkdir -p .venv/bin && cp "$HOME/../fake-python" .venv/bin/python && chmod +x .venv/bin/python\n')
-    return fake_home.scripts / "bin"
+    stub(tools / "python3", 'echo "system python3 used" >&2; exit 1\n')
+    stub(tools / "uv", 'case "$1 $2 $3" in\n'
+                       '  "python install 3.14") exit 0 ;;\n'
+                       f'  "python find 3.14") echo "{(tools / "python3.14").as_posix()}" ;;\n'
+                       '  *) echo "unexpected uv $*" >&2; exit 1 ;;\n'
+                       'esac\n')
+    return tools
 
 
 def calls(fake_home: FakeHome) -> list[str]:

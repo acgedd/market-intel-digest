@@ -94,7 +94,7 @@ src/mir/
     database.py           開報告資料庫（MIR_DB_PATH），檢查結構（缺 s21 的表要先 migrate）、拒絕 data/backups/；寫入專用 engine
     passwords.py          內建 scrypt 密碼雜湊
     auth_store.py         data/auth.db：登入狀態、失敗次數、鎖定、登入事件
-    security.py           真實 IP（只信任 TRUSTED_PROXIES）、require_session、require_same_origin（CSRF）、只收 JSON
+    security.py           真實 IP（只讀 TRUSTED_PROXIES 帶來的 X-Real-IP，X-Forwarded-For 不讀）、require_session、require_same_origin（CSRF）、只收 JSON
     routes_auth.py        登入、登出、me、要登入的 /docs
     routes_reports.py     報告清單、篩選選項、詳細（每個數字附原文句子，不回傳全文）
     routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送

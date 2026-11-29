@@ -1,6 +1,18 @@
 # 目前進度
 
-最後更新：2026-11-28 晚上
+最後更新：2026-11-29 上午
+
+## 2026-11-29 首次上線 Agent37（進行中）
+
+- 執行個體 `8i5z93vsk3`（mir-newsletter），公開網址 `https://8e9895a4cc49131adb31.agent37.app`（`http://` 會 301 轉到 https）。部署包 sha256 `2b813ba9…7f52`（commit `59a4204`）上傳後在伺服器比對相同，解壓到 `/home/node/mir`。
+- 連線方式：Claude 用 `ssh root@8i5z93vsk3.agent37.app`（`~/.ssh/config` 的 agent37 ProxyCommand，要 `AGENT37_API_KEY` 環境變數，從 `.env` 讀、不印出），再 `su - node`。node 不能直接 SSH。第一次連線被拒，API 重開執行個體後才生效。
+- Python：系統是 3.11，用 `uv` 裝 3.14.9 建 `.venv`。第 11.4 節的 `python3 -m venv` 在這台會變 3.11，更新時要改用 uv 的 3.14（文件待改）。
+- 登入三行：第一次嘗試時使用者把三行貼進聊天，那組作廢（從沒寫進伺服器）。改用一次性小程式（scratchpad `set_server_login.py`，使用者在自己的 PowerShell 跑）產生新的三行，經 SSH stdin 送給伺服器 `~/mir/set-login.sh`、`~/mir/set_login.py` 寫入 `.env`（600），內容不顯示。伺服器指令紀錄確認沒有雜湊或 pepper。
+- 已通過：第 6 節（本機與公開網址都是 200/200/404/404/404/401）、7.1（連跑兩次同一 PID、只有 1 個伺服器）、9.1（自己的網址 401、別人的 403）、重開機測試（`~/.agent37/hooks/post-restart.sh` 呼叫 `~/mir/post-restart.sh`，重開後 10 秒內自動啟動，`boot-hook.log` 有成功紀錄）。
+- 代理實測（暫停伺服器、用臨時程式印標頭）：連線全部來自 `10.90.0.1`；`Host` 被改成內部的 `10.90.0.101:8000`，沒有 `X-Forwarded-Host`（所以 `MIR_ALLOWED_ORIGINS` 必須填）；代理**不設** `X-Forwarded-For`，使用者自己帶的會原樣傳進來；`X-Real-IP`、`CF-Connecting-IP` 由代理覆蓋成真實 IP（前面是 Cloudflare）。
+- 卡住：`TRUSTED_PROXIES` 目前留空。留空時所有人共用 `10.90.0.1` 的登入失敗次數（陌生人猜錯 5 次會讓 client 也被鎖 15 分鐘）；但現在的程式只看 `X-Forwarded-For`，填 `10.90.0.1` 反而能讓人假造 IP 繞過鎖定，所以**不能填**。要改程式讀可信代理的 `X-Real-IP`，等使用者決定。
+- 未確認：auto-sleep（閒置 900 秒）睡著後被叫醒時伺服器會不會自己起來。
+- 下一步：使用者決定 TRUSTED_PROXIES 做法；第 10 節 Mac Safari 驗收、10.1 指令由使用者自己跑。
 
 ## 2026-11-28 團隊作業（完成，已 push）
 

@@ -11,8 +11,10 @@ mode: without an account the API does not start.
   MIR_SESSION_PEPPER        random string, at least 32 characters (hash-password prints one)
   COOKIE_SECURE             false on this computer (http), true when deployed (https). Default true
   DOCS_ENABLED              /docs and /openapi.json (login required). false = switched off. Default true
-  TRUSTED_PROXIES           proxy IPs or networks whose X-Forwarded-For and X-Forwarded-Host are
-                            believed. Default: none
+  TRUSTED_PROXIES           proxy IPs or networks whose X-Real-IP (client IP for the login limit) and
+                            X-Forwarded-Host are believed. X-Forwarded-For is never read. Default: none
+  MIR_DEBUG_LOGIN_IP        true = print the IP each failed login is counted under to the log
+                            (deployment check only; never the name or password). Default false
   MIR_DB_PATH               report database the API reads (default: DATABASE_URL, else mir.db)
   MIR_AUTH_DB_PATH          login database (default: data/auth.db)
   MIR_WEB_DIST              production mode: folder of the built front end (web/dist). The API then also
@@ -154,6 +156,7 @@ class ApiSettings:
     cookie_secure: bool = True
     docs_enabled: bool = True
     trusted_proxies: tuple[IpNetwork, ...] = ()
+    debug_login_ip: bool = False             # MIR_DEBUG_LOGIN_IP: log the IP a failed login is counted under
     db_path: Path | None = None              # None = DATABASE_URL in .env, else <project>/mir.db
     auth_db_path: Path = DEFAULT_AUTH_DB
     keywords_path: Path | None = None        # None = the default keyword workbook in data/
@@ -225,6 +228,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         cookie_secure=parse_bool(env, "COOKIE_SECURE", True),
         docs_enabled=parse_bool(env, "DOCS_ENABLED", True),
         trusted_proxies=parse_networks(get("TRUSTED_PROXIES")),
+        debug_login_ip=parse_bool(env, "MIR_DEBUG_LOGIN_IP", False),
         allowed_origins=parse_origins(get("MIR_ALLOWED_ORIGINS")),
         db_path=Path(raw_db).expanduser().resolve() if raw_db else None,
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
