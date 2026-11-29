@@ -78,14 +78,9 @@ async def require_session(request: Request) -> SessionInfo:
 
 
 def requested_host(request: Request) -> str:
-    """The host the browser asked for: the Host header. When the connection comes from a
-    TRUSTED_PROXIES address and has X-Forwarded-Host, that header instead. It may be a list
-    (also over repeated header lines); the right-most entry counts, the one our proxy added.
-    Anything left of it may come from the client."""
-    peer = request.client.host if request.client else ""
-    forwarded = request.headers.getlist("x-forwarded-host")
-    if forwarded and _trusted(peer, request.app.state.settings.trusted_proxies):
-        return ",".join(forwarded).split(",")[-1].strip()
+    """The host the request was sent to: the Host header only. X-Forwarded-Host is never read,
+    not even from TRUSTED_PROXIES: the Agent37 proxy does not set it, so any value would come from
+    the client. Behind a proxy that rewrites Host, MIR_ALLOWED_ORIGINS names the public address."""
     return request.headers.get("host", "")
 
 

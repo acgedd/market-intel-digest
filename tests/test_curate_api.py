@@ -402,14 +402,14 @@ def test_write_allowed_origins(make_client, url, body, headers):
 
 @pytest.mark.parametrize("url, body", WRITE_CASES)
 @pytest.mark.parametrize("peer, headers, status", [
-    ("10.0.0.5", {"Origin": "https://mir.example.com"}, 200),
-    ("10.0.0.5", {"Referer": "https://mir.example.com/curate"}, 200),
-    ("10.0.0.5", {"Origin": "http://testserver"}, 403),            # X-Forwarded-Host replaces Host
+    ("10.0.0.5", {"Origin": "https://mir.example.com"}, 403),      # X-Forwarded-Host is never read,
+    ("10.0.0.5", {"Referer": "https://mir.example.com/curate"}, 403),   # not even from a trusted proxy
+    ("10.0.0.5", {"Origin": "http://testserver"}, 200),            # Host decides
     ("10.0.0.5", {"Origin": "https://evil.example"}, 403),
-    ("198.51.100.9", {"Origin": "https://mir.example.com"}, 403),  # not the proxy: header ignored
+    ("198.51.100.9", {"Origin": "https://mir.example.com"}, 403),
     ("198.51.100.9", {"Origin": "http://testserver"}, 200),
 ])
-def test_write_forwarded_host_only_from_trusted_proxy(make_client, url, body, peer, headers, status):
+def test_write_ignores_forwarded_host(make_client, url, body, peer, headers, status):
     client = make_client(peer=(peer, 5000), trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
     add_report(client, 1)
     r = client.put(url, json=body, headers={**CSRF, "X-Forwarded-Host": "mir.example.com", **headers})

@@ -620,43 +620,41 @@ def proxy_client(mir_db, tmp_path, clock, sleeps, networks=PROXY_NET, peer=FROM_
     return TestClient(build_app(make_settings(mir_db, tmp_path, trusted_proxies=networks), clock, sleeps), client=peer)
 
 
-@pytest.mark.parametrize("forwarded_host, origin, status", [
-    ("mir.example.com", "https://mir.example.com", 204),
-    ("MIR.example.com:443", "https://mir.example.com", 204),
-    ("mir.example.com", "https://evil.example", 403),
-    ("mir.example.com", "http://testserver", 403),                       # it replaces Host
-    ("evil.example, mir.example.com", "https://mir.example.com", 204),   # right-most: added by our proxy
-    ("evil.example, mir.example.com", "https://evil.example", 403),
-    ("mir.example.com,", "https://mir.example.com", 403),                # right-most is empty: refuse
-    ("", "http://testserver", 403),
-])
-def test_forwarded_host_from_trusted_proxy(mir_db, tmp_path, clock, sleeps, forwarded_host, origin, status):
-    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
-        headers = {"Origin": origin, "X-Forwarded-Host": forwarded_host}
-        assert login(c, headers=headers).status_code == status
-        assert c.post("/api/auth/logout", json={}, headers=headers).status_code == status
+@pytest.mark.parametrize("networks, peer", [((), FROM_PROXY), (PROXY_NET, FROM_PROXY),
+                                            (PROXY_NET, ("198.51.100.9", 5000))],
+                         ids=["no-trusted-proxies", "trusted-proxy", "other-peer"])
+@pytest.mark.parametrize("forwarded_host", ["evil.example", "mir.example.com", "evil.example, mir.example.com",
+                                            "testserver", ""])
+def test_forwarded_host_is_never_read(mir_db, tmp_path, clock, sleeps, networks, peer, forwarded_host):
+    """Only Host (and MIR_ALLOWED_ORIGINS) decides; a client's X-Forwarded-Host changes nothing,
+    also when the connection comes from a trusted proxy (the Agent37 proxy does not set it)."""
+    with proxy_client(mir_db, tmp_path, clock, sleeps, networks, peer) as c:
+        for origin in ("https://evil.example", "https://mir.example.com"):
+            headers = {"Origin": origin, "X-Forwarded-Host": forwarded_host}
+            assert login(c, headers=headers).status_code == 403
+            assert c.post("/api/auth/logout", json={}, headers=headers).status_code == 403
+        same_host = {"Origin": "http://testserver", "X-Forwarded-Host": forwarded_host}
+        assert login(c, headers=same_host).status_code == 204
+        assert c.post("/api/auth/logout", json={}, headers=same_host).status_code == 204
 
 
-def test_forwarded_host_on_two_header_lines_takes_the_last(mir_db, tmp_path, clock, sleeps):
+def test_forwarded_host_on_two_header_lines_is_ignored(mir_db, tmp_path, clock, sleeps):
     lines = [("X-Forwarded-Host", "evil.example"), ("X-Forwarded-Host", "mir.example.com")]
     with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
         assert login(c, headers=[("Origin", "https://evil.example"), *lines]).status_code == 403
-        assert login(c, headers=[("Origin", "https://mir.example.com"), *lines]).status_code == 204
+        assert login(c, headers=[("Origin", "https://mir.example.com"), *lines]).status_code == 403
+        assert login(c, headers=[("Origin", "http://testserver"), *lines]).status_code == 204
 
 
-def test_trusted_proxy_without_forwarded_host_uses_host(mir_db, tmp_path, clock, sleeps):
-    with proxy_client(mir_db, tmp_path, clock, sleeps) as c:
-        assert login(c, headers={"Origin": "http://testserver"}).status_code == 204
-
-
-@pytest.mark.parametrize("networks, peer", [((), FROM_PROXY), (PROXY_NET, ("198.51.100.9", 5000))],
-                         ids=["no-trusted-proxies", "other-peer"])
-def test_forwarded_host_ignored_from_untrusted_peer(mir_db, tmp_path, clock, sleeps, networks, peer):
-    with proxy_client(mir_db, tmp_path, clock, sleeps, networks, peer) as c:
-        forged = {"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example"}
+def test_rewritten_host_needs_allowed_origins(mir_db, tmp_path, clock, sleeps):
+    """Agent37: the proxy rewrites Host to an internal address and sends no X-Forwarded-Host.
+    Only MIR_ALLOWED_ORIGINS lets the public address in; a forged X-Forwarded-Host never does."""
+    settings = make_settings(mir_db, tmp_path, trusted_proxies=PROXY_NET, allowed_origins=("https://mir.example.com",))
+    with TestClient(build_app(settings, clock, sleeps), client=FROM_PROXY) as c:
+        internal = {"Host": "10.90.0.101:8000"}
+        assert login(c, headers={**internal, "Origin": "https://mir.example.com"}).status_code == 204
+        forged = {**internal, "Origin": "https://evil.example", "X-Forwarded-Host": "evil.example"}
         assert login(c, headers=forged).status_code == 403
-        ignored = {"Origin": "http://testserver", "X-Forwarded-Host": "evil.example"}
-        assert login(c, headers=ignored).status_code == 204
 
 
 def test_docs_need_login(client):
