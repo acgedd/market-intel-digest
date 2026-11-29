@@ -40,7 +40,7 @@ def record_auth(request: Request, event: str, ip: str, reason: str | None = None
 
 
 def debug_login_ip(request: Request, ip: str, key: str, what: str) -> None:
-    """MIR_DEBUG_LOGIN_IP=true only: print which IP a failed login is counted under, for the
+    """MIR_DEBUG_LOGIN_IP=true only: print which IP a failed (or locked-out) login is counted under, for the
     deployment check. Never the name or the password. Header values are cut short and quoted,
     because a client can put anything in them."""
     if not request.app.state.settings.debug_login_ip:

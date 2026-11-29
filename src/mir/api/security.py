@@ -47,7 +47,9 @@ def client_ip(request: Request) -> str:
     if len(values) != 1:
         return peer                  # missing, or added twice (one copy may come from the client)
     real = _ip(values[0])
-    return str(real) if real is not None else peer
+    if real is None or getattr(real, "scope_id", None):
+        return peer                  # not one plain IP (an IPv6 zone id like %eth0 is never a client's)
+    return str(real)
 
 
 def rate_limit_key(ip: str) -> str:
