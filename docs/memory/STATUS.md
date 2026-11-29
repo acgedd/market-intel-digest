@@ -10,9 +10,10 @@
 - 登入三行：第一次嘗試時使用者把三行貼進聊天，那組作廢（從沒寫進伺服器）。改用一次性小程式（scratchpad `set_server_login.py`，使用者在自己的 PowerShell 跑）產生新的三行，經 SSH stdin 送給伺服器 `~/mir/set-login.sh`、`~/mir/set_login.py` 寫入 `.env`（600），內容不顯示。伺服器指令紀錄確認沒有雜湊或 pepper。
 - 已通過：第 6 節（本機與公開網址都是 200/200/404/404/404/401）、7.1（連跑兩次同一 PID、只有 1 個伺服器）、9.1（自己的網址 401、別人的 403）、重開機測試（`~/.agent37/hooks/post-restart.sh` 呼叫 `~/mir/post-restart.sh`，重開後 10 秒內自動啟動，`boot-hook.log` 有成功紀錄）。
 - 代理實測（暫停伺服器、用臨時程式印標頭）：連線全部來自 `10.90.0.1`；`Host` 被改成內部的 `10.90.0.101:8000`，沒有 `X-Forwarded-Host`（所以 `MIR_ALLOWED_ORIGINS` 必須填）；代理**不設** `X-Forwarded-For`，使用者自己帶的會原樣傳進來；`X-Real-IP`、`CF-Connecting-IP` 由代理覆蓋成真實 IP（前面是 Cloudflare）。
-- 卡住：`TRUSTED_PROXIES` 目前留空。留空時所有人共用 `10.90.0.1` 的登入失敗次數（陌生人猜錯 5 次會讓 client 也被鎖 15 分鐘）；但現在的程式只看 `X-Forwarded-For`，填 `10.90.0.1` 反而能讓人假造 IP 繞過鎖定，所以**不能填**。要改程式讀可信代理的 `X-Real-IP`，等使用者決定。
-- 未確認：auto-sleep（閒置 900 秒）睡著後被叫醒時伺服器會不會自己起來。
-- 下一步：使用者決定 TRUSTED_PROXIES 做法；第 10 節 Mac Safari 驗收、10.1 指令由使用者自己跑。
+- 伺服器上 `TRUSTED_PROXIES` 目前留空（所有人共用 `10.90.0.1` 的登入失敗次數；舊程式只看 `X-Forwarded-For`，填了反而能被假造，所以不能填）。
+- 使用者決定（2026-11-29）：程式改讀可信代理的 `X-Real-IP`。分支 `feat/real-ip-proxy`（沒有 push）：`client_ip()` 只在連線來自 `TRUSTED_PROXIES`（環境變數，IP 或網段，預設空）時讀 `X-Real-IP`，`X-Forwarded-For` 一律不讀；缺、重複、格式不對、帶 zone id 就用代理 IP；`MIR_DEBUG_LOGIN_IP=true` 時登入失敗印出計數用的 IP（不印帳密）。部署文件：第 4、11.4 節改用 `uv` 的 Python 3.14；第 7 節寫 Agent37 開機檔；第 9 節 9-A 到 9-E 使用者操作的驗收（先留空、帶假標頭、判讀表、通過才設）；新增 10.3 睡眠與重開機測試（使用者操作，記等待時間）。reviewer 審查：沒有阻擋問題，已修 M1（IPv6 的「我的 IP」）、M2、L2（zone id）、L4（看新增的那一行）；L1（`X-Forwarded-Host` 設了 TRUSTED_PROXIES 後可由用戶端帶入，reviewer 評估瀏覽器無實際風險）等使用者決定；L3（`::ffff:` 形式的代理位址會不被信任，失敗時是安全的一方）沒改。
+- 新部署包（首次上線用，遮蔽 18 篇同前）：見下一行；舊包改名 `dist\mir-bundle-59a4204-deployed.tar.gz`（就是現在伺服器上的版本）。
+- 下一步（使用者）：把新版裝到伺服器（照第 11 節更新，或照首次上線重來；伺服器目前沒有 client 資料，只有測試）；第 9 節 9-A 到 9-E；第 10 節 Safari 驗收、10.1、10.3。
 
 ## 2026-11-28 團隊作業（完成，已 push）
 

@@ -289,9 +289,10 @@ def _request_from(peer: str, settings, raw_headers: list[tuple[str, str]]):
     [("X-Real-IP", "not-an-ip")],                             # garbage
     [("X-Real-IP", "203.0.113.7, 203.0.113.8")],              # a list is not one IP
     [("X-Real-IP", "203.0.113.7:4444")],                      # with a port
+    [("X-Real-IP", "fe80::1%eth0")],                          # IPv6 zone id
     [("X-Real-IP", "203.0.113.7"), ("X-Real-IP", "203.0.113.8")],   # sent twice
     [("X-Forwarded-For", "203.0.113.7")],                     # only the header that is never read
-], ids=["missing", "empty", "garbage", "list", "port", "twice", "forwarded-for-only"])
+], ids=["missing", "empty", "garbage", "list", "port", "zone-id", "twice", "forwarded-for-only"])
 def test_bad_real_ip_falls_back_to_the_proxy(mir_db, tmp_path, raw_headers):
     from mir.api.security import client_ip
     settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
