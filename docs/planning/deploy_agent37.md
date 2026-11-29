@@ -271,7 +271,7 @@ Agent37 的系統 Python 是 3.11（`python3`），套件是在 3.14 測的，�
 
 ### 5.3 每一個欄位
 
-`.env` 一共 11 個欄位。「保持原樣」是指範本已經寫好，不要動。
+`.env` 一共 12 個欄位。「保持原樣」是指範本已經寫好，不要動。
 
 | 欄位 | 是什麼 | 首次上線怎麼填 |
 | --- | --- | --- |
@@ -282,7 +282,8 @@ Agent37 的系統 Python 是 3.11（`python3`），套件是在 3.14 測的，�
 | `DOCS_ENABLED` | 要不要開 API 說明頁（`/docs`） | `false`，保持原樣。不要清空：清空等於打開 |
 | `MIR_DB_PATH` | 報告資料庫 | 保持原樣 `~/mir/data/mir.db`。檔案不在，伺服器不啟動 |
 | `MIR_AUTH_DB_PATH` | 登入資料庫，伺服器自己建立 | 保持原樣 `~/mir/data/auth.db` |
-| `TRUSTED_PROXIES` | 伺服器相信哪些代理帶來的來源資訊 | 先留空。第 9 節確認後才決定 |
+| `TRUSTED_PROXIES` | 伺服器相信哪些代理帶來的 `X-Real-IP`（登入鎖定用的來源 IP） | 先留空。第 9 節驗收通過後才填 |
+| `MIR_DEBUG_LOGIN_IP` | 登入失敗時在 `server.log` 印出計數用的 IP（除錯用） | `false`，保持原樣。只在第 9 節驗收時暫時改成 `true` |
 | `MIR_ALLOWED_ORIGINS` | 除了主機名稱相同之外，另外允許登入和存檔的網址 | **填 Agent37 給的公開網址**，例如 `https://xxx.agent37.example`。看第 9.1 節 |
 | `MIR_WEB_DIST` | 網頁檔案的資料夾 | 保持原樣 `~/mir/web/dist`。缺檔案，伺服器不啟動；清空則沒有網頁 |
 | `MIR_TOPIC_NAMES` | 主題中文名稱的檔案 | 保持原樣 `~/mir/data/topic_names.json`。路徑錯或檔案壞，伺服器不啟動 |
