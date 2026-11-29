@@ -39,6 +39,22 @@ def record_auth(request: Request, event: str, ip: str, reason: str | None = None
         print(f"[api] 登入事件 {event} 寫不進 mir.db 的動態紀錄，已保留在 auth.db 的 auth_events", file=sys.stderr)
 
 
+def debug_login_ip(request: Request, ip: str, key: str, what: str) -> None:
+    """MIR_DEBUG_LOGIN_IP=true only: print which IP a failed login is counted under, for the
+    deployment check. Never the name or the password. Header values are cut short and quoted,
+    because a client can put anything in them."""
+    if not request.app.state.settings.debug_login_ip:
+        return
+    peer = request.client.host if request.client else "unknown"
+
+    def header(name: str) -> str:
+        return repr(", ".join(request.headers.getlist(name))[:100])
+
+    print(f"[api] MIR_DEBUG_LOGIN_IP {what}：計數用的 IP={ip}（計數鍵={key}，連線來源={peer}，"
+          f"收到的 X-Real-IP={header('x-real-ip')}，收到的 X-Forwarded-For={header('x-forwarded-for')}）",
+          file=sys.stderr)
+
+
 def _credentials_ok(settings, username: str, password: str) -> bool:
     # Always run the slow hash, even for a wrong name, so timing does not reveal the name.
     password_ok = verify_password(password, settings.admin_password_hash)
@@ -74,11 +90,13 @@ async def login(body: LoginBody, request: Request) -> Response:
     async with _one_at_a_time(app, key):
         retry = await run_in_threadpool(store.lock_retry_after, key)
         if retry:
+            debug_login_ip(request, ip, key, "鎖定中仍嘗試登入")
             await run_in_threadpool(record_auth, request, EVENT_LOCKED, ip, "鎖定中仍嘗試登入")
             raise HTTPException(status_code=429, headers={"Retry-After": str(retry)},
                                 detail=f"登入失敗太多次，請 {(retry + 59) // 60} 分鐘後再試")
 
         if not await run_in_threadpool(_credentials_ok, s, body.username, body.password):
+            debug_login_ip(request, ip, key, "登入失敗")
             locked = await run_in_threadpool(store.record_attempt, key, False)
             await run_in_threadpool(record_auth, request, EVENT_LOGIN_FAIL, ip, WRONG_LOGIN)
             if locked:

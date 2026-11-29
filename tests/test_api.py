@@ -233,29 +233,99 @@ def test_success_resets_failure_count(client):
     assert login(client).status_code == 204          # 4 + 4 failures, but a success in between
 
 
-def test_forged_forwarded_for_ignored_without_trusted_proxy(client):
-    """Addition C: no TRUSTED_PROXIES, so a new fake X-Forwarded-For on every try changes nothing."""
+def test_forged_forwarding_headers_ignored_without_trusted_proxy(client):
+    """Addition C: no TRUSTED_PROXIES, so new fake X-Real-IP and X-Forwarded-For on every try change nothing."""
     for i in range(5):
-        r = login(client, password="wrong-password-123", headers={"X-Forwarded-For": f"203.0.113.{i}"})
+        r = login(client, password="wrong-password-123",
+                  headers={"X-Real-IP": f"203.0.113.{i}", "X-Forwarded-For": f"198.51.100.{i}"})
         assert r.status_code == 401
-    r = login(client, headers={"X-Forwarded-For": "198.51.100.77"})
+    r = login(client, headers={"X-Real-IP": "203.0.113.77", "X-Forwarded-For": "198.51.100.77"})
     assert r.status_code == 429
 
 
-def test_forwarded_for_used_only_from_trusted_proxy(mir_db, tmp_path, clock, sleeps):
+def test_real_ip_used_only_from_trusted_proxy(mir_db, tmp_path, clock, sleeps):
     settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
     app = build_app(settings, clock, sleeps)
     with TestClient(app, client=("10.0.0.5", 5000)) as via_proxy:
         for _ in range(5):
-            login(via_proxy, password="wrong-password-123", headers={"X-Forwarded-For": "203.0.113.7"})
-        assert login(via_proxy, headers={"X-Forwarded-For": "203.0.113.7"}).status_code == 429
+            login(via_proxy, password="wrong-password-123", headers={"X-Real-IP": "203.0.113.7"})
+        assert login(via_proxy, headers={"X-Real-IP": "203.0.113.7"}).status_code == 429
         # another real client behind the same proxy is not locked
-        assert login(via_proxy, headers={"X-Forwarded-For": "203.0.113.8"}).status_code == 204
-    # a connection that is not from the proxy: its header is ignored, its own IP counts
+        assert login(via_proxy, headers={"X-Real-IP": "203.0.113.8"}).status_code == 204
+    # a connection that is not from the proxy: its headers are ignored, its own IP counts
     with TestClient(app, client=("198.51.100.9", 5000)) as direct:
         for i in range(5):
-            login(direct, password="wrong-password-123", headers={"X-Forwarded-For": f"203.0.113.{100 + i}"})
-        assert login(direct, headers={"X-Forwarded-For": "203.0.113.200"}).status_code == 429
+            login(direct, password="wrong-password-123",
+                  headers={"X-Real-IP": f"203.0.113.{100 + i}", "X-Forwarded-For": f"192.0.2.{i}"})
+        assert login(direct, headers={"X-Real-IP": "203.0.113.200"}).status_code == 429
+
+
+def test_forwarded_for_never_used_even_from_trusted_proxy(mir_db, tmp_path, clock, sleeps):
+    """The Agent37 proxy passes a client's own X-Forwarded-For through, so it must not pick the IP."""
+    settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
+    app = build_app(settings, clock, sleeps)
+    with TestClient(app, client=("10.0.0.5", 5000)) as c:
+        for i in range(5):   # same real client, a new fake X-Forwarded-For every time
+            login(c, password="wrong-password-123",
+                  headers={"X-Real-IP": "203.0.113.7", "X-Forwarded-For": f"192.0.2.{i}"})
+        assert login(c, headers={"X-Real-IP": "203.0.113.7", "X-Forwarded-For": "192.0.2.99"}).status_code == 429
+        # X-Forwarded-For alone (no X-Real-IP): counted under the proxy, not the header
+        assert login(c, headers={"X-Forwarded-For": "192.0.2.50"}).status_code == 204
+
+
+def _request_from(peer: str, settings, raw_headers: list[tuple[str, str]]):
+    """A stand-in request with only what client_ip() reads."""
+    from types import SimpleNamespace
+
+    from starlette.datastructures import Headers
+    return SimpleNamespace(client=SimpleNamespace(host=peer),
+                           app=SimpleNamespace(state=SimpleNamespace(settings=settings)),
+                           headers=Headers(raw=[(k.lower().encode(), v.encode()) for k, v in raw_headers]))
+
+
+@pytest.mark.parametrize("raw_headers", [
+    [],                                                       # missing
+    [("X-Real-IP", "")],                                      # empty
+    [("X-Real-IP", "not-an-ip")],                             # garbage
+    [("X-Real-IP", "203.0.113.7, 203.0.113.8")],              # a list is not one IP
+    [("X-Real-IP", "203.0.113.7:4444")],                      # with a port
+    [("X-Real-IP", "203.0.113.7"), ("X-Real-IP", "203.0.113.8")],   # sent twice
+    [("X-Forwarded-For", "203.0.113.7")],                     # only the header that is never read
+], ids=["missing", "empty", "garbage", "list", "port", "twice", "forwarded-for-only"])
+def test_bad_real_ip_falls_back_to_the_proxy(mir_db, tmp_path, raw_headers):
+    from mir.api.security import client_ip
+    settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.0.0.0/8"),))
+    assert client_ip(_request_from("10.0.0.5", settings, raw_headers)) == "10.0.0.5"
+
+
+def test_real_ip_accepted_only_inside_trusted_network(mir_db, tmp_path):
+    from mir.api.security import client_ip
+    settings = make_settings(mir_db, tmp_path, trusted_proxies=(ipaddress.ip_network("10.90.0.1/32"),))
+    assert client_ip(_request_from("10.90.0.1", settings, [("X-Real-IP", " 203.0.113.7 ")])) == "203.0.113.7"
+    assert client_ip(_request_from("10.90.0.1", settings, [("X-Real-IP", "2001:DB8::1")])) == "2001:db8::1"
+    assert client_ip(_request_from("10.90.0.2", settings, [("X-Real-IP", "203.0.113.7")])) == "10.90.0.2"
+    no_proxies = make_settings(mir_db, tmp_path)
+    assert client_ip(_request_from("10.90.0.1", no_proxies, [("X-Real-IP", "203.0.113.7")])) == "10.90.0.1"
+
+
+def test_debug_login_ip_log(mir_db, tmp_path, clock, sleeps, capsys):
+    """MIR_DEBUG_LOGIN_IP: a failed login prints the IP it is counted under; never the name or password."""
+    nets = (ipaddress.ip_network("10.0.0.0/8"),)
+    quiet = build_app(make_settings(mir_db, tmp_path, trusted_proxies=nets), clock, sleeps)
+    with TestClient(quiet, client=("10.0.0.5", 5000)) as c:
+        login(c, password="wrong-password-123", headers={"X-Real-IP": "203.0.113.7"})
+    assert "MIR_DEBUG_LOGIN_IP" not in capsys.readouterr().err
+
+    loud = build_app(make_settings(mir_db, tmp_path, trusted_proxies=nets, debug_login_ip=True), clock, sleeps)
+    with TestClient(loud, client=("10.0.0.5", 5000)) as c:
+        assert login(c, password="wrong-password-123",
+                     headers={"X-Real-IP": "203.0.113.9", "X-Forwarded-For": "192.0.2.1"}).status_code == 401
+        err = capsys.readouterr().err
+        assert "計數用的 IP=203.0.113.9" in err and "計數鍵=203.0.113.9" in err and "連線來源=10.0.0.5" in err
+        assert "'192.0.2.1'" in err                                  # shown, but not used
+        assert TEST_USER not in err and "wrong-password-123" not in err and TEST_PASSWORD not in err
+        assert login(c, headers={"X-Real-IP": "203.0.113.9"}).status_code == 204
+        assert "MIR_DEBUG_LOGIN_IP" not in capsys.readouterr().err  # success: nothing printed
 
 
 def test_parallel_wrong_logins_cannot_pass_the_limit(client):
@@ -281,9 +351,9 @@ def test_ipv6_address_rotation_still_locked(mir_db, tmp_path, clock, sleeps):
     app = build_app(settings, clock, sleeps)
     with TestClient(app, client=("10.0.0.5", 5000)) as c:
         for i in range(5):
-            login(c, password="wrong-password-123", headers={"X-Forwarded-For": f"2001:db8::{i + 1:x}"})
-        assert login(c, headers={"X-Forwarded-For": "2001:db8::abcd"}).status_code == 429
-        assert login(c, headers={"X-Forwarded-For": "2001:db8:1::1"}).status_code == 204   # another /64
+            login(c, password="wrong-password-123", headers={"X-Real-IP": f"2001:db8::{i + 1:x}"})
+        assert login(c, headers={"X-Real-IP": "2001:db8::abcd"}).status_code == 429
+        assert login(c, headers={"X-Real-IP": "2001:db8:1::1"}).status_code == 204   # another /64
 
 
 def test_global_failures_only_slow_down(mir_db, tmp_path, clock, sleeps):
@@ -292,9 +362,9 @@ def test_global_failures_only_slow_down(mir_db, tmp_path, clock, sleeps):
     app = build_app(settings, clock, sleeps)
     with TestClient(app, client=("10.0.0.5", 5000)) as c:
         for i in range(50):
-            login(c, password="wrong-password-123", headers={"X-Forwarded-For": f"203.0.{i // 4}.{i % 4 + 1}"})
+            login(c, password="wrong-password-123", headers={"X-Real-IP": f"203.0.{i // 4}.{i % 4 + 1}"})
         assert sleeps == []
-        assert login(c, headers={"X-Forwarded-For": "198.51.100.1"}).status_code == 204
+        assert login(c, headers={"X-Real-IP": "198.51.100.1"}).status_code == 204
         assert sleeps == [2.0]
 
 
@@ -354,7 +424,8 @@ def test_refuses_to_start_without_login_settings(missing):
     ({"MIR_SESSION_PEPPER": "short"}, "太短"),
     ({"COOKIE_SECURE": "maybe"}, "COOKIE_SECURE"),
     ({"DOCS_ENABLED": "sometimes"}, "DOCS_ENABLED"),
-    ({"TRUSTED_PROXIES": "not-an-ip"}, "TRUSTED_PROXIES")])
+    ({"TRUSTED_PROXIES": "not-an-ip"}, "TRUSTED_PROXIES"),
+    ({"MIR_DEBUG_LOGIN_IP": "verbose"}, "MIR_DEBUG_LOGIN_IP")])
 def test_refuses_bad_settings(env_change, word):
     """8."""
     with pytest.raises(ApiConfigError, match=word):
@@ -364,6 +435,8 @@ def test_refuses_bad_settings(env_change, word):
 def test_settings_defaults_are_safe():
     s = load_api_settings(dict(LOGIN_ENV))
     assert s.cookie_secure is True and s.docs_enabled is True and s.trusted_proxies == ()
+    assert s.debug_login_ip is False
+    assert load_api_settings({**LOGIN_ENV, "MIR_DEBUG_LOGIN_IP": "true"}).debug_login_ip is True
     assert s.session_idle_seconds == 12 * HOUR and s.session_max_seconds == 7 * 24 * HOUR
     s = load_api_settings({**LOGIN_ENV, "COOKIE_SECURE": "false", "DOCS_ENABLED": "false",
                            "TRUSTED_PROXIES": "127.0.0.1, 10.0.0.0/8"})

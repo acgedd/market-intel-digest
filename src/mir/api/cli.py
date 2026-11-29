@@ -192,8 +192,10 @@ def _serve(args) -> int:
         print("COOKIE_SECURE=false：只適合本機 http 開發。部署到 Agent37 時一定要設成 true。")
     if args.host != LOCAL_HOST:
         print(f"注意：API 聽 {args.host}，本機以外的電腦也連得到。開發時請用 {LOCAL_HOST}。")
-    # proxy_headers=False: uvicorn must not rewrite the client IP from X-Forwarded-For;
-    # the API decides itself, and only for TRUSTED_PROXIES.
+    if settings.debug_login_ip:
+        print("MIR_DEBUG_LOGIN_IP=true：登入失敗時紀錄會印出計數用的 IP（除錯用，驗收完改回 false）。")
+    # proxy_headers=False: uvicorn must not rewrite the client IP from forwarding headers;
+    # the API decides itself (X-Real-IP, and only from TRUSTED_PROXIES).
     uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False, server_header=False,
                 log_level="info")
     return 0

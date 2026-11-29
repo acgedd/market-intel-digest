@@ -32,20 +32,22 @@ def _trusted(value: str, networks: tuple[IpNetwork, ...]) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    """The connection's IP. X-Forwarded-For is used only when the connection comes from a
-    TRUSTED_PROXIES address (addition C); then the right-most hop that is not a trusted proxy
-    is the client. Without trusted proxies a forged header changes nothing."""
+    """The IP the login limit counts. Normally the connection's own IP.
+
+    Only when the connection comes from a TRUSTED_PROXIES address is X-Real-IP read: the Agent37
+    proxy overwrites that header with the real client IP. X-Forwarded-For is never read: that proxy
+    passes a client's own X-Forwarded-For through unchanged, so it could be forged. A missing,
+    repeated or malformed X-Real-IP falls back to the proxy's IP. Without trusted proxies, or from
+    any other address, every forwarding header is ignored."""
     peer = request.client.host if request.client else "unknown"
     networks = request.app.state.settings.trusted_proxies
     if not networks or not _trusted(peer, networks):
         return peer
-    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
-    for hop in reversed(hops):
-        if _ip(hop) is None:
-            return peer              # garbage in the header: do not trust any of it
-        if not _trusted(hop, networks):
-            return hop
-    return hops[0] if hops else peer
+    values = request.headers.getlist("x-real-ip")
+    if len(values) != 1:
+        return peer                  # missing, or added twice (one copy may come from the client)
+    real = _ip(values[0])
+    return str(real) if real is not None else peer
 
 
 def rate_limit_key(ip: str) -> str:
