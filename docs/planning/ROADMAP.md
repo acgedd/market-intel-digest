@@ -1,7 +1,7 @@
 # 開發進度表
 
-最後更新時間：2026-11-28 19:30
-目前在做什麼：首次上線部署包已產生並通過檢查（`dist/mir-bundle.tar.gz`，commit `fe8708f`）；首次上線清單在 `docs/planning/deploy_agent37.md`；等使用者在 Agent37 上線（s25、s26）。
+最後更新時間：2026-11-29 下午
+目前在做什麼：Agent37 已上線。伺服器跑 commit `acd3478`（部署包 sha256 `03da7db8…892d`）；`feat/real-ip-proxy` 已 merge 進 main，merge 後 main 是 `d80927a`（之後只多記錄用的文件 commit）。兩者差異只有文件，程式相同。等使用者做部署文件第 9 節（X-Real-IP 偽造測試）、第 10 節、10.1、10.3。
 
 步驟內容依 `docs/planning/PROMPTS_ClaudeCode.html`；產品範圍依 `ROADMAP_市場情資自動化系統_v2.md`。
 
@@ -23,9 +23,9 @@
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
 | s24 | PWA | 未開始 | 未指定 | | manifest、圖示、service worker |
-| s25 | 開 Agent37 沙盒 | 未開始 | 使用者 | | 使用者自己操作 |
+| s25 | 開 Agent37 沙盒 | 完成 | 使用者 | | 執行個體 `8i5z93vsk3`（mir-newsletter） |
 | n3 | 部署前資安修正 | 完成 | deploy、s21-backend | `055ad4c` | 對外網址讀不到 .env、資料庫、上傳檔、output（`81d3788`）；斜線 404（`cf51ff1`）；登入 Origin 檢查、編號上限、數字截短、每篇原文上限（`055ad4c`）；都經審查。DNS rebinding 延到 s20，見下方資安待辦 |
-| s26 | 部署到 Agent37 | 進行中 | 使用者（上線）；deploy（準備完成） | `db48fa6` | 準備已審查並 merge：正式模式、打包與驗證腳本（含資料庫副本 migrate）、deploy_agent37.md（更新防呆、Safari 驗收清單）；等使用者上線 |
+| s26 | 部署到 Agent37 | 進行中 | 使用者（上線）；deploy（準備完成） | `d80927a` | 已上線：伺服器跑 `acd3478`（2026-11-29 Claude 照首次上線流程重裝，自檢通過）；merge 後 main 是 `d80927a`，差異只有文件。等使用者驗收：部署文件第 9 節、第 10 節、10.1、10.3 |
 | s27 | 階段 2 驗收 | 未開始 | 未指定 | | 依路線圖完成標準逐條檢查 |
 
 ## 階段 3
@@ -76,7 +76,7 @@
 | 登入、登出沒有來源檢查（WebKit 實測：別的網站可鎖住 client 的 IP 15 分鐘、可強制登出） | 完成：Origin 檢查，不符回 403、不計入鎖定（`4802d51`，審查通過，merge `055ad4c`） | 完成 |
 | 數字原句截短可能切在別的數字中間（「1,500億美元」→「…500億美元」） | 完成：數字整段保留或丟掉，詳細頁與匯出共用（`a9ed33c`、`97b502b`、`a40deb0`，merge `055ad4c`） | 完成 |
 | `GET /api/activity?before_id=<超大數字>` 回 500；`after_id`、`Last-Event-ID` 可能同類 | 完成：同規則 422，無效 `Last-Event-ID` 忽略（`f47cc21`，merge `055ad4c`） | 完成 |
-| `client_ip` 只讀第一行 X-Forwarded-For；代理若另加一行而不是接在後面，用戶端偽造的值可能被採用 | 完成：實測 Agent37 代理不設 X-Forwarded-For（用戶端帶的原樣傳入）、會覆蓋 X-Real-IP。改成只讀可信代理的 X-Real-IP，X-Forwarded-For 一律不讀；`MIR_DEBUG_LOGIN_IP` 除錯日誌；部署文件第 9 節驗收步驟（分支 `feat/real-ip-proxy`） | 使用者照部署文件第 9 節驗收通過才設 `TRUSTED_PROXIES` |
+| `client_ip` 只讀第一行 X-Forwarded-For；代理若另加一行而不是接在後面，用戶端偽造的值可能被採用 | 完成：實測 Agent37 代理不設 X-Forwarded-For（用戶端帶的原樣傳入）、會覆蓋 X-Real-IP。改成只讀可信代理的 X-Real-IP，X-Forwarded-For 一律不讀；`MIR_DEBUG_LOGIN_IP` 除錯日誌；部署文件第 9 節驗收步驟（`b96f0e5`、`ed34ff2`，已 merge 進 main） | 使用者照部署文件第 9 節驗收通過才設 `TRUSTED_PROXIES` |
 | 寫入 API 沒登入但 body 壞掉時回 422／400，不是 401；沒有 body 大小上限 | 不會寫入資料；大小上限要看代理設定 | 部署時確認代理的上限，s23 前再評估 |
 | PDF 子程序沒有作業系統層級的記憶體上限 | 未處理，目前靠解壓上限與逾時 | 部署到 Linux 後可用 `resource` 設上限，s23 排程時評估 |
 | 檢查備註的「重寫失敗：{例外訊息}」沒有長度限制，例外訊息可能帶一小段模型輸出（推測，未驗證） | 未處理 | 待使用者決定 |
