@@ -111,6 +111,8 @@
 - 每次 `403` 都在伺服器日誌印一行警告（含路徑和收到的 Origin，不含 cookie）。
 - 本機開發用 Vite 轉發（`changeOrigin: false`），`Host` 和 `Origin` 都是 `127.0.0.1:5173`，不用設定。
 - 登入、登出：s21 當時沒有改。2026-11-28 使用者決定也檢查 `Origin`：有 `Origin` 標頭就用第 3 項同一個比對函式，不通過回 `403`，而且在驗證密碼之前，不算登入失敗次數。沒有 `Origin` 就照舊處理。不要求 `X-MIR-Request`，不看 `Referer`。
+> 2026-11-29 更新：這裡寫的 X-Forwarded-For／X-Forwarded-Host 做法已被取代。現在只讀可信代理的 `X-Real-IP`，`X-Forwarded-For`、`X-Forwarded-Host` 一律不讀（見 `docs/memory/DECISIONS.md` 2026-11-29）。
+
 - 比對用的主機：平常是 `Host`。連線來源在 `TRUSTED_PROXIES` 清單裡，而且有 `X-Forwarded-Host`（代理記下的原始主機名稱）時，改用它；有多個值時取最右邊那個（我們的代理寫的）。寫入路由和登入、登出共用這個規則。
 
 **之後前端送寫入請求時必須：**

@@ -345,6 +345,8 @@ A. **本機開發不用 CORS**：s17 的 Vite 設定把 `/api` 轉發到後端�
 
 B. **Cookie 的 Secure**：`.env` 的 `COOKIE_SECURE`。本機 `false`、部署 `true`。程式預設 `true`（忘了設時偏安全）；部署步驟要提醒設成 `true`。
 
+> 2026-11-29 更新：這裡寫的 X-Forwarded-For／X-Forwarded-Host 做法已被取代。現在只讀可信代理的 `X-Real-IP`，`X-Forwarded-For`、`X-Forwarded-Host` 一律不讀（見 `docs/memory/DECISIONS.md` 2026-11-29）。
+
 C. **真實 IP**：`.env` 的 `TRUSTED_PROXIES`（逗號分隔的 IP 或網段，例如 `127.0.0.1,10.0.0.0/8`）。只有連線來源 IP 在這個清單裡時，才從 `X-Forwarded-For` 由右往左找第一個不在清單裡的 IP 當真實 IP；沒設定或來源不在清單裡，一律用連線 IP。測試：沒設定信任 proxy 時，每次換一個偽造的 `X-Forwarded-For` 還是會被鎖。
 
 D. **時間格式**：API 回傳的時間一律 ISO 8601 並帶時區（UTC，結尾 `Z`，例如 `2026-11-25T11:02:03Z`）。只有日期、沒有時間的欄位（`published_at`）回 `YYYY-MM-DD`。`date_field=found` 的日期篩選以 UTC 日界計算。
