@@ -132,3 +132,5 @@
 
 | 2026-11-29 | 程式完全不讀 `X-Forwarded-Host`（設了 `TRUSTED_PROXIES` 也不讀），來源檢查只靠 `Host` 與 `MIR_ALLOWED_ORIGINS`；測試確認用戶端帶假的 `X-Forwarded-Host` 不影響結果 | 使用者決定。實測 Agent37 代理不設這個標頭，設了 `TRUSTED_PROXIES` 後它的值只可能來自用戶端；部署靠 `MIR_ALLOWED_ORIGINS` 就夠 |
 | 2026-11-29 | 登入鎖定改讀可信代理的 `X-Real-IP`（只在連線來自 `TRUSTED_PROXIES` 時，預設空）；`X-Forwarded-For` 一律不讀；`MIR_DEBUG_LOGIN_IP` 除錯日誌；`TRUSTED_PROXIES` 由使用者照部署文件第 9 節驗收通過才設 | 使用者決定。實測 Agent37 代理會蓋掉 `X-Real-IP`、但原樣傳入用戶端的 `X-Forwarded-For` |
+| 2026-11-29 | 以後連 Agent37（API 或 SSH）之前一律先問使用者；伺服器上的舊版備份保留到使用者說可以才刪 | 使用者決定。環境裡有 key 不代表每次都授權連線 |
+| 2026-11-29 | `set_server_login.py`、`set-login.sh` 要放進專案（例如 `scripts/`），排在伺服器驗收完成之後；密碼只由使用者在自己電腦輸入或產生，不顯示、不寫進檔案或紀錄；要有測試、reviewer 審；不加進部署包 key 掃描的例外 | 使用者決定 |
