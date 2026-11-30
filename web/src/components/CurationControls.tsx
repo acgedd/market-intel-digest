@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../lib/api";
-import type { Curation, CurationWriteResult, Decision } from "../lib/types";
+import { LIBRARIES } from "../lib/curateFilters";
+import { CATEGORIES } from "../lib/reportFilters";
+import type { Curation, CurationWriteResult, Decision, Library, ReportCuration } from "../lib/types";
+import { ManualMark } from "./ManualMark";
 
 /**
  * 挑選與歸類 controls for one report: 採用 / 不採用 / 未決定 buttons plus the 文件庫 and 子資料夾 selects.
@@ -11,11 +14,10 @@ import type { Curation, CurationWriteResult, Decision } from "../lib/types";
 export const EXCLUDED_NOTE = "已被系統排除，不能採用";
 export const BUSY_NOT_SAVED = "系統忙碌（可能正在跑品質檢查），這次沒有儲存，請稍後再試";
 export const AUTO = "auto";
+const INTERNAL: Library = "Internal Insight";
 
-const LIBRARY_OPTIONS = ["Public source", "Internal Insight"] as const;
-const CATEGORY_OPTIONS = ["Market Trend", "Competitors", "Technology", "Exhibition"] as const;
-
-const DECISIONS: { value: Decision; label: string }[] = [
+// Button wording (採用), not the filter wording (已採用) of curateFilters.ts.
+const DECISION_BUTTONS: { value: Decision; label: string }[] = [
   { value: "adopted", label: "採用" },
   { value: "rejected", label: "不採用" },
   { value: "undecided", label: "未決定" },
@@ -31,6 +33,11 @@ export interface CurationControlsProps {
   compact?: boolean;
   /** Called after the server saved a change, with the new state from the response. */
   onSaved?: (curation: Curation) => void;
+  /**
+   * Called when a save failed (not for a 401: the app goes to the login page). It is also called when the
+   * failure arrives after the row was left or removed, so a parent can still show it.
+   */
+  onError?: (reportId: number, message: string) => void;
 }
 
 interface Status {
@@ -48,18 +55,39 @@ function failureMessage(err: unknown): string {
   return "發生未預期的錯誤";
 }
 
-export function CurationControls({ reportId, curation, reportStatus, compact = false, onSaved }: CurationControlsProps) {
+function sameState(a: Curation, b: Curation): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export function CurationControls({
+  reportId,
+  curation,
+  reportStatus,
+  compact = false,
+  onSaved,
+  onError,
+}: CurationControlsProps) {
   const [local, setLocal] = useState({ from: curation, value: curation });
   const [status, setStatus] = useState<Status>(IDLE(reportId));
   const idRef = useRef(reportId);
+  const seq = useRef(0); // one number per save; a stale answer has an old number
   const mounted = useRef(true);
+  const latest = useRef({ onSaved, onError, value: local.value });
   idRef.current = reportId;
+  latest.current = { onSaved, onError, value: local.value };
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      seq.current++;
     };
   }, []);
+  // another report: forget any save of the old one, so `saving` cannot stay true
+  useEffect(() => {
+    seq.current++;
+    setStatus(IDLE(reportId));
+  }, [reportId]);
 
   // follow the parent when it hands us a new state (new report, reload)
   let value = local.value;
@@ -72,27 +100,42 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
   const excluded = reportStatus === "excluded";
   const internalOnly = value.internal_only;
 
+  /** The server may have saved even though the answer never came: ask it, and follow it. */
+  const resync = (requestId: number, mine: number) => {
+    apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`)
+      .then((data) => {
+        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
+        if (sameState(data.curation, latest.current.value)) return;
+        setLocal((p) => ({ from: p.from, value: data.curation }));
+        latest.current.onSaved?.(data.curation);
+      })
+      .catch((err) => console.error("[curation]", requestId, "resync failed", err));
+  };
+
   const save = (path: string, body: Record<string, unknown>) => {
     const requestId = reportId;
+    const mine = ++seq.current;
     setStatus({ id: requestId, saving: true, error: null, warnings: [] });
     apiFetch<CurationWriteResult>(`/api/reports/${requestId}/${path}`, { method: "PUT", json: body })
       .then((res) => {
         // the user moved to another report (or left) while this was saving: drop the answer
-        if (!mounted.current || idRef.current !== requestId) return;
-        setLocal({ from: curation, value: res.curation });
+        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
+        setLocal((p) => ({ from: p.from, value: res.curation }));
         setStatus({ id: requestId, saving: false, error: null, warnings: res.warnings });
         for (const w of res.warnings) console.warn("[curation]", requestId, w);
-        onSaved?.(res.curation);
+        latest.current.onSaved?.(res.curation);
       })
       .catch((err) => {
-        if (!mounted.current || idRef.current !== requestId) return;
         if (err instanceof ApiError && err.status === 401) {
-          setStatus(IDLE(requestId)); // the auth provider goes to /login
+          if (mounted.current && seq.current === mine) setStatus(IDLE(requestId)); // the auth provider goes to /login
           return;
         }
         const message = failureMessage(err);
         console.error("[curation]", requestId, path, message);
+        latest.current.onError?.(requestId, message);
+        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
         setStatus({ id: requestId, saving: false, error: message, warnings: [] });
+        if (err instanceof ApiError && err.status === 0) resync(requestId, mine);
       });
   };
 
@@ -106,15 +149,26 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
     save("classification", { [field]: picked === AUTO ? null : picked });
   };
 
-  const btn = "px-2.5 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-50";
+  // An internal-only report is always Internal Insight: never offer or show Public source for it.
+  const library = internalOnly
+    ? {
+        value: INTERNAL,
+        auto: INTERNAL,
+        user: value.library.user === null ? null : INTERNAL,
+      }
+    : value.library;
+  const libraryOptions: readonly string[] = internalOnly ? [INTERNAL] : LIBRARIES;
+
+  const btn =
+    "px-2.5 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60";
   const select =
-    "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-wait disabled:opacity-60";
+    "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 aria-disabled:cursor-wait aria-disabled:opacity-60";
 
   return (
     <div data-testid="curation-controls" data-report-id={reportId} className={compact ? "space-y-1.5" : "space-y-3"}>
       <div className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="決定" className="inline-flex overflow-hidden rounded-md border border-slate-300">
-          {DECISIONS.map((d) => {
+          {DECISION_BUTTONS.map((d) => {
             const pressed = value.decision === d.value;
             const blocked = d.value === "adopted" && excluded;
             return (
@@ -122,7 +176,9 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
                 key={d.value}
                 type="button"
                 aria-pressed={pressed}
-                disabled={saving || blocked}
+                // while saving: aria-disabled, not disabled, so the keyboard focus stays on the button
+                aria-disabled={saving || undefined}
+                disabled={blocked}
                 title={blocked ? EXCLUDED_NOTE : undefined}
                 onClick={() => chooseDecision(d.value)}
                 className={`${btn} ${pressed ? "bg-sky-700 text-white" : "bg-white text-slate-700 hover:bg-slate-100"}`}
@@ -132,11 +188,19 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
             );
           })}
         </div>
-        {saving && (
-          <span role="status" className="text-sm text-slate-600">
-            儲存中…
-          </span>
-        )}
+        {/* always mounted, so screen readers announce what appears in it */}
+        <div role="status" aria-live="polite" className="contents">
+          {saving && <span className="text-sm text-slate-600">儲存中…</span>}
+          {current.warnings.length > 0 && (
+            <ul aria-label="儲存提醒" className="basis-full space-y-1">
+              {current.warnings.map((w, i) => (
+                <li key={i} className="rounded-md border border-orange-300 bg-orange-50 p-2 text-sm text-orange-900">
+                  {w}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
       {excluded && <p className="text-xs text-slate-500">{EXCLUDED_NOTE}</p>}
 
@@ -144,9 +208,9 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
         <FieldSelect
           label="文件庫"
           compact={compact}
-          field={value.library}
-          options={internalOnly ? LIBRARY_OPTIONS.filter((o) => o !== "Public source") : LIBRARY_OPTIONS}
-          disabled={saving}
+          field={library}
+          options={libraryOptions}
+          saving={saving}
           className={select}
           onPick={(v) => chooseField("library", v)}
         />
@@ -154,8 +218,8 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
           label="子資料夾"
           compact={compact}
           field={value.category}
-          options={CATEGORY_OPTIONS}
-          disabled={saving}
+          options={CATEGORIES}
+          saving={saving}
           className={select}
           onPick={(v) => chooseField("category", v)}
         />
@@ -166,15 +230,6 @@ export function CurationControls({ reportId, curation, reportStatus, compact = f
           {current.error}
         </p>
       )}
-      {current.warnings.length > 0 && (
-        <ul role="status" aria-label="儲存提醒" className="space-y-1">
-          {current.warnings.map((w, i) => (
-            <li key={i} className="rounded-md border border-orange-300 bg-orange-50 p-2 text-sm text-orange-900">
-              {w}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -184,7 +239,7 @@ function FieldSelect({
   compact,
   field,
   options,
-  disabled,
+  saving,
   className,
   onPick,
 }: {
@@ -192,11 +247,10 @@ function FieldSelect({
   compact: boolean;
   field: { value: string | null; auto: string | null; user: string | null };
   options: readonly string[];
-  disabled: boolean;
+  saving: boolean;
   className: string;
   onPick: (value: string) => void;
 }) {
-  const manual = field.user !== null;
   return (
     <div className="inline-flex items-center gap-1.5">
       {!compact && (
@@ -209,25 +263,19 @@ function FieldSelect({
         autoComplete="off"
         // controlled: after a failed save React puts the old value back
         value={field.user ?? AUTO}
-        disabled={disabled}
+        // aria-disabled, not disabled: the focus stays; changes are ignored while saving
+        aria-disabled={saving || undefined}
         className={className}
         onChange={(e) => onPick(e.target.value)}
       >
         <option value={AUTO}>自動（{field.auto ?? "無"}）</option>
-        {(field.user !== null && !options.includes(field.user) ? [...options, field.user] : options).map((o) => (
+        {options.map((o) => (
           <option key={o} value={o}>
             {o}
           </option>
         ))}
       </select>
-      {manual && (
-        <span
-          title={`自動值：${field.auto ?? "無"}`}
-          className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-xs text-amber-900"
-        >
-          人工
-        </span>
-      )}
+      {field.user !== null && <ManualMark auto={field.auto} />}
     </div>
   );
 }
