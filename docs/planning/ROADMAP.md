@@ -83,7 +83,7 @@
 | AI 寫的摘要、重點、讀者理由不計入每篇原文上限；匯出 zip 沒有總量上限 | 未處理；引用句已截短且不切在數字中間 | 待使用者決定 |
 | AI 引用句在原文找不到時改搜數字本身（`e3268e2`），只比對數字、不比單位（「3.5%」會配到「3.5 million」） | 使用者同意改搜數字；不比單位是審查發現，畫面會顯示找到的句子 | 待使用者決定是否要比單位 |
 | 報告詳細頁：`cited_numbers` 的 number 不是文字（例如 null、5）時回 500；只有手改資料庫才會發生（summarize.py 一律存文字），匯出不受影響 | 未處理，有紀錄、沒洩漏 | 視需要 |
-| 「最近的報告」篩選：幾毫秒內連改兩個條件（例如網域框打字後馬上點勾選框），前一個條件會遺失（react-router 用 startTransition 延後重畫，s17 就有）；這也是 `reports.spec.ts:46` 在 Chromium 偶發失敗的原因 | 今天只改測試（等畫面更新完再做下一步）；前端修法見下方「上線前加固」 | V2 之前 |
+| 「最近的報告」篩選：幾毫秒內連改兩個條件（例如網域框打字後馬上點勾選框），前一個條件會遺失（react-router 用 startTransition 延後重畫，s17 就有）；這也是 `reports.spec.ts:46` 在 Chromium 偶發失敗的原因 | 完成（2026-11-30）：BrowserRouter `useTransitions={false}`，見下方「上線前加固」 | 完成 |
 | 伺服器：`deploy/run.sh`、`post-restart.sh` 不檢查安裝完成標記（`.venv/mir-installed`），套件裝到一半時手動啟動會用不完整的套件；部署文件貼上的步驟有擋 | 未處理（審查備註） | 視需要 |
 | 伺服器：舊程式資料夾與資料庫備份（`~/mir-old-*`、`~/mir-bad-*`、`~/mir-db-backups/`、`*.before-migrate-*.db`）不會自動刪除 | 刻意保留；上線後留意沙盒空間 | s26 上線後 |
 | `tests/test_deploy_bundle.py` 審查時 9 次失敗 1 次（剛跑完部署包驗證之後），沒留下測試名稱，之後 8 次重跑都過 | 未重現；再發生時記下測試名稱 | 視需要 |
@@ -92,5 +92,5 @@
 
 | 項目 | 狀態 | 負責人 | commit | 要求 |
 |---|---|---|---|---|
-| s17 篩選時間差（BrowserRouter 改成不延後重畫，`web/src/main.tsx`） | 待辦 | 未指定 | | 在 V2（12 月 client 實測）之前完成；補「網域框打字後 0ms 點勾選框」的 e2e、跑全部測試、經 reviewer 審 |
+| s17 篩選時間差（BrowserRouter 改成不延後重畫，`web/src/main.tsx`） | 完成 | Claude | （見本次 commit） | `useTransitions={false}`；新 e2e「網域框打字後馬上點勾選框」修前 6/6 失敗、修後 10/10 通過（Chromium、WebKit）；reviewer 審查沒有阻擋。原要求：在 V2（12 月 client 實測）之前完成；補「網域框打字後 0ms 點勾選框」的 e2e、跑全部測試、經 reviewer 審 |
 | 多帳號支援（目前後端只有一組 `MIR_ADMIN_*` 帳號；首次上線只設 client 一個帳號，使用者驗收用同一組） | 待決定 | 未指定 | | 等使用者取得 client 對使用人數的回覆後再決定要不要做；若要做，先寫計畫、經使用者核准 |
