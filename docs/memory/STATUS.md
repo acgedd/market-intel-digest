@@ -1,6 +1,6 @@
 # 目前進度
 
-最後更新：2026-11-30 晚上（`5607b73` 之後）
+最後更新：2026-11-30 晚上（伺服器更新到 `2333602` 之後）
 
 ## 2026-11-30 s17 篩選時間差、摘要中英文切換
 
@@ -14,14 +14,18 @@
   - 測試：pytest 1453、Vitest 99、build、e2e 13+1 skip。reviewer：沒有阻擋；已修 High 1（逾時）、Medium 2–5、Low 7–10。沒做：Medium 6 的數字文字（three、double）不檢查（寫在模組說明）；Low 11 英文版需人工確認後沒有「重新產生」按鈕；Low 12 備援模型價格沿用 Sonnet（原本就這樣）。
   - 本機開發按「產生英文版」會用自己電腦 `.env` 的 key，真的花錢（每篇約 US$0.03）。
 - 已 push `2333602`。更新用部署包（還沒上伺服器）：`dist\mir-update.tar.gz`，356,527 bytes，sha256 `d31ae8f9b19af32796ac1c949fab00634e6a857c81e5bacadfccc2934aa9bb01`，commit `2333602`；`verify_deploy_bundle.py --browser` 389 項全過。伺服器目前那版的包改名成 `dist\mir-bundle-acd3478-deployed.tar.gz`（退回用）。
+- **伺服器已更新到 `2333602`（2026-11-30 21:06 台灣時間，使用者同意後 Claude 經 SSH 照第 11 節做，第一次實測更新流程）**：
+  - 上傳 `mir-update.tar.gz`，伺服器 sha256 相同（`d31ae8f9…bb01`），包內沒有 `data/mir.db`，163 個檔案。
+  - 11.2 停止後備份：`~/mir-db-backups/mir-20261130-130529.db`（integrity ok，reports 1029、activity_log 5118）。
+  - 11.3「換好了」：舊版在 `~/mir-old`（退回用），`.env`、`mir.db*`、`auth.db` 搬回新版。
+  - 11.4 套件裝完；migrate 新增 7 個 `summary_en*` 欄位，升級前備份 `~/mir/data/mir.before-migrate-20261130-130600.db`；啟動 PID 170。
+  - 檢查：本機 200/200/404/404/404/401；公開網址 `/api/health` 200、`/login` 200、`/.env` 404、`/docs` 404、`/api/auth/me` 401、`/api/reports` 401、未登入 `PUT /english` 401；只有 1 個伺服器。
+  - 伺服器 `.env` 還沒有 `ANTHROPIC_API_KEY`（按「產生英文版」會顯示沒有設定 key，其他功能正常）。
+  - 第 11 節流程照文件跑沒有問題，文件不用改。
 - 下一步：
-  1. 使用者：Anthropic 開 `mir-server` workspace（月上限 US$10）與專用 key。
-  2. 部署（要先問使用者才連 Agent37）：`-CodeOnly` 部署包 → `verify_deploy_bundle.py --browser` → 第 11 節更新（含 migrate）→ 使用者跑 `set_server_ai_key.py` → Safari 試按一篇 English。
-  3. 之後：s21 前端（挑選、歸類、匯出頁）→ s22 電子報。
-- 等使用者回覆的三件事（2026-11-30 晚上問了，還沒回）：
-  1. 可不可以由 Claude 連 Agent37，照第 11 節部署 `dist\mir-update.tar.gz`（`2333602`）。沒得到同意不能連。
-  2. 要不要先開始 s21 前端。大功能，先寫做法給使用者確認再動手。
-  3. 伺服器舊版備份 `~/mir-backup-20261129-035103*`（3 項）要不要刪。沒說可以就保留。
+  1. 使用者：Anthropic 開 `mir-server` workspace（月上限 US$10）與專用 key → 自己跑 `scripts\set_server_ai_key.py`（第 14.2 節）→ Safari 試按一篇 English，順便確認報告、挑選頁正常。
+  2. s21 前端（挑選、歸類、匯出頁）：大功能，先寫做法給使用者確認再動手 → 之後 s22 電子報。
+- 伺服器上要保留、使用者說可以才刪：`~/mir-backup-20261129-035103*`（3 項）、`~/mir-old`（`acd3478` 版）、`~/mir-update.tar.gz`、`~/mir-bundle.tar.gz`、`~/mir-db-backups/`。
 - 使用者 2026-11-30 在 CLAUDE.md「怎麼跟使用者溝通」加了一項：大工作先說明（哪幾件、多久、花不花錢）等確認；同意後 Claude 當經理開 worker（各自 worktree、一件事一個、最多 3 個），每個檢查點唯讀 reviewer，進度寫 ROADMAP；花錢實測和連 Agent37 要經理先問使用者。已隨 `2333602` 進 Git。
 
 ## 2026-11-29 首次上線 Agent37（完成，2026-11-30 驗收全過）
