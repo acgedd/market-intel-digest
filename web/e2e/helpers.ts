@@ -38,3 +38,22 @@ export function addActivity(options: { error?: string; reason?: string }): numbe
   });
   return Number(out.trim());
 }
+
+export interface ZipListing {
+  entries: string[];
+  top_level: string[];
+  reports: { path: string; library: string; category: string; id: number; title: string }[];
+  metadata_rows: Record<string, string>[];
+  zip_error: string | null;
+}
+
+/** The structure of a downloaded export zip, read by tests/e2e_zip_list.py (Python standard library only). */
+export function listZip(zipPath: string): ZipListing {
+  const root = process.env.MIR_ROOT ?? path.resolve(process.cwd(), "..");
+  const out = execFileSync(process.env.MIR_PYTHON ?? "python", [path.join(root, "tests", "e2e_zip_list.py"), zipPath], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, PYTHONPATH: path.join(root, "src"), PYTHONIOENCODING: "utf-8" },
+  });
+  return JSON.parse(out) as ZipListing;
+}
