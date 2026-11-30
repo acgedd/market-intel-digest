@@ -1,0 +1,61 @@
+/**
+ * Filters of the 挑選與歸類 page (/curate): the 「最近的報告」 filters (reportFilters.ts, unchanged)
+ * plus `decision` and `library`. URL and API query reuse the base functions, so the shared
+ * parts cannot drift apart. Values that do not look right are ignored.
+ */
+
+import { DEFAULT_FILTERS, parseFilters, toApiQuery, toSearchParams, type ReportFilters } from "./reportFilters";
+import type { Decision, Library } from "./types";
+
+export const DECISIONS: readonly Decision[] = ["undecided", "adopted", "rejected"];
+export const LIBRARIES: readonly Library[] = ["Public source", "Internal Insight"];
+export const DECISION_LABELS: Record<Decision, string> = {
+  undecided: "未決定",
+  adopted: "已採用",
+  rejected: "不採用",
+};
+
+/** The two filters only the curation page has. */
+export interface CurateExtras {
+  /** null = all. */
+  decision: Decision | null;
+  /** null = all. Matches the effective value (a manual choice wins). */
+  library: Library | null;
+}
+
+export type CurateFilters = ReportFilters & CurateExtras;
+
+export const DEFAULT_CURATE_FILTERS: CurateFilters = { ...DEFAULT_FILTERS, decision: null, library: null };
+
+function oneOf<T extends string>(list: readonly T[], v: string | null): T | null {
+  return v !== null && (list as readonly string[]).includes(v) ? (v as T) : null;
+}
+
+export function parseCurateFilters(sp: URLSearchParams): CurateFilters {
+  return {
+    ...parseFilters(sp),
+    decision: oneOf(DECISIONS, sp.get("decision")),
+    library: oneOf(LIBRARIES, sp.get("library")),
+  };
+}
+
+/** The page URL's query. Defaults are left out, so the plain /curate is the default view. */
+export function toCurateSearchParams(f: CurateFilters): URLSearchParams {
+  const sp = toSearchParams(f);
+  if (f.decision) sp.set("decision", f.decision);
+  if (f.library) sp.set("library", f.library);
+  return sp;
+}
+
+/** The query for GET /api/curation/reports (same names as /api/reports, plus decision and library). */
+export function toCurateApiQuery(f: CurateFilters): string {
+  const q = new URLSearchParams(toApiQuery(f));
+  if (f.decision) q.set("decision", f.decision);
+  if (f.library) q.set("library", f.library);
+  return q.toString();
+}
+
+/** Any filter change goes back to page 1 (unless the change is the page itself). */
+export function changeCurateFilters(f: CurateFilters, change: Partial<CurateFilters>): CurateFilters {
+  return { ...f, ...change, page: change.page ?? 1 };
+}

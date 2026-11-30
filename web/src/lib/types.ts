@@ -146,3 +146,74 @@ export interface RunSummary {
   errors: number;
   cost_usd: number | null;
 }
+
+// ---------- s21 挑選與歸類 (GET /api/curation/reports, PUT decision/classification, GET /api/reports/{id}/curation) ----------
+
+export type Decision = "adopted" | "rejected" | "undecided";
+export type Library = "Public source" | "Internal Insight";
+
+/** A field that has an automatic value and an optional manual one. `value` is what counts (manual first). */
+export interface CuratedField<T extends string = string> {
+  value: T | null;
+  auto: T | null;
+  user: T | null;
+}
+
+/** The same object in every curation response. */
+export interface Curation {
+  report_id: number;
+  decision: Decision;
+  decided_by: string | null;
+  decided_at: string | null;
+  library: CuratedField<Library>;
+  category: CuratedField;
+  /** Shown only; it cannot be changed. */
+  subcategory_auto: string | null;
+  /** Internal-only reports are always Internal Insight and cannot be Public source. */
+  internal_only: boolean;
+  updated_at: string | null;
+}
+
+export interface CurationReader {
+  reader: string | null;
+  score: number | null;
+  reason: string | null;
+}
+
+/** The ordinary list item (library and category stay the automatic values) plus what the curation page needs. */
+export interface CurationListItem extends ReportListItem {
+  readers: CurationReader[];
+  curation: Curation;
+  warnings: string[];
+}
+
+export interface CurationPage {
+  items: CurationListItem[];
+  page: number;
+  page_size: number;
+  total: number;
+  /** All adopted reports (what the export contains), whatever the filters are. */
+  adopted_total: number;
+}
+
+/** PUT /api/reports/{id}/decision and /classification. */
+export interface CurationWriteResult {
+  curation: Curation;
+  changed: boolean;
+  /** The change is saved but something small failed (for example the activity log). */
+  warnings: string[];
+}
+
+export interface CurationHistoryRow {
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  changed_by: string;
+  changed_at: string;
+}
+
+/** GET /api/reports/{id}/curation: newest change first, at most 100. */
+export interface ReportCuration {
+  curation: Curation;
+  history: CurationHistoryRow[];
+}
