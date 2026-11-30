@@ -23,6 +23,7 @@
 - 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
+- s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄）：`docs/planning/s21_frontend_plan.md`
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md

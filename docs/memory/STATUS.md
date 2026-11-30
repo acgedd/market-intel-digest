@@ -1,6 +1,16 @@
 # 目前進度
 
-最後更新：2026-11-30 晚上（伺服器更新到 `2333602` 之後）
+最後更新：2026-11-30 深夜（s21 前端完成，main `06d6862`）
+
+## 2026-11-30 s21 前端（完成，還沒部署）
+
+- 計畫與完成紀錄：`docs/planning/s21_frontend_plan.md`（第 9 節使用者決定全部照建議；最後的「完成紀錄」）。
+- 團隊：經理 Claude；worker 用 Sonnet（使用者要求）；每個檢查點唯讀 reviewer。main 到 `06d6862`（只在本機，還沒 push）。
+- 功能：選單「挑選與歸類」`/curate`（篩選加決定、文件庫；讀者分數；採用／不採用／未決定與分類下拉按了就存；不符篩選的列淡化留著）；「匯出已採用的 N 篇（zip）」；報告詳細頁「挑選與歸類」區與修改紀錄；全站存檔失敗提示。
+- 測試：Vitest 297、build、e2e 19+1 skip（含下載 zip 檢查結構）、pytest 1457+1 skip。
+- 剩下 5 個 low 記在 ROADMAP「上線前加固」，等使用者決定要不要修。
+- 整合用的 worktree `C:/Users/acgeddzzz/Documents/mir-s21-int`（分支 `feat/s21-front-int`）和 `.claude/worktrees/` 底下 worker 的 worktree 還在，確認不用後可以清掉。
+- 下一步（等使用者）：push；要不要修 low；做 `-CodeOnly` 更新包部署 s21（連 Agent37 前要問）；使用者放伺服器 AI key；之後 s22 電子報。
 
 ## 2026-11-30 s17 篩選時間差、摘要中英文切換
 
