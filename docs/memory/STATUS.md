@@ -13,6 +13,7 @@
   - `scripts/set_server_ai_key.py`：使用者自己跑，key 隱藏輸入、經 SSH stdin 寫進伺服器 `~/mir/.env`（600），輸出遮蔽；部署文件第 14 節。
   - 測試：pytest 1453、Vitest 99、build、e2e 13+1 skip。reviewer：沒有阻擋；已修 High 1（逾時）、Medium 2–5、Low 7–10。沒做：Medium 6 的數字文字（three、double）不檢查（寫在模組說明）；Low 11 英文版需人工確認後沒有「重新產生」按鈕；Low 12 備援模型價格沿用 Sonnet（原本就這樣）。
   - 本機開發按「產生英文版」會用自己電腦 `.env` 的 key，真的花錢（每篇約 US$0.03）。
+- 已 push `2333602`。更新用部署包（還沒上伺服器）：`dist\mir-update.tar.gz`，356,527 bytes，sha256 `d31ae8f9b19af32796ac1c949fab00634e6a857c81e5bacadfccc2934aa9bb01`，commit `2333602`；`verify_deploy_bundle.py --browser` 389 項全過。伺服器目前那版的包改名成 `dist\mir-bundle-acd3478-deployed.tar.gz`（退回用）。
 - 下一步：
   1. 使用者：Anthropic 開 `mir-server` workspace（月上限 US$10）與專用 key。
   2. 部署（要先問使用者才連 Agent37）：`-CodeOnly` 部署包 → `verify_deploy_bundle.py --browser` → 第 11 節更新（含 migrate）→ 使用者跑 `set_server_ai_key.py` → Safari 試按一篇 English。
