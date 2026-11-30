@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ME, installFetch, json, type FakeHandler } from "../test/fakeFetch";
 import { renderApp } from "../test/renderApp";
-import { OPTIONS, detail, listItem, page } from "../test/samples";
+import { OPTIONS, curation, detail, listItem, page } from "../test/samples";
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -11,8 +11,15 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** The 挑選與歸類 panel's own GET (every report page loads it). */
+const CURATION_ROUTES: Record<string, FakeHandler> = {
+  "GET /api/reports/1/curation": () => json(200, { curation: curation(1), history: [] }),
+  "GET /api/reports/2/curation": () => json(200, { curation: curation(2), history: [] }),
+};
+
 function setup(handler: FakeHandler) {
   return installFetch({
+    ...CURATION_ROUTES,
     "GET /api/auth/me": () => json(200, ME),
     "GET /api/reports/filters": () => json(200, OPTIONS),
     "GET /api/reports": () => json(200, page([listItem(1, { title: "第一篇" })])),
@@ -176,6 +183,7 @@ const EN = {
 describe("ReportDetailPage English version", () => {
   it("writes the English version on request and shows it; the language stays in the URL", async () => {
     const calls = installFetch({
+      ...CURATION_ROUTES,
       "GET /api/auth/me": () => json(200, ME),
       "GET /api/reports/1": () => json(200, detail(1, { primary_reader: "PM" })),
       "PUT /api/reports/1/english": () => json(200, { english: EN, generated: true, cost_usd: 0.03, warnings: [] }),
@@ -211,6 +219,7 @@ describe("ReportDetailPage English version", () => {
 
   it("shows the reason when the English version cannot be written", async () => {
     installFetch({
+      ...CURATION_ROUTES,
       "GET /api/auth/me": () => json(200, ME),
       "GET /api/reports/1": () => json(200, detail(1)),
       "PUT /api/reports/1/english": () => json(429, { detail: "過去 24 小時英文版已花 US$1.02，達到上限 US$1" }),
@@ -247,6 +256,7 @@ describe("ReportDetailPage English request in progress", () => {
   it("keeps 產生中 when switching to 中文 and back, and ignores an answer for a report no longer shown", async () => {
     let finish: (r: Response) => void = () => {};
     installFetch({
+      ...CURATION_ROUTES,
       "GET /api/auth/me": () => json(200, ME),
       "GET /api/reports/1": () => json(200, detail(1, { title: "第一篇報告", duplicate_of: 2 })),
       "GET /api/reports/2": () => json(200, detail(2, { title: "第二篇報告" })),
