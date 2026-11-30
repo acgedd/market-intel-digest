@@ -92,7 +92,16 @@ def _reports() -> list[dict]:
                                         "quote": "全球工業乙太網路交換器市場規模達 12.5 億美元"}], ensure_ascii=False),
              key_numbers=json.dumps([{"type": "市場規模", "value": "12.5 億美元",
                                       "quote": "市場規模達 12.5 億美元"}], ensure_ascii=False),
-             extracted_text=NUMBER_TEXT, **full),
+             extracted_text=NUMBER_TEXT,
+             # a saved English version: the e2e tests only show it and never ask for a new one (that
+             # would call Claude if the developer's .env holds a key)
+             summary_en="Example Research puts the global industrial Ethernet switch market at a size of "
+                        "1.25 billion US dollars.",
+             key_points_en=json.dumps(["Point one.", "Point two.", "Point three."]),
+             readers_en=json.dumps([{"reader": r, "reason": f"English reason for {r}."}
+                                    for r in ("PM", "主管", "研發", "業務")], ensure_ascii=False),
+             summary_en_check="ok", summary_en_prompt_version="summarize_en_v1",
+             summary_en_at=datetime(2026, 11, 30, 12, 0), **full),
         dict(title="E2E 02 只有搜尋摘要的市場報告", keyword_id="MT-01", topic_ids="MT-01", relevance_level="高",
              category="Market Trend", primary_reader="主管", source_domain="paid-research.com",
              published_at=date(2026, 9, 15), extract_status="paywall", filter_basis="snippet_only",

@@ -49,3 +49,21 @@ test("number table: a number that is not in the source stays red", async ({ page
 
   expect(errors).toEqual([]);
 });
+
+test("English version: a saved one is shown in English, Chinese is one click back", async ({ page }) => {
+  // Report 1 has a saved English version (tests/e2e_seed.py). Never press 產生英文版 here: with a
+  // key in the developer's .env that would call Claude and cost money.
+  const errors = collectPageErrors(page);
+  await openReport(page, 1);
+  await page.getByRole("button", { name: "English" }).click();
+  await expect(page).toHaveURL(/\/reports\/1\?lang=en$/);
+  const english = page.getByTestId("english");
+  await expect(english).toContainText("1.25 billion US dollars");
+  await expect(english.getByText("Product management")).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("english")).toContainText("1.25 billion US dollars");
+  await page.getByRole("button", { name: "中文" }).click();
+  await expect(page).toHaveURL(/\/reports\/1$/);
+  await expect(page.getByText("全球工業乙太網路交換器市場規模達 12.5 億美元，預估年成長 8.2%。")).toBeVisible();
+  expect(errors).toEqual([]);
+});

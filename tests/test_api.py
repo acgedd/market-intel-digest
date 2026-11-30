@@ -28,7 +28,8 @@ from mir.api.security import COOKIE_NAME, rate_limit_key
 ALLOWED_NON_API = {"/docs", "/openapi.json"}
 PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")}
 WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
-                ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification")}
+                ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification"),
+                ("PUT", "/api/reports/{report_id}/english")}
 
 TEST_USER = "client"
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -677,7 +678,7 @@ def test_docs_can_be_switched_off(mir_db, tmp_path, clock, sleeps):
 
 
 def test_only_known_routes_write(app):
-    """27. Login, logout and the s21 curation writes; any other write route fails here."""
+    """27. Login, logout, the s21 curation writes and the English summary; any other write route fails here."""
     writes = {(m, p) for m, p in get_routes(app) if m not in ("GET", "HEAD")}
     assert writes == WRITE_ROUTES
 

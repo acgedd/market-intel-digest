@@ -320,3 +320,30 @@ def load_quality_settings(path: str | Path = QUALITY_SETTINGS_PATH) -> QualitySe
         reprint_domains=_domain_list(data, "reprint_domains", path),
         insufficient_snippet_chars=_int(data, "insufficient_snippet_chars", path),
     )
+
+
+# ---------- English version of a summary (summarize_en.py) ----------
+
+@dataclass(frozen=True)
+class EnglishSettings:
+    prompt_version: str          # summarize_en_v1 -> summarize_en_v1.md, _input.md, _retry.md
+    effort: str
+    max_output_tokens: int
+    max_cost_usd_per_day: float  # all English versions together, over the last 24 hours
+
+
+def load_english_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> EnglishSettings:
+    """The [english] table of config/summarize.toml."""
+    path = Path(path)
+    data = _read_toml(path).get("english")
+    if not isinstance(data, dict):
+        raise SettingsError(f"{path.name}：缺少 [english]")
+    effort = _text(data, "effort", path)
+    if effort not in EFFORT_LEVELS:
+        raise SettingsError(f"{path.name}：[english] effort 只能是 {' / '.join(EFFORT_LEVELS)}")
+    max_out = _int(data, "max_output_tokens", path)
+    if max_out < 1000:
+        raise SettingsError(f"{path.name}：[english] max_output_tokens 至少要 1000")
+    return EnglishSettings(prompt_version=_prompt_version(data, path), effort=effort,
+                           max_output_tokens=max_out,
+                           max_cost_usd_per_day=_positive(data, "max_cost_usd_per_day", path))

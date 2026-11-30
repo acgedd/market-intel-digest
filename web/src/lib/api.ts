@@ -17,7 +17,8 @@ export class ApiError extends Error {
 }
 
 export interface ApiOptions {
-  method?: "GET" | "POST";
+  /** PUT is a data write: it also sends X-MIR-Request: 1 (the backend's cross-site check). */
+  method?: "GET" | "POST" | "PUT";
   /** Sent as JSON with Content-Type: application/json (login and logout accept JSON only). */
   json?: unknown;
   signal?: AbortSignal;
@@ -55,6 +56,7 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(options.json);
   }
+  if (options.method === "PUT") headers.set("X-MIR-Request", "1");
   let response: Response;
   try {
     response = await fetch(path, {

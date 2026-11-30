@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, useLocation, useParams } from "react-router";
+import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Badges, RelevanceTag } from "../components/Badges";
 import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
@@ -7,7 +7,7 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { reportBadges } from "../lib/badges";
 import { formatDate, formatDateTime } from "../lib/format";
 import { safeExternalUrl } from "../lib/safeUrl";
-import type { NumberEvidence, ReportDetail } from "../lib/types";
+import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
 type DetailState =
   | { status: "loading" }
@@ -61,7 +61,18 @@ export default function ReportDetailPage() {
           </EmptyState>
         )}
         {state.status === "error" && <ErrorState message={state.message} onRetry={() => setReload((n) => n + 1)} />}
-        {state.status === "ok" && <Detail r={state.data} />}
+        {state.status === "ok" && (
+          <Detail
+            key={state.data.id}
+            r={state.data}
+            onEnglish={(reportId, english) =>
+              // only for the report still on screen (the user may have moved on while it was written)
+              setState((s) =>
+                s.status === "ok" && s.data.id === reportId ? { status: "ok", data: { ...s.data, english } } : s,
+              )
+            }
+          />
+        )}
       </div>
     </section>
   );
@@ -161,8 +172,24 @@ function Section({ title, children, testId }: { title: string; children: ReactNo
   );
 }
 
-function Detail({ r }: { r: ReportDetail }) {
+const READER_EN: Record<string, string> = { 業務: "Sales", 研發: "R&D", PM: "Product management", 主管: "Executives" };
+
+type OnEnglish = (reportId: number, english: EnglishVersion) => void;
+
+function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   const showFinal = r.final_url && r.final_url !== r.url;
+  // kept here, not in EnglishView: switching to 中文 and back must not forget a request in progress
+  const [write, setWrite] = useState<WriteState>({ status: "idle" });
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const english = params.get("lang") === "en";
+  const setLanguage = (en: boolean) => {
+    const next = new URLSearchParams(params);
+    if (en) next.set("lang", "en");
+    else next.delete("lang");
+    // keep location.state: the "back to the list" link reads the list address from it
+    setParams(next, { replace: true, state: location.state });
+  };
   return (
     <article>
       <Warnings r={r} />
@@ -193,68 +220,75 @@ function Detail({ r }: { r: ReportDetail }) {
         <Row label="報告類型">{r.report_type}</Row>
       </dl>
 
-      <Section title="摘要">
-        {r.summary ? (
-          <p className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
-            {r.summary}
-          </p>
-        ) : (
-          <p className="text-slate-500">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
-        )}
-      </Section>
+      <LanguageSwitch english={english} onChange={setLanguage} />
+      {english ? (
+        <EnglishView r={r} onEnglish={onEnglish} write={write} setWrite={setWrite} />
+      ) : (
+        <>
+          <Section title="摘要">
+            {r.summary ? (
+              <p className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
+                {r.summary}
+              </p>
+            ) : (
+              <p className="text-slate-500">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
+            )}
+          </Section>
 
-      {r.key_points.length > 0 && (
-        <Section title="重點">
-          <ol className="list-decimal space-y-1 pl-6">
-            {r.key_points.map((p, i) => (
-              <li key={i}>{textOf(p)}</li>
-            ))}
-          </ol>
-        </Section>
-      )}
-
-      {r.key_numbers.length > 0 && (
-        <Section title="關鍵數據">
-          <ul className="list-disc space-y-1 pl-6">
-            {r.key_numbers.map((n, i) => (
-              <li key={i}>{textOf(n)}</li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {r.readers.length > 0 && (
-        <Section title="讀者">
-          {r.reader_reason_flag && (
-            <p className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
-              讀者理由提示：{r.reader_reason_flag}
-            </p>
+          {r.key_points.length > 0 && (
+            <Section title="重點">
+              <ol className="list-decimal space-y-1 pl-6">
+                {r.key_points.map((p, i) => (
+                  <li key={i}>{textOf(p)}</li>
+                ))}
+              </ol>
+            </Section>
           )}
-          <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
-            <thead className="bg-slate-50 text-xs text-slate-600">
-              <tr>
-                <th className="px-3 py-2 font-medium">讀者</th>
-                <th className="px-3 py-2 font-medium">分數</th>
-                <th className="px-3 py-2 font-medium">理由</th>
-              </tr>
-            </thead>
-            <tbody>
-              {r.readers.map((x, i) => {
-                const primary = x.reader !== undefined && x.reader === r.primary_reader;
-                return (
-                  <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
-                    <td className="px-3 py-2">
-                      {x.reader ?? "—"}
-                      {primary && <span className="ml-1 text-xs text-sky-700">（主要讀者）</span>}
-                    </td>
-                    <td className="px-3 py-2">{x.score ?? "—"}</td>
-                    <td className="px-3 py-2">{x.reason ?? "—"}</td>
+
+          {r.key_numbers.length > 0 && (
+            <Section title="關鍵數據">
+              <ul className="list-disc space-y-1 pl-6">
+                {r.key_numbers.map((n, i) => (
+                  <li key={i}>{textOf(n)}</li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          {r.readers.length > 0 && (
+            <Section title="讀者">
+              {r.reader_reason_flag && (
+                <p className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+                  讀者理由提示：{r.reader_reason_flag}
+                </p>
+              )}
+              <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
+                <thead className="bg-slate-50 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">讀者</th>
+                    <th className="px-3 py-2 font-medium">分數</th>
+                    <th className="px-3 py-2 font-medium">理由</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Section>
+                </thead>
+                <tbody>
+                  {r.readers.map((x, i) => {
+                    const primary = x.reader !== undefined && x.reader === r.primary_reader;
+                    return (
+                      <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
+                        <td className="px-3 py-2">
+                          {x.reader ?? "—"}
+                          {primary && <span className="ml-1 text-xs text-sky-700">（主要讀者）</span>}
+                        </td>
+                        <td className="px-3 py-2">{x.score ?? "—"}</td>
+                        <td className="px-3 py-2">{x.reason ?? "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </Section>
+          )}
+        </>
       )}
 
       <Section title={`數字對照（${r.number_evidence.length}）`} testId="number-evidence">
@@ -299,6 +333,143 @@ function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function LanguageSwitch({ english, onChange }: { english: boolean; onChange: (english: boolean) => void }) {
+  const base = "px-3 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500";
+  const on = "bg-sky-700 text-white";
+  const off = "bg-white text-slate-700 hover:bg-slate-100";
+  return (
+    <div className="mt-6 inline-flex overflow-hidden rounded-md border border-slate-300" role="group" aria-label="摘要語言">
+      <button type="button" aria-pressed={!english} className={`${base} ${english ? off : on}`} onClick={() => onChange(false)}>
+        中文
+      </button>
+      <button type="button" aria-pressed={english} className={`${base} ${english ? on : off}`} onClick={() => onChange(true)}>
+        English
+      </button>
+    </div>
+  );
+}
+
+type WriteState = { status: "idle" } | { status: "working" } | { status: "error"; message: string };
+
+function EnglishView({
+  r,
+  onEnglish,
+  write,
+  setWrite,
+}: {
+  r: ReportDetail;
+  onEnglish: OnEnglish;
+  write: WriteState;
+  setWrite: (w: WriteState) => void;
+}) {
+  const en = r.english;
+
+  const generate = () => {
+    setWrite({ status: "working" });
+    apiFetch<EnglishWriteResult>(`/api/reports/${r.id}/english`, { method: "PUT", json: {} })
+      .then((res) => {
+        if (!res.english) throw new ApiError(0, "伺服器沒有回傳英文版，請重新整理");
+        for (const w of res.warnings) console.warn("[english]", r.id, w);
+        setWrite({ status: "idle" });
+        onEnglish(r.id, res.english);
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
+        const message = err instanceof ApiError ? err.message : "發生未預期的錯誤";
+        console.error("[english]", r.id, message);
+        setWrite({ status: "error", message: `英文版產生失敗：${message}` });
+      });
+  };
+
+  if (!en) {
+    return (
+      <Section title="English summary" testId="english">
+        {!r.english_available ? (
+          <p className="text-slate-500">這篇還沒有中文摘要，無法產生英文版。</p>
+        ) : (
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <p className="text-sm text-slate-600">
+              這篇還沒有英文版。按下按鈕後由 AI 從原文寫英文摘要、重點與讀者理由（約 US$0.03，需要 30 到 60
+              秒），之後會保存，再看不會再花錢。
+            </p>
+            <button
+              type="button"
+              onClick={generate}
+              disabled={write.status === "working"}
+              className="mt-3 rounded-md bg-sky-700 px-3 py-1.5 text-sm text-white hover:bg-sky-800 disabled:cursor-wait disabled:opacity-60"
+            >
+              {write.status === "working" ? "產生中…" : "產生英文版"}
+            </button>
+            {write.status === "error" && (
+              <p role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+                {write.message}
+              </p>
+            )}
+          </div>
+        )}
+      </Section>
+    );
+  }
+
+  const scores = new Map(r.readers.map((x) => [x.reader, x.score]));
+  return (
+    <div data-testid="english">
+      {en.check === "needs_review" && (
+        <p role="status" className="mt-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+          <span className="font-semibold">需人工確認：</span>
+          {en.check_note ?? "英文版的數字沒有全部在原文找到。"}
+        </p>
+      )}
+      <Section title="Summary">
+        <p lang="en" className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
+          {en.summary}
+        </p>
+      </Section>
+      {en.key_points.length > 0 && (
+        <Section title="Key points">
+          <ol lang="en" className="list-decimal space-y-1 pl-6">
+            {en.key_points.map((p, i) => (
+              <li key={i}>{p}</li>
+            ))}
+          </ol>
+        </Section>
+      )}
+      {en.readers.length > 0 && (
+        <Section title="Readers">
+          <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-600">
+              <tr>
+                <th className="px-3 py-2 font-medium">Reader</th>
+                <th className="px-3 py-2 font-medium">Score</th>
+                <th className="px-3 py-2 font-medium">Reason</th>
+              </tr>
+            </thead>
+            <tbody lang="en">
+              {en.readers.map((x, i) => {
+                const primary = x.reader !== null && x.reader === r.primary_reader;
+                const score = x.reader === null ? undefined : scores.get(x.reader);
+                return (
+                  <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
+                    <td className="px-3 py-2">
+                      {(x.reader !== null && READER_EN[x.reader]) || x.reader || "—"}
+                      {primary && <span className="ml-1 text-xs text-sky-700">(primary)</span>}
+                    </td>
+                    <td className="px-3 py-2">{score ?? "—"}</td>
+                    <td className="px-3 py-2">{x.reason ?? "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </Section>
+      )}
+      <p className="mt-2 text-xs text-slate-500">
+        英文版產生時間：{formatDateTime(en.generated_at)}。下方的數字對照表依中文摘要。
+      </p>
     </div>
   );
 }

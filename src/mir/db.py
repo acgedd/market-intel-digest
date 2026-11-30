@@ -181,6 +181,16 @@ class Report(Base):
     reader_reason_flag: Mapped[str | None] = mapped_column(Text)    # banned phrase left in a reader reason after rewrite
     summary_pending: Mapped[bool | None] = mapped_column(Boolean)   # 待摘要: 高/中 left out of a sampled summary run
 
+    # English version (summarize_en.py), written on demand from the report page. Cleared when the
+    # Chinese summary is redone. readers_en: JSON list of {"reader", "reason"} (same readers as readers).
+    summary_en: Mapped[str | None] = mapped_column(Text)
+    key_points_en: Mapped[str | None] = mapped_column(Text)        # JSON list of strings
+    readers_en: Mapped[str | None] = mapped_column(Text)
+    summary_en_check: Mapped[str | None] = mapped_column(String(16))   # ok / needs_review
+    summary_en_check_note: Mapped[str | None] = mapped_column(Text)    # numbers not found in the source
+    summary_en_prompt_version: Mapped[str | None] = mapped_column(String(32))
+    summary_en_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     status_reason: Mapped[str | None] = mapped_column(Text)          # why excluded / filtered out
     run_id: Mapped[str | None] = mapped_column(String(32), index=True)

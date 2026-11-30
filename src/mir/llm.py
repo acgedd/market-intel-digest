@@ -11,6 +11,7 @@ Run `python -m mir.llm` for a minimal Haiku call that checks the API key.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -71,6 +72,12 @@ def get_client() -> anthropic.Anthropic:
     return _client
 
 
+def has_api_key() -> bool:
+    """True when ANTHROPIC_API_KEY is set (environment or .env). The key itself is never returned."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+
+
 def estimate_cost(model: str, input_tokens: int, output_tokens: int,
                   cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> float:
     if model not in PRICES:
@@ -117,8 +124,13 @@ def _call(
     keyword_id: str | None,
     client: anthropic.Anthropic | None,
     engine,
+    timeout: float | None = None,
+    max_retries: int | None = None,
 ) -> LLMResult:
     client = client or get_client()
+    if timeout is not None and hasattr(client, "with_options"):
+        # a caller that holds a lock or a cost cap must not wait 10 minutes with silent retries
+        client = client.with_options(timeout=timeout, max_retries=2 if max_retries is None else max_retries)
     params: dict[str, Any] = {
         "model": model,
         "max_tokens": max_tokens,
@@ -215,12 +227,17 @@ def call_sonnet(prompt: str, *, step: str, system: str | None = None,
                 max_tokens: int = 16000, effort: str | None = None,
                 json_schema: dict | None = None, cache_system: bool = False,
                 run_id: str | None = None, keyword_id: str | None = None,
-                client: anthropic.Anthropic | None = None, engine=None) -> LLMResult:
-    """Sonnet 5.5 for summaries, classification, newsletters."""
+                client: anthropic.Anthropic | None = None, engine=None,
+                timeout: float | None = None, max_retries: int | None = None) -> LLMResult:
+    """Sonnet 5.5 for summaries, classification, newsletters.
+
+    timeout / max_retries: optional limits for this call (seconds; SDK retries).
+    """
     return _call(model=SONNET, step=step, prompt=prompt, system=system,
                  max_tokens=max_tokens, effort=effort, json_schema=json_schema,
                  cache_system=cache_system, run_id=run_id,
-                 keyword_id=keyword_id, client=client, engine=engine)
+                 keyword_id=keyword_id, client=client, engine=engine,
+                 timeout=timeout, max_retries=max_retries)
 
 
 def main() -> int:

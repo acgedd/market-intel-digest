@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine
 from starlette.concurrency import run_in_threadpool
 
-from mir.api import routes_activity, routes_auth, routes_curate, routes_reports, routes_web
+from mir.api import routes_activity, routes_auth, routes_curate, routes_english, routes_reports, routes_web
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
@@ -143,6 +143,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     routes_reports.register(app)
     routes_activity.register(app)
     routes_curate.register(app)
+    routes_english.register(app)
     if settings.web_dist is not None:
         routes_web.register(app)           # production only: pages and assets on the same address
     return app

@@ -30,6 +30,16 @@ library = "Public source"
 # Source of the extra competitors listed at the end of this file.
 extra_competitors_source = "client 2026-11-22 同意（Q4），來源：關鍵字清單「建議補充競爭者」"
 
+# ---------- English version (report page button 「English」) ----------
+# Written from the source on demand, the first time someone asks for it; then kept.
+# User decision 2026-11-30: from the source (not a translation), summary + key points + reader reasons,
+# at most US$1 a day for all English versions together (counted over the last 24 hours).
+[english]
+prompt_version = "summarize_en_v1"
+effort = "medium"
+max_output_tokens = 16000
+max_cost_usd_per_day = 1.0
+
 # SharePoint sub folder for each topic category in the keyword workbook.
 # Allowed sub folders: Market Trend, Competitors, Technology, Exhibition.
 # Industry Event (EV topics) has its own sub folder: client 2026-11-22 (Q3).

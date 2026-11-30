@@ -461,15 +461,17 @@ def data_numbers_in(text: str) -> list[str]:
     return found
 
 
+def unsupported_numbers(written: str, source: str) -> list[str]:
+    """Data numbers in `written` that the source text does not have (normalized, without repeats)."""
+    source_numbers = set(numbers_in(source)) | set(numbers_in(months_to_numbers(_normalize(source))))
+    return [n for n in data_numbers_in(written) if n not in source_numbers]
+
+
 def check_numbers(output: SummaryOutput, source: str) -> list[str]:
     """Problems found; empty list = every data number and every quote is in the source text."""
-    source_numbers = set(numbers_in(source)) | set(numbers_in(months_to_numbers(_normalize(source))))
     source_norm = _normalize(source)
-    problems = []
     written = "\n".join([output.summary, *output.key_points, *(r.reason for r in output.readers)])
-    for n in data_numbers_in(written):
-        if n not in source_numbers:
-            problems.append(f"數字「{n}」不在原文中")
+    problems = [f"數字「{n}」不在原文中" for n in unsupported_numbers(written, source)]
     for c in output.cited_numbers:
         quote = _normalize(c.quote)
         if quote not in source_norm:
@@ -876,6 +878,12 @@ def _call(prompt: str, system: str, settings: SummarizeSettings, r: Report, run_
                        run_id=run_id, keyword_id=r.keyword_id, client=client, engine=engine)
 
 
+def clear_english(r: Report) -> None:
+    """Drop the English version (summarize_en.py) of a report's summary."""
+    r.summary_en = r.key_points_en = r.readers_en = None
+    r.summary_en_check = r.summary_en_check_note = r.summary_en_prompt_version = r.summary_en_at = None
+
+
 def _save_error(engine, report_id: int, message: str) -> None:
     with Session(engine) as session, session.begin():
         session.get(Report, report_id).summary_error = message
@@ -902,6 +910,7 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.summary_error = None
         r.summary_pending = False
         r.status = STATUS_SUMMARIZED
+        clear_english(r)          # an English version of the old summary no longer matches
 
 
 def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSettings | None = None, *,
@@ -1055,6 +1064,7 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
             r.category = r.subcategory = r.library = r.category_note = None
             r.summary_basis = r.summary_check = r.summary_check_note = None
             r.summary_prompt_version = r.summarized_at = r.summary_error = None
+            clear_english(r)
             count += 1
             log_activity("summarize_reset", run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, reason=f"report_id={r.id}", engine=engine)

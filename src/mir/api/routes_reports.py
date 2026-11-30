@@ -22,7 +22,8 @@ from mir.api.config import read_topic_names
 from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
-from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, Report
+from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, STATUS_SUMMARIZED,
+                    Report)
 from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config
@@ -194,6 +195,26 @@ def number_evidence(r: Report, cited: list,
     return out, sentences
 
 
+ENGLISH_NOTE_MAX_CHARS = 500
+
+
+def english_item(r: Report, warnings: list[str]) -> dict | None:
+    """The saved English version, or None when there is none yet."""
+    if not r.summary_en:
+        return None
+    readers = [x for x in json_list(r.readers_en, "readers_en", warnings) if isinstance(x, dict)]
+    note = r.summary_en_check_note
+    return {
+        "summary": r.summary_en,
+        "key_points": [str(p) for p in json_list(r.key_points_en, "key_points_en", warnings)],
+        "readers": [{"reader": x.get("reader"), "reason": x.get("reason")} for x in readers],
+        "check": r.summary_en_check,
+        "check_note": None if note is None else note[:ENGLISH_NOTE_MAX_CHARS],
+        "generated_at": iso_utc(r.summary_en_at),
+        "prompt_version": r.summary_en_prompt_version,
+    }
+
+
 def detail_item(r: Report) -> dict:
     warnings: list[str] = []
     cited = json_list(r.cited_numbers, "cited_numbers", warnings)
@@ -231,6 +252,8 @@ def detail_item(r: Report) -> dict:
         "filter_prompt_version": r.filter_prompt_version,
     })
     item["number_evidence"] = evidence
+    item["english"] = english_item(r, warnings)      # saved English version (routes_english), or None
+    item["english_available"] = r.status == STATUS_SUMMARIZED and bool(r.summary)
     item["warnings"] = warnings
     return item
 
