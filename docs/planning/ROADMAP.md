@@ -1,7 +1,7 @@
 # 開發進度表
 
 最後更新時間：2026-11-30 晚上
-目前在做什麼：s26 完成（伺服器跑 `acd3478`，驗收全過，client 已拿到帳密）。接著依使用者核准的順序：s17 篩選時間差 → 摘要中英文切換（新需求）→ s21 前端 → s22 電子報。
+目前在做什麼：s21 前端（計畫 `docs/planning/s21_frontend_plan.md`，2026-11-30 使用者確認）。經理 Claude；worker A（Sonnet）做 C1–C4、C6，worker B（Sonnet）做 C5；reviewer 唯讀。伺服器跑 `2333602`（英文摘要），還沒放 AI key。之後 s22 電子報。
 
 步驟內容依 `docs/planning/PROMPTS_ClaudeCode.html`；產品範圍依 `ROADMAP_市場情資自動化系統_v2.md`。
 
@@ -18,7 +18,7 @@
 | s18 | 即時動態頁 | 完成 | Claude | `68b39ff` | 已由 s17 完成 |
 | s19 | 最近的報告頁 | 完成 | Claude | `1eb69ae` | 已由 s17 完成（清單 `78f4663`、詳細 `1eb69ae`） |
 | s20 | 上傳頁 | 未開始 | 未指定 | | PDF、PowerPoint、Word 上傳，Confidential 一律拒絕 |
-| s21 | 挑選、歸類、匯出 | 進行中 | s21-backend（後端） | `a8c2710` | 後端完成：兩輪審查與 merge 後寫入路由複審都通過；前端另外排，排定後才標完成 |
+| s21 | 挑選、歸類、匯出 | 進行中 | s21-backend（後端）；s21-front-a、s21-front-b（前端） | `a8c2710`（後端） | 後端完成並審過。前端 C1–C6 見 `s21_frontend_plan.md` 第 7 節：C1 進行中（A） |
 | s22 | 電子報 | 未開始 | 未指定 | | 四類讀者，只用採用的報告 |
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
