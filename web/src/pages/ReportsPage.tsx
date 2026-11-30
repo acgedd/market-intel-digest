@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Badges, RelevanceTag } from "../components/Badges";
+import { Pager } from "../components/Pager";
 import { ReportFilterBar } from "../components/ReportFilterBar";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
@@ -140,24 +141,7 @@ function ReportTable({ data, onPage }: { data: ReportPage; onPage: (page: number
           </tbody>
         </table>
       </div>
-      <nav aria-label="分頁" className="mt-3 flex items-center gap-2">
-        <button
-          type="button"
-          disabled={data.page <= 1}
-          onClick={() => onPage(data.page - 1)}
-          className="rounded-md border border-slate-300 px-3 py-1 text-sm disabled:text-slate-400"
-        >
-          上一頁
-        </button>
-        <button
-          type="button"
-          disabled={data.page >= pages}
-          onClick={() => onPage(data.page + 1)}
-          className="rounded-md border border-slate-300 px-3 py-1 text-sm disabled:text-slate-400"
-        >
-          下一頁
-        </button>
-      </nav>
+      <Pager page={data.page} pages={pages} onPage={onPage} />
     </div>
   );
 }

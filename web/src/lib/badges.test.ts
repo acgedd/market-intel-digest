@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { listItem } from "../test/samples";
-import { reportBadges } from "./badges";
+import { curation, listItem } from "../test/samples";
+import { curationBadges, reportBadges } from "./badges";
 
 const labels = (change: Parameters<typeof listItem>[1]) =>
   reportBadges(listItem(1, { newsletter_eligible: false, ...change })).map((b) => b.label);
@@ -29,5 +29,22 @@ describe("reportBadges", () => {
   it("tones: needs review red, snippet only orange", () => {
     const b = reportBadges(listItem(1, { needs_review: true, snippet_only: true, newsletter_eligible: false }));
     expect(b.map((x) => x.tone)).toEqual(["red", "orange"]);
+  });
+});
+
+describe("curationBadges", () => {
+  const item = (internalOnly: boolean, change: Parameters<typeof listItem>[1] = {}) => ({
+    ...listItem(1, { newsletter_eligible: false, ...change }),
+    curation: curation(1, { internal_only: internalOnly }),
+  });
+
+  it("is the ordinary labels, plus 僅限內部使用 (last) only for internal-only reports", () => {
+    expect(curationBadges(item(false)).map((b) => b.label)).toEqual([]);
+    expect(curationBadges(item(true)).map((b) => b.label)).toEqual(["僅限內部使用"]);
+    expect(curationBadges(item(true, { status: "excluded", needs_review: true })).map((b) => b.label)).toEqual([
+      "需人工確認",
+      "已排除",
+      "僅限內部使用",
+    ]);
   });
 });

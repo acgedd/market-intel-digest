@@ -9,7 +9,7 @@ import { ReportFilterBar } from "./ReportFilterBar";
 function renderBar(props: Partial<Parameters<typeof ReportFilterBar>[0]> = {}) {
   const onChange = vi.fn();
   const onClear = vi.fn();
-  render(
+  const element = (extra: Partial<Parameters<typeof ReportFilterBar>[0]> = {}) => (
     <ReportFilterBar
       filters={DEFAULT_FILTERS}
       options={OPTIONS}
@@ -17,9 +17,11 @@ function renderBar(props: Partial<Parameters<typeof ReportFilterBar>[0]> = {}) {
       onChange={onChange}
       onClear={onClear}
       {...props}
-    />,
+      {...extra}
+    />
   );
-  return { onChange, onClear };
+  const { rerender } = render(element());
+  return { onChange, onClear, rerender: (extra: Partial<Parameters<typeof ReportFilterBar>[0]>) => rerender(element(extra)) };
 }
 
 describe("ReportFilterBar (ordinary, as on 「最近的報告」)", () => {
@@ -67,12 +69,42 @@ describe("ReportFilterBar (ordinary, as on 「最近的報告」)", () => {
     }
   });
 
-  it("the controlled checkboxes are re-created with the value and have autocomplete off", () => {
+  it("the controlled checkboxes have autocomplete off", () => {
     renderBar();
     for (const level of ["高", "中", "低", "無關"]) {
       expect(screen.getByLabelText(`相關度：${level}`)).toHaveAttribute("autocomplete", "off");
     }
     expect(screen.getByLabelText("也顯示排除、近似重複、內容不足")).toHaveAttribute("autocomplete", "off");
+  });
+
+  it("a checkbox whose value changed is a new DOM node (key); an unchanged one stays the same node", () => {
+    const { rerender } = renderBar();
+    const high = screen.getByLabelText("相關度：高");
+    const low = screen.getByLabelText("相關度：低");
+    const none = screen.getByLabelText("相關度：無關");
+    const hidden = screen.getByLabelText("也顯示排除、近似重複、內容不足");
+    expect(low).not.toBeChecked();
+    expect(hidden).not.toBeChecked();
+
+    rerender({ filters: { ...DEFAULT_FILTERS, relevance: ["高", "低"], hidden: true } });
+    const low2 = screen.getByLabelText("相關度：低");
+    const hidden2 = screen.getByLabelText("也顯示排除、近似重複、內容不足");
+    expect(low2).not.toBe(low);
+    expect(low2).toBeChecked();
+    expect(hidden2).not.toBe(hidden);
+    expect(hidden2).toBeChecked();
+    // 中 was turned off: re-created and unticked; 高 and 無關 did not change: same nodes.
+    expect(screen.getByLabelText("相關度：中")).not.toBeChecked();
+    expect(screen.getByLabelText("相關度：高")).toBe(high);
+    expect(screen.getByLabelText("相關度：無關")).toBe(none);
+
+    // The URL goes back to "any": every box that was ticked is re-created and unticked.
+    rerender({ filters: { ...DEFAULT_FILTERS, relevance: "any", hidden: false } });
+    expect(screen.getByLabelText("相關度：高")).not.toBe(high);
+    expect(screen.getByLabelText("相關度：高")).not.toBeChecked();
+    expect(screen.getByLabelText("相關度：低")).not.toBe(low2);
+    expect(screen.getByLabelText("也顯示排除、近似重複、內容不足")).not.toBe(hidden2);
+    expect(screen.getByLabelText("也顯示排除、近似重複、內容不足")).not.toBeChecked();
   });
 
   it("shows the options warning and a bad source domain", async () => {
