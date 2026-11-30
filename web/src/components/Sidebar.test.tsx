@@ -29,8 +29,9 @@ describe("Sidebar", () => {
     renderAt("/activity");
     expect(screen.getByRole("link", { name: "即時動態" })).toHaveAttribute("href", "/activity");
     expect(screen.getByRole("link", { name: "最近的報告" })).toHaveAttribute("href", "/reports");
-    expect(screen.getAllByRole("link")).toHaveLength(2);
-    for (const label of ["上傳", "挑選與歸類", "電子報", "設定"]) {
+    expect(screen.getByRole("link", { name: "挑選與歸類" })).toHaveAttribute("href", "/curate");
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    for (const label of ["上傳", "電子報", "設定"]) {
       expect(screen.queryByRole("link", { name: new RegExp(label) })).toBeNull();
     }
     const upload = screen.getByTestId("nav-disabled-upload");
