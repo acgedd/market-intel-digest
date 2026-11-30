@@ -162,8 +162,91 @@ describe("report detail: 挑選與歸類 panel", () => {
     renderApp("/reports/1");
     const panel = await screen.findByTestId("curation-panel");
     await userEvent.click(await within(panel).findByRole("button", { name: "採用" }));
-    expect(await within(panel).findByText("已儲存，但修改紀錄沒有更新，請重新整理頁面。")).toBeInTheDocument();
+    // the history is closed (a closed <details>), and the notice is still seen
+    expect(within(panel).getByTestId("curation-history")).not.toHaveAttribute("open");
+    const notice = await within(panel).findByText("已儲存，但修改紀錄沒有更新，請重新整理頁面。");
+    expect(notice).toBeVisible();
     expect(within(panel).getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("two saves in a row: a late answer of the first refresh never overwrites the newer one", async () => {
+    const hist1: CurationHistoryRow[] = [ROW];
+    const hist2: CurationHistoryRow[] = [{ ...ROW, field: "category", old_value: null, new_value: "Technology" }, ROW];
+    const gets: Array<(r: Response) => void> = [];
+    let puts = 0;
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1)),
+      "GET /api/reports/1/curation": () => {
+        // the first GET (page load) answers at once; the refreshes wait for the test
+        if (gets.length === 0 && puts === 0) {
+          gets.push(() => {});
+          return json(200, { curation: curation(1), history: [] });
+        }
+        return new Promise<Response>((resolve) => gets.push(resolve));
+      },
+      "PUT /api/reports/1/decision": () =>
+        json(200, { curation: curation(1, { decision: "adopted" }), changed: true, warnings: [] }),
+      "PUT /api/reports/1/classification": () =>
+        json(200, {
+          curation: curation(1, {
+            decision: "adopted",
+            category: { value: "Technology", auto: "Competitors", user: "Technology" },
+          }),
+          changed: true,
+          warnings: [],
+        }),
+    });
+    renderApp("/reports/1");
+    const panel = await screen.findByTestId("curation-panel");
+    puts++;
+    await userEvent.click(await within(panel).findByRole("button", { name: "採用" }));
+    await waitFor(() => expect(gets).toHaveLength(2)); // refresh #1 is on its way
+    await userEvent.selectOptions(within(panel).getByRole("combobox", { name: "子資料夾" }), "Technology");
+    await waitFor(() => expect(gets).toHaveLength(3)); // refresh #2
+    // #2 answers first, then the late #1 with older data
+    gets[2](json(200, {
+      curation: curation(1, {
+        decision: "adopted",
+        category: { value: "Technology", auto: "Competitors", user: "Technology" },
+      }),
+      history: hist2,
+    }));
+    await waitFor(() => expect(within(panel).getAllByTestId("history-row")).toHaveLength(2));
+    gets[1](json(200, { curation: curation(1, { decision: "adopted" }), history: hist1 }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(within(panel).getAllByTestId("history-row")).toHaveLength(2);
+    expect(within(panel).getByRole("combobox", { name: "子資料夾" })).toHaveValue("Technology");
+    expect(within(panel).queryByText("已儲存，但修改紀錄沒有更新，請重新整理頁面。")).toBeNull();
+  });
+
+  it("a late failure of an older refresh does not raise the notice when a newer refresh worked", async () => {
+    const gets: Array<(r: Response) => void> = [];
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1)),
+      "GET /api/reports/1/curation": () => {
+        if (gets.length === 0) {
+          gets.push(() => {});
+          return json(200, { curation: curation(1), history: [] });
+        }
+        return new Promise<Response>((resolve) => gets.push(resolve));
+      },
+      "PUT /api/reports/1/decision": () =>
+        json(200, { curation: curation(1, { decision: "adopted" }), changed: true, warnings: [] }),
+    });
+    renderApp("/reports/1");
+    const panel = await screen.findByTestId("curation-panel");
+    await userEvent.click(await within(panel).findByRole("button", { name: "採用" }));
+    await waitFor(() => expect(gets).toHaveLength(2));
+    await userEvent.click(within(panel).getByRole("button", { name: "不採用" }));
+    await waitFor(() => expect(gets).toHaveLength(3));
+    gets[2](json(200, { curation: curation(1, { decision: "rejected" }), history: [ROW] }));
+    await waitFor(() => expect(within(panel).getAllByTestId("history-row")).toHaveLength(1));
+    gets[1](json(500, { detail: "壞了" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(within(panel).queryByText("已儲存，但修改紀錄沒有更新，請重新整理頁面。")).toBeNull();
+    expect(within(panel).getByRole("button", { name: "不採用" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("moving to another report loads that report's own state", async () => {

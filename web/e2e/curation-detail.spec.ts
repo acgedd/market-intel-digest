@@ -1,13 +1,28 @@
 /**
  * 挑選與歸類 panel on the report detail page, against the real backend and the test database.
- * It puts report 14 back to 未決定 at the end, so other specs see the same data.
+ * Report 14 is put back to 未決定 and automatic classification after every run (also a failed one),
+ * so the other specs and the other browser see the same data.
  */
 import { expect, test } from "@playwright/test";
 import { collectPageErrors, login } from "./helpers";
 
+const REPORT = 14;
+
+test.afterEach(async ({ page, baseURL }) => {
+  // through the API (the page may be anywhere, even on the login page). Same headers as the page sends.
+  const headers = { "X-MIR-Request": "1", Origin: new URL(baseURL ?? "http://127.0.0.1:5174").origin };
+  const reset = async (path: string, data: object) => {
+    const res = await page.request.put(`/api/reports/${REPORT}/${path}`, { headers, data });
+    // 401: the test failed before login, so nothing was changed
+    if (!res.ok() && res.status() !== 401) throw new Error(`clean-up ${path} failed: HTTP ${res.status()}`);
+  };
+  await reset("decision", { decision: "undecided" });
+  await reset("classification", { library: null, category: null });
+});
+
 test("detail page: adopt, change the subfolder, go back to automatic; history follows; survives reload", async ({ page }) => {
   const errors = collectPageErrors(page);
-  await page.goto("/reports/14");
+  await page.goto(`/reports/${REPORT}`);
   await login(page);
   const panel = page.getByTestId("curation-panel");
   const adopt = panel.getByRole("button", { name: "採用", exact: true });
@@ -29,7 +44,7 @@ test("detail page: adopt, change the subfolder, go back to automatic; history fo
   await expect(panel.getByRole("button", { name: "採用", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(panel.getByRole("combobox", { name: "子資料夾" })).toHaveValue("Technology");
 
-  // back to automatic and undecided (also the clean-up)
+  // back to automatic and undecided
   await panel.getByRole("combobox", { name: "子資料夾" }).selectOption({ index: 0 });
   await expect(panel.getByText("人工")).toHaveCount(0);
   await panel.getByRole("button", { name: "未決定" }).click();

@@ -16,6 +16,7 @@ describe("backTarget", () => {
   it.each([
     ["/reports", "/reports"],
     ["/reports?category=Competitors&page=2", "/reports?category=Competitors&page=2"],
+    ["/reports/12", "/reports/12"],
     ["/curate", "/curate"],
     ["/curate?decision=undecided&relevance=高", "/curate?decision=undecided&relevance=高"],
   ])("accepts %s", (from, expected) => {
@@ -26,6 +27,8 @@ describe("backTarget", () => {
     ["//evil.example/curate"],
     ["//evil.example"],
     ["/curatex"],
+    ["/reportsx"],
+    ["/reports2?x=1"],
     ["/curate/extra"],
     ["https://evil.example/curate"],
     ["curate"],

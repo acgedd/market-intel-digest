@@ -84,15 +84,45 @@ describe("CurationControls: decision", () => {
     render(<Harness initial={makeCuration(1)} />);
     await userEvent.click(screen.getByRole("button", { name: "採用" }));
     expect(await screen.findByText("儲存中…")).toBeInTheDocument();
-    for (const name of ["採用", "不採用", "未決定"]) expect(screen.getByRole("button", { name })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "文件庫" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "子資料夾" })).toBeDisabled();
+    // aria-disabled, not disabled: the keyboard focus must stay where it is
+    for (const name of ["採用", "不採用", "未決定"]) {
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("button", { name })).not.toBeDisabled();
+    }
+    expect(screen.getByRole("combobox", { name: "文件庫" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("combobox", { name: "子資料夾" })).toHaveAttribute("aria-disabled", "true");
     // the old value stays until the answer comes
     expect(screen.getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "false");
     release(result(makeCuration(1, { decision: "adopted" })));
     await waitFor(() => expect(screen.queryByText("儲存中…")).toBeNull());
     expect(screen.getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "採用" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "採用" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("while saving, clicks and changes are ignored, and the focus stays on the button", async () => {
+    let release: (r: Response) => void = () => {};
+    const calls = installFetch({
+      "PUT /api/reports/1/decision": () => new Promise<Response>((resolve) => (release = resolve)),
+    });
+    render(<Harness initial={makeCuration(1)} />);
+    const adopt = screen.getByRole("button", { name: "採用" });
+    await userEvent.click(adopt);
+    await screen.findByText("儲存中…");
+    expect(adopt).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "不採用" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "子資料夾" }), "Technology");
+    expect(putCalls(calls)).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "子資料夾" })).toHaveValue("auto");
+    release(result(makeCuration(1, { decision: "adopted" })));
+    await waitFor(() => expect(screen.queryByText("儲存中…")).toBeNull());
+    expect(putCalls(calls)).toHaveLength(1);
+  });
+
+  it("the status area is always in the page (a live region), also when nothing is happening", () => {
+    installFetch({});
+    render(<Harness initial={makeCuration(1)} />);
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("an excluded report cannot be adopted", async () => {
@@ -181,6 +211,24 @@ describe("CurationControls: classification", () => {
     expect(Array.from(library.options).map((o) => o.text)).toEqual(["自動（Internal Insight）", "Internal Insight"]);
     // the category select is unaffected
     expect((screen.getByRole("combobox", { name: "子資料夾" }) as HTMLSelectElement).options).toHaveLength(5);
+  });
+
+  it("an internal-only report with a stored Public source choice shows Internal Insight, never Public source", () => {
+    installFetch({});
+    render(
+      <Harness
+        initial={makeCuration(1, {
+          internal_only: true,
+          library: { value: "Internal Insight", auto: "Public source", user: "Public source" },
+        })}
+      />,
+    );
+    const library = screen.getByRole("combobox", { name: "文件庫" }) as HTMLSelectElement;
+    // 自動 stays as the way back, and it does not promise Public source
+    expect(Array.from(library.options).map((o) => o.text)).toEqual(["自動（Internal Insight）", "Internal Insight"]);
+    expect(library).toHaveValue("Internal Insight");
+    expect(screen.queryByText(/Public source/)).toBeNull();
+    expect(screen.getByText("人工")).toBeInTheDocument();
   });
 
   it("shows 無 when there is no automatic value", () => {
