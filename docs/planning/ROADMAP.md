@@ -1,7 +1,7 @@
 # 開發進度表
 
 最後更新時間：2026-11-30 晚上
-目前在做什麼：s21 前端（計畫 `docs/planning/s21_frontend_plan.md`，2026-11-30 使用者確認）。經理 Claude；worker A（Sonnet）做 C1–C4、C6，worker B（Sonnet）做 C5；reviewer 唯讀。伺服器跑 `2333602`（英文摘要），還沒放 AI key。之後 s22 電子報。
+目前在做什麼：s21 前端完成並 merge（main `06d6862`，還沒部署到 Agent37）。伺服器跑 `2333602`（英文摘要），還沒放 AI key。下一步：使用者決定要不要部署 s21、要不要修 s21 剩下的 low；之後 s22 電子報。
 
 步驟內容依 `docs/planning/PROMPTS_ClaudeCode.html`；產品範圍依 `ROADMAP_市場情資自動化系統_v2.md`。
 
@@ -18,7 +18,7 @@
 | s18 | 即時動態頁 | 完成 | Claude | `68b39ff` | 已由 s17 完成 |
 | s19 | 最近的報告頁 | 完成 | Claude | `1eb69ae` | 已由 s17 完成（清單 `78f4663`、詳細 `1eb69ae`） |
 | s20 | 上傳頁 | 未開始 | 未指定 | | PDF、PowerPoint、Word 上傳，Confidential 一律拒絕 |
-| s21 | 挑選、歸類、匯出 | 進行中 | s21-backend（後端）；s21-front-a、s21-front-b（前端） | `a8c2710`（後端） | 後端完成並審過。前端 C1–C6 見 `s21_frontend_plan.md` 第 7 節：C1 完成（`6108017`，reviewer PASS，3 個 low 併入 C2 修）；C1–C6 完成（main `c4cedd8`；最終審查 PASS；e2e 下載 zip 檢查結構通過）；收尾修正進行中（A：翻頁漏看、存檔中換篩選、5 個 low）；C3（把元件放進清單）、C6 在 C5 之後 |
+| s21 | 挑選、歸類、匯出 | 完成 | s21-backend（後端）；s21-front-a、s21-front-b（前端，Sonnet） | `06d6862` | 後端 `a8c2710`；前端 C1 `6108017`、C2/C4 `b23fd49`、C5 `670cc3e`+`9f556e7`、C3/C6 `d695d33`+`c4cedd8`、收尾 `a23b9ac`+`06d6862`。每個檢查點 reviewer 審過（中間兩次 BLOCK 已修）；e2e 在 Chromium、WebKit 下載 zip 檢查資料夾結構通過。剩下的 low 見「上線前加固」。還沒部署 |
 | s22 | 電子報 | 未開始 | 未指定 | | 四類讀者，只用採用的報告 |
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
@@ -94,4 +94,5 @@
 | 項目 | 狀態 | 負責人 | commit | 要求 |
 |---|---|---|---|---|
 | s17 篩選時間差（BrowserRouter 改成不延後重畫，`web/src/main.tsx`） | 完成 | Claude | （見本次 commit） | `useTransitions={false}`；新 e2e「網域框打字後馬上點勾選框」修前 6/6 失敗、修後 10/10 通過（Chromium、WebKit）；reviewer 審查沒有阻擋。原要求：在 V2（12 月 client 實測）之前完成；補「網域框打字後 0ms 點勾選框」的 e2e、跑全部測試、經 reviewer 審 |
+| s21 前端剩下的 low（最後審查 PASS，2026-11-30）：同一秒兩次存檔可能短暫顯示舊值（`updated_at` 只到秒）；背景重抓沒有逾時；存檔中按下一頁可能漏一篇；重複的失敗提示可能被較舊的成功清掉；後端 `updated_at` 在拿寫入鎖之前取時間 | 待決定 | 未指定 | | 都是很窄的時間差，資料和匯出不受影響；使用者決定要不要修 |
 | 多帳號支援（目前後端只有一組 `MIR_ADMIN_*` 帳號；首次上線只設 client 一個帳號，使用者驗收用同一組） | 待決定 | 未指定 | | 等使用者取得 client 對使用人數的回覆後再決定要不要做；若要做，先寫計畫、經使用者核准 |
