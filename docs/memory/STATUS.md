@@ -5,12 +5,18 @@
 ## 2026-11-30 s21 前端（完成，還沒部署）
 
 - 計畫與完成紀錄：`docs/planning/s21_frontend_plan.md`（第 9 節使用者決定全部照建議；最後的「完成紀錄」）。
-- 團隊：經理 Claude；worker 用 Sonnet（使用者要求）；每個檢查點唯讀 reviewer。main 到 `06d6862`（只在本機，還沒 push）。
+- 團隊：經理 Claude；worker 用 Sonnet（使用者要求）；每個檢查點唯讀 reviewer。main 到 `06d6862`，文件到 `179c7a5`，已 push（2026-11-30）。
 - 功能：選單「挑選與歸類」`/curate`（篩選加決定、文件庫；讀者分數；採用／不採用／未決定與分類下拉按了就存；不符篩選的列淡化留著）；「匯出已採用的 N 篇（zip）」；報告詳細頁「挑選與歸類」區與修改紀錄；全站存檔失敗提示。
 - 測試：Vitest 297、build、e2e 19+1 skip（含下載 zip 檢查結構）、pytest 1457+1 skip。
 - 剩下 5 個 low 記在 ROADMAP「上線前加固」，等使用者決定要不要修。
 - 整合用的 worktree `C:/Users/acgeddzzz/Documents/mir-s21-int`（分支 `feat/s21-front-int`）和 `.claude/worktrees/` 底下 worker 的 worktree 還在，確認不用後可以清掉。
-- 下一步（等使用者）：push；要不要修 low；做 `-CodeOnly` 更新包部署 s21（連 Agent37 前要問）；使用者放伺服器 AI key；之後 s22 電子報。
+- 使用者 2026-11-30 說「先不要做任何事」：push 完就停。下次開始先問使用者，不要自己動手。
+- 等使用者決定的事：
+  1. 要不要修 s21 剩下的 5 個 low（建議等 client 試用後再說）。
+  2. 要不要部署 s21：做 `-CodeOnly` 更新包 → `verify_deploy_bundle.py --browser` → 第 11 節更新（連 Agent37 前要問）。
+  3. 使用者自己放伺服器 AI key（`set_server_ai_key.py`，第 14 節），英文摘要才能用。
+  4. 之後 s22 電子報（大功能，先寫計畫給使用者確認）。
+  5. 伺服器舊版備份（`~/mir-old`、`~/mir-backup-20261129-*`）和本機的 worker worktree 要不要清。
 
 ## 2026-11-30 s17 篩選時間差、摘要中英文切換
 
