@@ -24,7 +24,6 @@ import type {
   CurationListItem,
   CurationPage,
   CurationReader,
-  Decision,
   FilterOptions,
 } from "../lib/types";
 
@@ -42,6 +41,15 @@ const GONE_NOTE = "已不在目前的清單中";
 
 /** The fields that decide whether a report is hidden by default (排除、近似重複、內容不足). */
 type HiddenFlags = Pick<CurationListItem, "status" | "duplicate_of" | "content_insufficient">;
+
+/** True when `a` was saved before `b` (a missing time counts as the oldest; equal or unparsable is not older). */
+function isOlder(a: Curation, b: Curation): boolean {
+  const t = (c: Curation) => {
+    const v = c.updated_at ? Date.parse(c.updated_at) : NaN;
+    return Number.isNaN(v) ? -Infinity : v;
+  };
+  return t(a) < t(b);
+}
 
 function hiddenByDefault(item: HiddenFlags): boolean {
   return item.status === "excluded" || item.duplicate_of !== null || item.content_insufficient;
@@ -67,27 +75,39 @@ export default function CuratePage() {
   const apiQuery = toCurateApiQuery(filters);
   const [options, setOptions] = useState<FilterOptions | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
-  const [list, setList] = useState<ListState>({ status: "loading" });
-  /** The last known number of adopted reports (what the export contains); it survives a reload or an error. */
+  const [list, setListState] = useState<ListState>({ status: "loading" });
+  /**
+   * The number of adopted reports (what the export contains). It comes ONLY from the server's `adopted_total`
+   * (a load or a quiet refresh), never from local arithmetic: that drifted when answers crossed. It survives a
+   * reload or an error, and after a save it is the last server value until the quiet refresh answers.
+   */
   const [adoptedTotal, setAdoptedTotal] = useState<number | null>(null);
   const [reload, setReload] = useState(0);
   /** Rows saved since the list was loaded that no longer match the filters: id -> label. They stay, faded. */
   const [offFilter, setOffFilter] = useState<Record<number, string>>({});
-  /** The decision of every row on this page as the server last told us: the N of the export button follows it. */
-  const known = useRef(new Map<number, Decision>());
-  /** What decides whether each row on this page is hidden by default (see offFilterNote). */
-  const meta = useRef(new Map<number, HiddenFlags>());
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const apiQueryRef = useRef(apiQuery);
   apiQueryRef.current = apiQuery;
-  const listRef = useRef(list);
-  listRef.current = list;
-  /** How many saves landed so far; a quiet refresh that saw one start while it ran is not trusted. */
-  const saves = useRef(0);
-  /** The quiet (background) refresh: the newest one wins, an older answer is dropped. */
-  const quiet = useRef<{ seq: number; ac: AbortController | null }>({ seq: 0, ac: null });
-  const refreshQuietlyRef = useRef<() => void>(() => {});
+  /**
+   * The list as the code last set it. Every change goes through `setList`, which writes the ref at once: an
+   * answer that arrives before React has rendered the previous change must still see it.
+   */
+  const listRef = useRef<ListState>(list);
+  const setList = useCallback((next: ListState) => {
+    listRef.current = next;
+    setListState(next);
+  }, []);
+  /**
+   * The quiet (background) refresh: one request in flight, at most one more queued behind it, so many saves in
+   * a row cannot start a storm. `seq` changes when a full load takes over, so an old answer is dropped.
+   */
+  const quiet = useRef<{ seq: number; ac: AbortController | null; inFlight: boolean; queued: boolean }>({
+    seq: 0,
+    ac: null,
+    inFlight: false,
+    queued: false,
+  });
   const alive = useRef(true);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const { pushError } = useNotices();
@@ -114,15 +134,16 @@ export default function CuratePage() {
 
   useEffect(() => {
     const ac = new AbortController();
-    quiet.current.ac?.abort(); // a full load supersedes a quiet refresh
+    // a full load supersedes a quiet refresh (and whatever was queued: the load reads the list anyway)
+    quiet.current.ac?.abort();
     quiet.current.seq++;
+    quiet.current.inFlight = false;
+    quiet.current.queued = false;
     setRefreshError(null);
     setList({ status: "loading" });
     setOffFilter({});
     apiFetch<CurationPage>(`/api/curation/reports?${apiQuery}`, { signal: ac.signal })
       .then((data) => {
-        known.current = new Map(data.items.map((i) => [i.id, i.curation.decision]));
-        meta.current = new Map(data.items.map((i) => [i.id, i]));
         setList({ status: "ok", data });
         setAdoptedTotal(data.adopted_total);
       })
@@ -150,22 +171,21 @@ export default function CuratePage() {
       setSearchParams(toCurateSearchParams({ ...filtersRef.current, page: lastPage }), { replace: true });
   }, [pastEnd, lastPage, setSearchParams]);
 
-  /** A row was saved (or found saved after a lost answer). Replace its state in place: no reload, no unmount. */
-  const rowSaved = useCallback((id: number, curation: Curation) => {
-    saves.current++;
-    const before = known.current.get(id);
-    known.current.set(id, curation.decision);
-    if (before !== undefined && before !== curation.decision) {
-      const delta = (curation.decision === "adopted" ? 1 : 0) - (before === "adopted" ? 1 : 0);
-      setAdoptedTotal((n) => (n === null ? n : Math.max(0, n + delta)));
-    }
-    setList((s) =>
-      s.status === "ok"
-        ? { ...s, data: { ...s.data, items: s.data.items.map((i) => (i.id === id ? { ...i, curation } : i)) } }
-        : s,
-    );
+  /**
+   * Put a save's answer on its row, in place (no reload, no unmount), and work out whether the row still
+   * matches the filters. An answer older than what the row already shows (by `updated_at`) is ignored.
+   */
+  const applyCuration = useCallback((id: number, incoming: Curation) => {
+    const s = listRef.current;
+    if (s.status !== "ok") return;
+    const row = s.data.items.find((i) => i.id === id);
+    if (!row || isOlder(incoming, row.curation)) return;
+    setList({
+      ...s,
+      data: { ...s.data, items: s.data.items.map((i) => (i.id === id ? { ...i, curation: incoming } : i)) },
+    });
     setOffFilter((m) => {
-      const note = offFilterNote(curation, filtersRef.current, meta.current.get(id));
+      const note = offFilterNote(incoming, filtersRef.current, row);
       if (note === null) {
         if (!(id in m)) return m;
         const rest = { ...m };
@@ -178,11 +198,10 @@ export default function CuratePage() {
 
   /**
    * Reload the current list in the background: no loading state, the rows stay mounted (a row that is being
-   * saved keeps its controls). The server's answer replaces the rows it lists and the adopted total; a row the
-   * answer no longer lists stays, faded. Used when a save succeeded after its row was gone, or after the
-   * filters had changed: the list on screen may then show the old row and the old N.
-   * The newest refresh wins (sequence number plus abort); if a save landed while one was running, it is
-   * not trusted and runs again.
+   * saved keeps its controls). The answer gives the adopted total and replaces the rows it lists, except a row
+   * whose local state is newer (never go older); a row the answer no longer lists stays, faded. Called after
+   * every successful save (so N always comes from the server) and after a late one.
+   * One request runs at a time; calls during it queue as ONE more run after it.
    */
   const refreshQuietly = useCallback(() => {
     if (!alive.current) return;
@@ -190,15 +209,26 @@ export default function CuratePage() {
     // a full load is under way: restart it, so it reads the list after the save
     if (status === "loading") return setReload((n) => n + 1);
     if (status !== "ok") return; // an error is on screen with its own retry button
-    quiet.current.ac?.abort();
+    const q = quiet.current;
+    if (q.inFlight) {
+      q.queued = true;
+      return;
+    }
+    q.inFlight = true;
     const ac = new AbortController();
-    quiet.current.ac = ac;
-    const seq = ++quiet.current.seq;
-    const startedWith = saves.current;
+    q.ac = ac;
+    const seq = q.seq;
+    const finish = () => {
+      if (seq !== quiet.current.seq) return; // a full load took over and reset the flags
+      quiet.current.inFlight = false;
+      if (quiet.current.queued) {
+        quiet.current.queued = false;
+        refreshQuietly();
+      }
+    };
     apiFetch<CurationPage>(`/api/curation/reports?${apiQueryRef.current}`, { signal: ac.signal })
       .then((data) => {
         if (!alive.current || ac.signal.aborted || seq !== quiet.current.seq) return;
-        if (saves.current !== startedWith) return refreshQuietlyRef.current();
         const shown = listRef.current.status === "ok" ? listRef.current.data.items : [];
         const incoming = new Map(data.items.map((i) => [i.id, i]));
         const used = new Set<number>();
@@ -207,33 +237,55 @@ export default function CuratePage() {
           const fresh = incoming.get(row.id);
           if (fresh) {
             used.add(row.id);
-            return fresh;
+            if (!isOlder(fresh.curation, row.curation)) return fresh;
+            // the row has a newer local save than this answer: keep it (and its fade, if it needs one)
+            const note = offFilterNote(row.curation, filtersRef.current, row);
+            if (note !== null) off[row.id] = note;
+            return row;
           }
           off[row.id] = offFilterNote(row.curation, filtersRef.current, row) ?? GONE_NOTE;
           return row;
         });
         for (const item of data.items) if (!used.has(item.id)) items.push(item);
-        known.current = new Map(items.map((i) => [i.id, i.curation.decision]));
-        meta.current = new Map(items.map((i) => [i.id, i]));
         setRefreshError(null);
         setList({ status: "ok", data: { ...data, items } });
         setOffFilter(off);
         setAdoptedTotal(data.adopted_total);
+        finish();
       })
       .catch((err) => {
         if (isAbort(err) || (err instanceof ApiError && err.status === 401)) return;
         if (!alive.current || seq !== quiet.current.seq) return;
         console.error("[curate] quiet refresh", err);
         setRefreshError(`清單更新失敗：${messageOf(err)}。畫面上的篇數可能不是最新的，請重新整理`);
+        quiet.current.queued = false;
+        finish();
       });
   }, []);
-  refreshQuietlyRef.current = refreshQuietly;
 
-  /** A save succeeded after its row was left (paged away, filters changed): see refreshQuietly. */
-  const rowLateSaved = useCallback(() => {
-    saves.current++;
-    refreshQuietly();
-  }, [refreshQuietly]);
+  /** A row was saved (or found saved after a lost answer): show it, then ask the server for N and the list. */
+  const rowSaved = useCallback(
+    (id: number, curation: Curation) => {
+      applyCuration(id, curation);
+      refreshQuietly();
+    },
+    [applyCuration, refreshQuietly],
+  );
+
+  /**
+   * A save succeeded after its row was left (paged away, filters changed): the row, if it is still on this
+   * page, takes the answer; then the list is refreshed. KNOWN LIMIT: the answer goes to the CuratePage that
+   * started the save. If the user left /curate and came back, that page instance is gone and the new one
+   * does not hear of it; its own load reads the server, so only a load that started before the save landed
+   * can show the old state until the next save or reload. No app-level event bus on purpose.
+   */
+  const rowLateSaved = useCallback(
+    (id: number, curation: Curation) => {
+      applyCuration(id, curation);
+      refreshQuietly();
+    },
+    [applyCuration, refreshQuietly],
+  );
 
   // Leaving a page whose rows have left the filter: going on (下一頁) first reloads this same page. The saved
   // rows left the server's list, so the reports that came after them moved up onto this page, still unseen;
@@ -284,6 +336,7 @@ export default function CuratePage() {
               data={list.data}
               offFilter={offFilter}
               onPage={goToPage}
+              onReload={() => setReload((n) => n + 1)}
               onSaved={rowSaved}
               onLateSaved={rowLateSaved}
               onError={pushError}
@@ -298,6 +351,7 @@ function CurateTable({
   data,
   offFilter,
   onPage,
+  onReload,
   onSaved,
   onLateSaved,
   onError,
@@ -305,8 +359,9 @@ function CurateTable({
   data: CurationPage;
   offFilter: Record<number, string>;
   onPage: (page: number) => void;
+  onReload: () => void;
   onSaved: (id: number, curation: Curation) => void;
-  onLateSaved: () => void;
+  onLateSaved: (id: number, curation: Curation) => void;
   onError: PushError;
 }) {
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
@@ -343,9 +398,22 @@ function CurateTable({
           </tbody>
         </table>
       </div>
-      {off > 0 && (
+      {off > 0 && data.page < pages && (
         <p data-testid="paging-hint" className="mt-3 text-sm text-slate-700">
           有 {off} 篇已不符合篩選，換頁前會先重新整理清單：按「下一頁」會重新載入這一頁（補上還沒看過的報告），再按一次才會換頁。
+        </p>
+      )}
+      {off > 0 && data.page >= pages && (
+        // the last (or only) page: 下一頁 is disabled, so do not point at it
+        <p data-testid="paging-hint" className="mt-3 text-sm text-slate-700">
+          有 {off} 篇已不符合篩選。
+          <button
+            type="button"
+            onClick={onReload}
+            className="ml-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+          >
+            重新整理清單
+          </button>
         </p>
       )}
       <Pager page={data.page} pages={pages} onPage={onPage} />
@@ -366,7 +434,7 @@ function CurateRow({
   /** Set when a save moved this row out of the current filters: it stays, faded, with this label. */
   note: string | null;
   onSaved: (id: number, curation: Curation) => void;
-  onLateSaved: () => void;
+  onLateSaved: (id: number, curation: Curation) => void;
   onError: PushError;
 }) {
   const meta = [item.source_domain, formatDate(item.published_at), item.topic_ids.join(", ")].filter(

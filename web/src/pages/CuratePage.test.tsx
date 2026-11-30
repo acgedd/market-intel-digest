@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ME, installFetch, json, type FakeCall, type FakeHandler } from "../test/fakeFetch";
 import { renderApp } from "../test/renderApp";
+import { curationServer } from "../test/fakeCurationServer";
 import { OPTIONS, curation, curationItem, curationPage } from "../test/samples";
 import CuratePage from "./CuratePage";
 
@@ -444,20 +445,15 @@ function deferred() {
   return { box, promise };
 }
 
-const saved = (id: number, change: Parameters<typeof curation>[1] = {}) =>
-  json(200, { curation: curation(id, change), changed: true, warnings: [] });
 const adoptButton = (row: HTMLElement) => within(row).getByRole("button", { name: "採用" });
 const exportButton = (n: number) => screen.findByRole("button", { name: `匯出已採用的 ${n} 篇（zip）` });
 
 describe("CuratePage (saving in the rows)", () => {
-  it("a saved row changes in place: same element, no loading, no new list request", async () => {
-    const calls = installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () =>
-        json(200, curationPage([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })], 2, 4)),
-      "PUT /api/reports/1/decision": () => saved(1, { decision: "adopted" }),
+  it("a saved row changes in place: same element, no loading; the quiet refresh then brings N from the server", async () => {
+    const server = curationServer([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })], {
+      baseAdopted: 4,
     });
+    const calls = installFetch(server.routes);
     renderApp("/curate");
     const rows = await screen.findAllByTestId("curate-row");
     await exportButton(4);
@@ -466,7 +462,9 @@ describe("CuratePage (saving in the rows)", () => {
     // the same DOM element is still on the page (not unmounted), the other row is untouched
     expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]);
     expect(screen.queryByTestId("loading")).toBeNull();
-    expect(listCalls(calls)).toHaveLength(1);
+    await exportButton(5); // from the server's adopted_total after the save
+    expect(listCalls(calls)).toHaveLength(2);
+    expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]);
     expect(within(rows[1]).getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "true");
     // no filter on 決定: the row still matches, so no fade and no label
     expect(rows[0]).not.toHaveAttribute("data-off-filter");
@@ -474,14 +472,8 @@ describe("CuratePage (saving in the rows)", () => {
   });
 
   it("a row that no longer matches the filter stays, faded, with its new decision, until the filters change", async () => {
-    const calls = installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () =>
-        json(200, curationPage([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })], 2, 0)),
-      "PUT /api/reports/1/decision": (_url, init) =>
-        saved(1, { decision: JSON.parse(String(init.body)).decision }),
-    });
+    const server = curationServer([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })]);
+    const calls = installFetch(server.routes);
     renderApp("/curate?decision=undecided");
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.click(adoptButton(rows[0]));
@@ -489,8 +481,11 @@ describe("CuratePage (saving in the rows)", () => {
     expect(rows[0]).toHaveClass("opacity-60");
     expect(rows[0]).toHaveAttribute("data-off-filter", "true");
     expect(rows[1]).not.toHaveClass("opacity-60");
+    // the quiet refresh after the save no longer lists it, but it stays (same element), faded
+    await exportButton(1);
     expect(screen.getAllByTestId("curate-row")).toHaveLength(2);
-    expect(listCalls(calls)).toHaveLength(1);
+    expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]);
+    expect(rows[0]).toHaveAttribute("data-off-filter", "true");
 
     // changing the decision again updates the label; going back to a matching value removes the fade
     await userEvent.click(within(rows[0]).getByRole("button", { name: "不採用" }));
@@ -502,25 +497,17 @@ describe("CuratePage (saving in the rows)", () => {
     // adopt again, then change a filter: the list loads again and the fade is gone
     await userEvent.click(adoptButton(rows[0]));
     await within(rows[0]).findByTestId("off-filter-note");
+    const before = listCalls(calls).length;
     await userEvent.click(screen.getByLabelText("相關度：低"));
-    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
-    await screen.findAllByTestId("curate-row");
-    expect(screen.queryByTestId("off-filter-note")).toBeNull();
+    await waitFor(() => expect(listCalls(calls).length).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByTestId("off-filter-note")).toBeNull());
+    // the server's list (undecided only) now has just the other report
+    await waitFor(() => expect(screen.getAllByTestId("curate-row")).toHaveLength(1));
     for (const row of screen.getAllByTestId("curate-row")) expect(row).not.toHaveClass("opacity-60");
   });
 
   it("with a library or 子資料夾 filter, a row saved to another value is faded with that value as the label", async () => {
-    installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1), curationItem(2)], 2, 0)),
-      "PUT /api/reports/1/classification": () =>
-        saved(1, {
-          library: { value: "Internal Insight", auto: "Public source", user: "Internal Insight" },
-        }),
-      "PUT /api/reports/2/classification": () =>
-        saved(2, { category: { value: "Technology", auto: "Competitors", user: "Technology" } }),
-    });
+    installFetch(curationServer([curationItem(1), curationItem(2)]).routes);
     renderApp("/curate?library=Public+source&category=Competitors");
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.selectOptions(within(rows[0]).getByRole("combobox", { name: "文件庫" }), "Internal Insight");
@@ -529,16 +516,8 @@ describe("CuratePage (saving in the rows)", () => {
     expect(await within(rows[1]).findByTestId("off-filter-note")).toHaveTextContent("子資料夾：Technology");
   });
 
-  it("the export number follows the saves: up on adopt, down on adopt -> reject, never below 0, unchanged by a classification save", async () => {
-    installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1), curationItem(2)], 2, 1)),
-      "PUT /api/reports/1/decision": (_u, init) => saved(1, { decision: JSON.parse(String(init.body)).decision }),
-      "PUT /api/reports/1/classification": () =>
-        saved(1, { decision: "adopted", category: { value: "Technology", auto: "Competitors", user: "Technology" } }),
-      "PUT /api/reports/2/decision": (_u, init) => saved(2, { decision: JSON.parse(String(init.body)).decision }),
-    });
+  it("the export number is the server's: up on adopt, down on adopt -> reject, unchanged by a classification save", async () => {
+    installFetch(curationServer([curationItem(1), curationItem(2)], { baseAdopted: 1 }).routes);
     renderApp("/curate");
     const rows = await screen.findAllByTestId("curate-row");
     await exportButton(1);
@@ -558,30 +537,27 @@ describe("CuratePage (saving in the rows)", () => {
     await exportButton(1);
   });
 
-  it("N cannot go negative, even when the list said 0 adopted but the row showed one", async () => {
-    installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () =>
-        json(200, curationPage([curationItem(1, { curation: curation(1, { decision: "adopted" }) })], 1, 0)),
-      "PUT /api/reports/1/decision": () => saved(1, { decision: "rejected" }),
-    });
+  it("N shows what the server says, even when the list said 0 adopted but the row showed one", async () => {
+    // the server has 0 adopted outside the list and one adopted row; un-adopting it gives 0 (never below)
+    installFetch(
+      curationServer([curationItem(1, { curation: curation(1, { decision: "adopted" }) })], { baseAdopted: 0 }).routes,
+    );
     renderApp("/curate");
     const row = await screen.findByTestId("curate-row");
+    await exportButton(1);
     await userEvent.click(within(row).getByRole("button", { name: "不採用" }));
     await waitFor(() => expect(within(row).getByRole("button", { name: "不採用" })).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByRole("button", { name: /匯出已採用的 0 篇/ })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: /匯出已採用的 0 篇/ })).toBeDisabled());
   });
 
   it("a late resync (the answer was lost, then the server turned out to have saved) updates the row and N once", async () => {
+    const server = curationServer([curationItem(1)], { baseAdopted: 4 });
     installFetch({
-      "GET /api/auth/me": () => json(200, ME),
-      "GET /api/reports/filters": () => json(200, OPTIONS),
-      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1)], 1, 4)),
+      ...server.routes,
       "PUT /api/reports/1/decision": () => {
+        server.set(1, { decision: "adopted" }); // the server saved, but the answer is lost
         throw new TypeError("down");
       },
-      "GET /api/reports/1/curation": () => json(200, { curation: curation(1, { decision: "adopted" }), history: [] }),
     });
     renderApp("/curate");
     const row = await screen.findByTestId("curate-row");

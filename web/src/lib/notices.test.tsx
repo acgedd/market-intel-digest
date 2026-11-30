@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CurationControls } from "../components/CurationControls";
 import { CurationPanel } from "../components/CurationPanel";
 import { installFetch, json } from "../test/fakeFetch";
 import { curation } from "../test/samples";
@@ -239,6 +240,44 @@ describe("CurationPanel with the provider", () => {
     await userEvent.click(screen.getByRole("button", { name: "採用" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "true"));
     expect(screen.queryByTestId("app-notice")).toBeNull();
+  });
+
+  it("a late success of an OLDER save does not clear a NEWER failure of the same report", async () => {
+    const hold = (() => {
+      const box: { release: (r: Response) => void } = { release: () => {} };
+      return { box, promise: new Promise<Response>((resolve) => (box.release = resolve)) };
+    })();
+    let puts = 0;
+    installFetch({
+      "PUT /api/reports/1/decision": () =>
+        ++puts === 1 ? hold.promise : json(409, { detail: "新的失敗" }),
+    });
+    function Row() {
+      const { pushError } = useNotices();
+      const [n, setN] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setN((v) => v + 1)}>
+            remount
+          </button>
+          <CurationControls key={n} reportId={1} curation={curation(1)} reportStatus="summarized" onError={pushError} />
+        </>
+      );
+    }
+    render(
+      <NoticeProvider>
+        <NoticeList />
+        <Row />
+      </NoticeProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "採用" })); // save A: its answer is held
+    await userEvent.click(screen.getByRole("button", { name: "remount" })); // the row is left and comes back
+    await userEvent.click(screen.getByRole("button", { name: "採用" })); // save B fails
+    expect(await screen.findByTestId("app-notice")).toHaveTextContent("報告 #1 儲存失敗：新的失敗");
+    hold.box.release(json(200, { curation: curation(1, { decision: "adopted" }), changed: true, warnings: [] }));
+    await new Promise((r) => setTimeout(r, 40));
+    // A succeeded late; B's failure is newer than A's start, so it stays
+    expect(screen.getByTestId("app-notice")).toHaveTextContent("新的失敗");
   });
 
   it("a failure while the panel is open shows both in the panel and as a notice", async () => {
