@@ -1,8 +1,8 @@
 # 目前進度
 
-最後更新：2026-11-29 下午
+最後更新：2026-11-30 晚上
 
-## 2026-11-29 首次上線 Agent37（進行中）
+## 2026-11-29 首次上線 Agent37（完成，2026-11-30 驗收全過）
 
 - 執行個體 `8i5z93vsk3`（mir-newsletter），公開網址 `https://8e9895a4cc49131adb31.agent37.app`（`http://` 會 301 轉到 https）。部署包 sha256 `2b813ba9…7f52`（commit `59a4204`）上傳後在伺服器比對相同，解壓到 `/home/node/mir`。
 - 連線方式：Claude 用 `ssh root@8i5z93vsk3.agent37.app`（`~/.ssh/config` 的 agent37 ProxyCommand，要 `AGENT37_API_KEY` 環境變數，從 `.env` 讀、不印出），再 `su - node`。node 不能直接 SSH。第一次連線被拒，API 重開執行個體後才生效。
@@ -19,7 +19,14 @@
 - 版本對照：伺服器跑 `acd3478`；main 是 `d80927a`，加上記這段的文件 commit。兩者差異只有文件（`acd3478..d80927a` 改 `STATUS.md`、`deploy_agent37.md`、兩份舊計畫的「已被取代」註記），程式、測試、`deploy/` 都一樣，所以伺服器不用更新。
 - 伺服器上的舊版備份（`~/mir-backup-20261129-035103*` 三項）保留，使用者說可以才刪。
 - 以後要連 Agent37（API 或 SSH）之前先問使用者，不能因為 `.env` 有 key 就自己用。
-- 下一步（使用者）：第 9 節 9-A 到 9-E（X-Real-IP 偽造測試）；第 10 節 Safari 驗收、10.1、10.3（睡眠與重開機）。第 11 節更新流程留到下次改程式時實測。
+- 第 9 節 9-A 到 9-E（X-Real-IP 偽造測試，2026-11-29 使用者操作）通過：`TRUSTED_PROXIES` 留空時計數用代理 IP `10.90.0.1`；設成 `10.90.0.1` 後計數用使用者真實 IP，假的 `X-Forwarded-For` 不影響。伺服器現在 `TRUSTED_PROXIES=10.90.0.1`、`MIR_DEBUG_LOGIN_IP=false`（重開後 debug 提示 0 筆）。
+- 第 10.3 節睡眠與重開機（2026-11-30 使用者用桌面 `b_test.ps1` 跑，結果由 `collect_results.ps1` 收集）通過：
+  - 實例設定 `auto_sleep=True`、`idle_timeout_seconds=900`（閒置 15 分鐘睡）。閒置 20 分鐘後狀態 sleeping；第一次請求 1 秒回 HTTP 200。睡眠後伺服器程序沒有重開（同一 PID 20、uptime 1 天、`server.log` 沒有新的 start），像是暫停後繼續。
+  - 重新啟動（API）：送出後 7 秒 HTTP 200，60 秒後再測 1 秒；`server.log` 新增 2026-11-30T11:48:15Z start，開機檔有新的成功紀錄，只有 1 個伺服器。
+  - 之前看到「一直 running 不睡」，推測是有分頁或 SSH 連著（沒有驗證）；這次測試時連線數 0，有睡著。
+- 第 10 節 Mac Safari 驗收（新手文件 C 段 16 項，使用者自己在 Mac Safari 做）全部通過，第 12 項 `deploy_check` 有出現。之後使用者已當面把帳密告訴 client（照原決定：驗收後才告知）。**s26 完成（2026-11-30）。** 第 11 節更新流程留到下次改程式時實測。
+- 下一步（使用者 2026-11-30 核准，Claude 自己 commit、push）：s17 篩選時間差 → 摘要中英文切換（新需求）→ s21 前端 → s22 電子報。伺服器舊版備份還沒刪（刪除前再跟使用者確認一次）。
+- 新手版逐步文件 `docs/planning/deploy_walkthrough_beginner.md`（2026-11-29，未 commit）：A 偽造測試、B 睡眠與重開機、C 可轉給 client 的 Safari 清單；指令都填好實際值，不確定處標【不確定】。待使用者決定：client 自己驗收的話，帳密要在驗收前親口告知（和原本「驗收後才告知」的順序不同）。
 - 下一步（Claude，伺服器驗收完成後才做）：把 `set_server_login.py`、`set-login.sh` 放進專案（例如 `scripts/`）。要求：密碼只由使用者在自己電腦輸入或產生，不顯示、不寫進檔案或紀錄；加測試；reviewer 審；不加進部署包 key 掃描的例外。
 
 ## 2026-11-28 團隊作業（完成，已 push）
