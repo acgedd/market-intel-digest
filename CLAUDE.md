@@ -125,7 +125,9 @@ web/                      階段 2 前端（React、TypeScript、Vite、Tailwind
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
   src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
-  src/pages/              LoginPage、ActivityPage、ReportsPage、ReportDetailPage、NotOpenPage
+  src/pages/              LoginPage、ActivityPage、ReportsPage、ReportDetailPage、CuratePage（s21 挑選與歸類、匯出）、NotOpenPage
+  src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurationPanel、ReportFilterBar、ExportButton 等
+  src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
   e2e/                    Playwright 端到端測試（Chromium、WebKit）
 output/                   產生的檢查檔（含報告內容，不進 Git）
