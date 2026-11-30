@@ -2,6 +2,22 @@
 
 最後更新：2026-11-30 晚上
 
+## 2026-11-30 s17 篩選時間差、摘要中英文切換
+
+- s17 篩選時間差（`fb0c173`，已 push）：`BrowserRouter useTransitions={false}`；新 e2e「網域框打字後馬上點勾選框」修前 6/6 失敗、修後 10/10；reviewer 沒有阻擋。
+- 摘要中英文切換（使用者新增的需求，決定見 DECISIONS 2026-11-30）：
+  - 後端：`src/mir/summarize_en.py`、`src/mir/api/routes_english.py`（`PUT /api/reports/{id}/english`，body `{}`，寫入規則同 s21）；新欄位 `summary_en`、`key_points_en`、`readers_en`、`summary_en_check`、`summary_en_check_note`、`summary_en_prompt_version`、`summary_en_at`（伺服器更新時第 11.4 節的 migrate 會補）；prompt `summarize_en_v1*.md`；設定 `config/summarize.toml` `[english]`（每 24 小時 US$1）。詳細頁多 `english`、`english_available`。
+  - 錯誤碼：沒有中文摘要 409、另一篇產生中 409、超過上限 429、伺服器沒有 key 501（不用 503，前端 503 一律顯示「系統忙碌」）、AI 失敗 502。拒絕也寫動態紀錄 `summarize_en_result`。
+  - AI 呼叫：逾時 120 秒、SDK 最多重試 1 次（`llm.call_sonnet` 新增 timeout、max_retries 參數）；第一次呼叫後已達上限就不重寫，標需人工確認。
+  - 前端：報告詳細頁「中文／English」切換（網址 `?lang=en`）、「產生英文版」按鈕、需人工確認紅字；英文版沒有自己的數字對照表（表格依中文摘要）。
+  - `scripts/set_server_ai_key.py`：使用者自己跑，key 隱藏輸入、經 SSH stdin 寫進伺服器 `~/mir/.env`（600），輸出遮蔽；部署文件第 14 節。
+  - 測試：pytest 1453、Vitest 99、build、e2e 13+1 skip。reviewer：沒有阻擋；已修 High 1（逾時）、Medium 2–5、Low 7–10。沒做：Medium 6 的數字文字（three、double）不檢查（寫在模組說明）；Low 11 英文版需人工確認後沒有「重新產生」按鈕；Low 12 備援模型價格沿用 Sonnet（原本就這樣）。
+  - 本機開發按「產生英文版」會用自己電腦 `.env` 的 key，真的花錢（每篇約 US$0.03）。
+- 下一步：
+  1. 使用者：Anthropic 開 `mir-server` workspace（月上限 US$10）與專用 key。
+  2. 部署（要先問使用者才連 Agent37）：`-CodeOnly` 部署包 → `verify_deploy_bundle.py --browser` → 第 11 節更新（含 migrate）→ 使用者跑 `set_server_ai_key.py` → Safari 試按一篇 English。
+  3. 之後：s21 前端（挑選、歸類、匯出頁）→ s22 電子報。
+
 ## 2026-11-29 首次上線 Agent37（完成，2026-11-30 驗收全過）
 
 - 執行個體 `8i5z93vsk3`（mir-newsletter），公開網址 `https://8e9895a4cc49131adb31.agent37.app`（`http://` 會 301 轉到 https）。部署包 sha256 `2b813ba9…7f52`（commit `59a4204`）上傳後在伺服器比對相同，解壓到 `/home/node/mir`。

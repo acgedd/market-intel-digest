@@ -134,3 +134,6 @@
 | 2026-11-29 | 登入鎖定改讀可信代理的 `X-Real-IP`（只在連線來自 `TRUSTED_PROXIES` 時，預設空）；`X-Forwarded-For` 一律不讀；`MIR_DEBUG_LOGIN_IP` 除錯日誌；`TRUSTED_PROXIES` 由使用者照部署文件第 9 節驗收通過才設 | 使用者決定。實測 Agent37 代理會蓋掉 `X-Real-IP`、但原樣傳入用戶端的 `X-Forwarded-For` |
 | 2026-11-29 | 以後連 Agent37（API 或 SSH）之前一律先問使用者；伺服器上的舊版備份保留到使用者說可以才刪 | 使用者決定。環境裡有 key 不代表每次都授權連線 |
 | 2026-11-29 | `set_server_login.py`、`set-login.sh` 要放進專案（例如 `scripts/`），排在伺服器驗收完成之後；密碼只由使用者在自己電腦輸入或產生，不顯示、不寫進檔案或紀錄；要有測試、reviewer 審；不加進部署包 key 掃描的例外 | 使用者決定 |
+| 2026-11-30 | s26 部署驗收全過（X-Real-IP 偽造、Mac Safari 16 項、睡眠與重開機）；伺服器 `TRUSTED_PROXIES=10.90.0.1`；帳密在驗收後當面告訴 client | 使用者自己在 Mac Safari 驗收，照原本「驗收後才告知」的順序 |
+| 2026-11-30 | 報告詳細頁加「中文／English」切換：按 English 時伺服器用 Sonnet **從原文**寫英文摘要、重點、讀者理由（讀者分數沿用中文版），存起來之後不再花錢；同一套數字檢查，不通過重寫一次，仍不通過標紅；每 24 小時英文版合計上限 US$1（`config/summarize.toml` 的 `[english]`） | 使用者決定（選從原文寫、三項都切、伺服器放 key 現場產生） |
+| 2026-11-30 | 伺服器放一把**專用**的 Anthropic key（只在伺服器 `~/mir/.env`，用 `scripts/set_server_ai_key.py` 由使用者自己經 SSH stdin 寫入，不顯示、不存檔）；建議在 Anthropic 另開 workspace 設每月上限 US$10 | 使用者決定；程式的每日上限是主要保護，workspace 月上限是備用 |

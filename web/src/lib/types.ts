@@ -88,6 +88,27 @@ export interface ReportDetail extends ReportListItem {
   summary_prompt_version: string | null;
   filter_prompt_version: string | null;
   number_evidence: NumberEvidence[];
+  /** The saved English version (written on demand), or null. */
+  english: EnglishVersion | null;
+  /** The report has a Chinese summary, so an English version can be asked for. */
+  english_available: boolean;
+  warnings: string[];
+}
+
+export interface EnglishVersion {
+  summary: string;
+  key_points: string[];
+  readers: { reader: string | null; reason: string | null }[];
+  check: string | null;
+  check_note: string | null;
+  generated_at: string | null;
+  prompt_version: string | null;
+}
+
+export interface EnglishWriteResult {
+  english: EnglishVersion | null;
+  generated: boolean;
+  cost_usd: number;
   warnings: string[];
 }
 

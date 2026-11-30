@@ -512,8 +512,9 @@ MAX_ID = 9223372036854775807                 # the largest number SQLite can hol
 ID_ROUTES = [("GET", "/api/reports/{report_id}"),
              ("PUT", "/api/reports/{report_id}/decision"),
              ("PUT", "/api/reports/{report_id}/classification"),
-             ("GET", "/api/reports/{report_id}/curation")]
-ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}}
+             ("GET", "/api/reports/{report_id}/curation"),
+             ("PUT", "/api/reports/{report_id}/english")]
+ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}, "english": {}}
 
 
 def call_with_id(client, method: str, path: str, rid):
@@ -577,7 +578,11 @@ def test_id_in_range_but_missing_is_404(client, method, path, rid):
 @pytest.mark.parametrize("method, path", ID_ROUTES)
 def test_valid_id_still_works(client, method, path):
     add_report(client, 1)
-    assert call_with_id(client, method, path, 1).status_code == 200
+    r = call_with_id(client, method, path, 1)
+    if path.endswith("/english"):     # found; the test report has no readers, so no AI call is made
+        assert r.status_code == 409 and "不完整" in r.json()["detail"], r.text
+    else:
+        assert r.status_code == 200
 
 
 @pytest.mark.parametrize("method, path", ID_ROUTES)

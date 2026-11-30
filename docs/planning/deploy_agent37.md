@@ -1169,12 +1169,55 @@ sh ~/mir/post-restart.sh
 
 ## 13. 以後如果要在伺服器上跑蒐集流程
 
-目前伺服器只顯示資料，不蒐集、不呼叫 AI。
+目前伺服器只顯示資料，不蒐集；唯一會呼叫 AI 的是報告頁的英文版（第 14 節）。
 以後如果要在伺服器上執行 `python -m mir run`，要先處理：
 
 - `.env` 加上 `DATABASE_URL=sqlite:///data/mir.db`。
   不加的話，蒐集流程用的是預設的 `~/mir/mir.db`，儀表板讀的是 `data/mir.db`，兩邊對不起來。
   指令要在 `~/mir` 資料夾裡執行。
-- 那時才需要放 AI 和搜尋的 API key。
+- 那時才需要放搜尋的 API key（AI 的 key 見第 14 節）。
 - 蒐集流程需要完整的關鍵字清單 Excel，但目前的決定是 Excel 不上伺服器。要在伺服器上蒐集，
   得先重新決定這一點。資料怎麼到伺服器：**s23 決定**。
+
+## 14. 英文版摘要的 AI key（2026-11-30 加入）
+
+報告詳細頁按「English」時，伺服器會呼叫 Claude（Sonnet）從原文寫英文版，所以伺服器的 `.env` 要有一行
+`ANTHROPIC_API_KEY=`。沒有這行時，網站其他功能照常，只有按「產生英文版」會顯示「伺服器沒有設定 AI 的 API key」。
+
+這一節每一步都是**使用者**做。key 是秘密：不貼進聊天、不寫進任何檔案或 commit。
+
+### 14.1 在 Anthropic 開一把伺服器專用的 key
+
+1. 在 Anthropic Console 另開一個 workspace（例如 `mir-server`），設每月花費上限（建議 US$10）。
+2. 在這個 workspace 建立 API key。不要用自己電腦 `.env` 裡那把。
+3. 程式本身另有上限：所有英文版合計每 24 小時最多 US$1（`config/summarize.toml` 的 `[english]`）。
+   workspace 的月上限是備用保護。
+
+### 14.2 把 key 放上伺服器
+
+在自己的 PowerShell、專案根目錄執行（伺服器要醒著；睡著的話先打開網站等它醒）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\set_server_ai_key.py
+```
+
+- 出現「貼上伺服器專用的 Anthropic API key」時貼上 key，按 Enter。畫面不會顯示 key。
+- 應該看到：`已寫入 ANTHROPIC_API_KEY（內容不顯示；取代舊的 0 行），.env 權限 600`，最後是 `完成。`
+- 格式不對時會說「沒有送出任何東西」。
+
+### 14.3 讓伺服器讀到新的 key
+
+第一次放 key：不用重新啟動，下一次按「產生英文版」就會讀到。
+**換** key 時：照 1.4 重新啟動伺服器程式，舊的 key 才會換掉。
+
+### 14.4 拿掉 key
+
+```powershell
+.\.venv\Scripts\python.exe scripts\set_server_ai_key.py --remove
+```
+
+然後照 1.4 重新啟動伺服器程式。之後也要到 Anthropic Console 把那把 key 停用。
+
+### 14.5 更新版本時
+
+第 11 節會把舊的 `.env` 整個搬回新版本，key 會留著，不用重放。

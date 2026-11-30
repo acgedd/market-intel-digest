@@ -94,6 +94,8 @@ export function detail(id: number, change: Partial<ReportDetail> = {}): ReportDe
         places: [{ field: "摘要", text: "全球市場規模達 12.5 億美元，預估年成長 8.2%。" }],
       },
     ],
+    english: null,
+    english_available: true,
     warnings: [],
     ...change,
   };

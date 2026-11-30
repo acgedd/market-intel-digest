@@ -39,6 +39,14 @@
 6. API key 只放在 `.env`，絕不 commit、絕不印到畫面或紀錄裡。
 7. 不修改 `docs/requirements/` 和 `docs/competition/` 裡的檔案（那是客戶與主辦單位的原始文件）。
 8. 任何步驟失敗都要記錄並顯示，不能靜默略過。
+9. - 下一步工作量大（要改很多檔案、好幾個步驟，或同時有好幾件事）時，先主動告訴使用者：要做哪幾件、大概多久、會不會花錢，等使用者確認再開始。
+     - 使用者同意後，Claude 可以自己開多個 agent 分工：Claude 當經理，只分配工作、審查、merge，不自己寫主要程式。
+       - worker 各自在自己的 worktree 工作，一件事一個 worker。
+       - 每個檢查點開一次唯讀的 reviewer，審過才 merge。
+       - 進度寫在 `docs/planning/ROADMAP.md`（狀態、負責人、commit）。
+       - 硬性規則和 commit 前檢查一樣適用於每個 worker。
+       - 會花錢的實測（Claude、Tavily）和連 Agent37 的動作，worker 不能自己做，要經理先問使用者。
+       - 同時開的 worker 預設最多 3 個。
 
 ## 技術選擇
 
@@ -83,13 +91,14 @@ src/mir/
   extract.py              下載網頁與 PDF 轉純文字（robots.txt、付費網站不連線）
   filter.py               日期檢查（程式判斷）；Haiku 相關度篩選（structured outputs + Pydantic 驗證）
   summarize.py            Sonnet 摘要、重點、引用數字、讀者；程式做數字檢查與 SharePoint 分類
+  summarize_en.py         英文版摘要（報告頁按 English 才產生，從原文寫；每 24 小時上限在 summarize.toml [english]；重做中文摘要會清掉英文版）
   quality.py              程式品質檢查（python -m mir quality）：數字重查、關鍵數據、競爭者分類、近似重複、內容不足；newsletter_eligible()
   pipeline.py             整條流程（python -m mir run）：關鍵字到摘要再到品質檢查，共用 run_id，印出總結
   review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
   curation.py             s21：採用／不採用、人工分類（生效值 = 人工值，否則自動值；internal_only 一律 Internal Insight）、修改歷史；adopted_report_ids() 給 s22 用
   export.py               s21：匯出 zip（安全檔名、每篇 .md、metadata.csv；不含全文）
   topic_names.py          部署用主題名稱檔（只有主題 ID、中文名稱）
-  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出和 s21 的兩個 PUT）
+  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT）
     config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
     database.py           開報告資料庫（MIR_DB_PATH），檢查結構（缺 s21 的表要先 migrate）、拒絕 data/backups/；寫入專用 engine
     passwords.py          內建 scrypt 密碼雜湊
@@ -99,6 +108,7 @@ src/mir/
     routes_reports.py     報告清單、篩選選項、詳細（每個數字附原文句子，不回傳全文）
     routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送
     routes_curate.py      s21：PUT 決定、PUT 分類、單篇狀態與歷史、挑選清單、匯出 zip
+    routes_english.py     PUT /api/reports/{id}/english：第一次呼叫 Sonnet 寫英文版並存起來，之後回傳已存的
     routes_web.py         正式模式（MIR_WEB_DIST）才掛：前端頁面與 /assets/（明確路由，不用 StaticFiles）
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
     cli.py                python -m mir api／hash-password／fake-activity／migrate
@@ -108,6 +118,7 @@ deploy/                   伺服器用：run.sh、post-restart.sh、.env.server.
 scripts/
   make_deploy_bundle.ps1  產生部署包（-DbPath 首次上線，-CodeOnly 更新；-KeywordsPath 產生主題名稱檔）
   verify_deploy_bundle.py 用假資料驗證部署包（解壓、全新 venv、8100 埠實跑、key 掃描）
+  set_server_ai_key.py    使用者自己跑：把伺服器專用的 Anthropic key 經 SSH stdin 寫進伺服器 ~/mir/.env（不顯示、不存檔）
   bundle_tools.py         打包與驗證共用（排除清單、掃描規則）
 web/                      階段 2 前端（React、TypeScript、Vite、Tailwind；node_modules、dist 不進 Git）
   package.json            套件全部鎖確切版本，搭配 package-lock.json；安裝一律 npm ci

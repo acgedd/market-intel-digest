@@ -159,3 +159,110 @@ describe("ReportDetailPage", () => {
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/reports?category=Competitors"));
   });
 });
+
+const EN = {
+  summary: "Example Research puts the market at USD 1.25 billion, growing 8.2% a year.",
+  key_points: ["Market size USD 1.25 billion.", "Growth 8.2% a year.", "PM gets a planning input."],
+  readers: [
+    { reader: "PM", reason: "Product planning input from the 8.2% growth." },
+    { reader: "主管", reason: "Market growth for budget decisions." },
+  ],
+  check: "ok",
+  check_note: null,
+  generated_at: "2026-11-30T12:00:00Z",
+  prompt_version: "summarize_en_v1",
+};
+
+describe("ReportDetailPage English version", () => {
+  it("writes the English version on request and shows it; the language stays in the URL", async () => {
+    const calls = installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1, { primary_reader: "PM" })),
+      "PUT /api/reports/1/english": () => json(200, { english: EN, generated: true, cost_usd: 0.03, warnings: [] }),
+    });
+    renderApp("/reports/1");
+    await screen.findByText("全球市場規模達 12.5 億美元，預估年成長 8.2%。");
+    await userEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/reports/1?lang=en");
+    expect(screen.queryByText("全球市場規模達 12.5 億美元，預估年成長 8.2%。")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "產生英文版" }));
+    expect(await screen.findByText(EN.summary)).toBeInTheDocument();
+    const put = calls.find((c) => c.method === "PUT");
+    expect(put?.init.body).toBe("{}");
+    expect(new Headers(put?.init.headers).get("X-MIR-Request")).toBe("1");
+    const english = screen.getByTestId("english");
+    expect(within(english).getByText("Product management")).toBeInTheDocument();
+    expect(within(english).getByText("(primary)")).toBeInTheDocument();
+    expect(within(english).getByText("Executives")).toBeInTheDocument();
+    // the number table (Chinese summary) is still there
+    expect(screen.getByTestId("number-evidence")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "中文" }));
+    expect(screen.getByText("全球市場規模達 12.5 億美元，預估年成長 8.2%。")).toBeInTheDocument();
+    expect(screen.getByTestId("where")).toHaveTextContent(/^\/reports\/1$/);
+  });
+
+  it("opens in English from the URL and shows a saved version that needs review in red", async () => {
+    setup(() => json(200, detail(1, { english: { ...EN, check: "needs_review", check_note: "數字「9.9」不在原文中" } })));
+    renderApp("/reports/1?lang=en");
+    expect(await screen.findByText(EN.summary)).toBeInTheDocument();
+    expect(screen.getByText("數字「9.9」不在原文中")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "產生英文版" })).toBeNull();
+  });
+
+  it("shows the reason when the English version cannot be written", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1)),
+      "PUT /api/reports/1/english": () => json(429, { detail: "過去 24 小時英文版已花 US$1.02，達到上限 US$1" }),
+    });
+    renderApp("/reports/1?lang=en");
+    await userEvent.click(await screen.findByRole("button", { name: "產生英文版" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("英文版產生失敗：過去 24 小時英文版已花 US$1.02，達到上限 US$1");
+    expect(console.error).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "產生英文版" })).toBeEnabled();
+  });
+
+  it("no Chinese summary: no button", async () => {
+    setup(() => json(200, detail(1, { summary: null, english_available: false })));
+    renderApp("/reports/1?lang=en");
+    expect(await screen.findByText("這篇還沒有中文摘要，無法產生英文版。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "產生英文版" })).toBeNull();
+  });
+});
+
+describe("ReportDetailPage language switch and back link", () => {
+  it("switching language keeps the way back to the filtered list", async () => {
+    setup(() => json(200, detail(1)));
+    renderApp("/reports?category=Competitors");
+    await userEvent.click(await screen.findByRole("link", { name: "第一篇" }));
+    await screen.findByTestId("number-evidence");
+    await userEvent.click(screen.getByRole("button", { name: "English" }));
+    await userEvent.click(screen.getByRole("button", { name: "中文" }));
+    await userEvent.click(screen.getByRole("link", { name: "← 回到報告清單" }));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/reports?category=Competitors"));
+  });
+});
+
+describe("ReportDetailPage English request in progress", () => {
+  it("keeps 產生中 when switching to 中文 and back, and ignores an answer for a report no longer shown", async () => {
+    let finish: (r: Response) => void = () => {};
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1, { title: "第一篇報告", duplicate_of: 2 })),
+      "GET /api/reports/2": () => json(200, detail(2, { title: "第二篇報告" })),
+      "PUT /api/reports/1/english": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    renderApp("/reports/1?lang=en");
+    await userEvent.click(await screen.findByRole("button", { name: "產生英文版" }));
+    await userEvent.click(screen.getByRole("button", { name: "中文" }));
+    await userEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByRole("button", { name: "產生中…" })).toBeDisabled();
+    // go to another report, then the first report's answer arrives
+    await userEvent.click(screen.getByRole("link", { name: "原報告 #2" }));
+    expect(await screen.findByRole("heading", { name: "第二篇報告" })).toBeInTheDocument();
+    finish(json(200, { english: EN, generated: true, cost_usd: 0.03, warnings: [] }));
+    await userEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.queryByText(EN.summary)).toBeNull();
+    expect(screen.getByRole("button", { name: "產生英文版" })).toBeEnabled();
+  });
+});
