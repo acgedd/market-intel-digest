@@ -1,4 +1,12 @@
-import type { FilterOptions, ReportDetail, ReportListItem, ReportPage } from "../lib/types";
+import type {
+  Curation,
+  CurationListItem,
+  CurationPage,
+  FilterOptions,
+  ReportDetail,
+  ReportListItem,
+  ReportPage,
+} from "../lib/types";
 
 export function listItem(id: number, change: Partial<ReportListItem> = {}): ReportListItem {
   return {
@@ -99,4 +107,41 @@ export function detail(id: number, change: Partial<ReportDetail> = {}): ReportDe
     warnings: [],
     ...change,
   };
+}
+
+export function curation(id: number, change: Partial<Curation> = {}): Curation {
+  return {
+    report_id: id,
+    decision: "undecided",
+    decided_by: null,
+    decided_at: null,
+    library: { value: "Public source", auto: "Public source", user: null },
+    category: { value: "Competitors", auto: "Competitors", user: null },
+    subcategory_auto: null,
+    internal_only: false,
+    updated_at: null,
+    ...change,
+  };
+}
+
+export function curationItem(id: number, change: Partial<CurationListItem> = {}): CurationListItem {
+  return {
+    ...listItem(id),
+    readers: [
+      { reader: "業務", score: 1, reason: "理由" },
+      { reader: "PM", score: 3, reason: "理由" },
+    ],
+    curation: curation(id),
+    warnings: [],
+    ...change,
+  };
+}
+
+export function curationPage(
+  items: CurationListItem[],
+  total = items.length,
+  adoptedTotal = 0,
+  pageNo = 1,
+): CurationPage {
+  return { items, page: pageNo, page_size: 20, total, adopted_total: adoptedTotal };
 }

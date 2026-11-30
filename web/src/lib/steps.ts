@@ -26,6 +26,11 @@ export const STEP_NAMES: Record<string, string> = {
   ev_inventory_file: "產生展會盤點",
   llm_ping: "AI 測試呼叫",
   auth: "登入事件",
+  summarize_en_result: "英文版摘要",
+  curate_decision: "挑選",
+  curate_classify: "改分類",
+  export: "匯出",
+  db_migrate: "資料庫升級",
   api_error: "API 錯誤",
   dev_fake: "測試用假紀錄",
 };
