@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { useNotices } from "../lib/notices";
 import type { Curation, CurationHistoryRow, ReportCuration } from "../lib/types";
 import { CurationControls } from "./CurationControls";
 
@@ -23,6 +24,7 @@ type Load =
 export function CurationPanel({ reportId, reportStatus }: { reportId: number; reportStatus: string | null }) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [reload, setReload] = useState(0);
+  const { pushError } = useNotices();
   const seq = useRef(0); // one number per request; only the newest answer is used
   const acRef = useRef<AbortController | null>(null);
 
@@ -97,7 +99,14 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
         )}
         {load.status === "ok" && (
           <>
-            <CurationControls reportId={reportId} curation={load.curation} reportStatus={reportStatus} onSaved={saved} />
+            <CurationControls
+              reportId={reportId}
+              curation={load.curation}
+              reportStatus={reportStatus}
+              onSaved={saved}
+              // also when it fails after the user left this page: the notice lives in the Layout
+              onError={pushError}
+            />
             <History rows={load.history} refreshFailed={load.historyError} />
           </>
         )}

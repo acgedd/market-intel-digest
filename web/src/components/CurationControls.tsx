@@ -13,6 +13,7 @@ import { ManualMark } from "./ManualMark";
 
 export const EXCLUDED_NOTE = "已被系統排除，不能採用";
 export const BUSY_NOT_SAVED = "系統忙碌（可能正在跑品質檢查），這次沒有儲存，請稍後再試";
+export const RESYNC_FAILED = "目前顯示的值可能不是最新的，請重新整理";
 export const AUTO = "auto";
 const INTERNAL: Library = "Internal Insight";
 
@@ -109,7 +110,16 @@ export function CurationControls({
         setLocal((p) => ({ from: p.from, value: data.curation }));
         latest.current.onSaved?.(data.curation);
       })
-      .catch((err) => console.error("[curation]", requestId, "resync failed", err));
+      .catch((err) => {
+        console.error("[curation]", requestId, "resync failed", err);
+        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
+        // we could not check: tell the user the shown value may be old
+        setStatus((s) =>
+          s.id === requestId && s.error && !s.error.endsWith(RESYNC_FAILED)
+            ? { ...s, error: `${s.error} ${RESYNC_FAILED}` }
+            : s,
+        );
+      });
   };
 
   const save = (path: string, body: Record<string, unknown>) => {
@@ -189,10 +199,10 @@ export function CurationControls({
           })}
         </div>
         {/* always mounted, so screen readers announce what appears in it */}
-        <div role="status" aria-live="polite" className="contents">
+        <div role="status" aria-live="polite" className={current.warnings.length > 0 ? "basis-full" : undefined}>
           {saving && <span className="text-sm text-slate-600">儲存中…</span>}
           {current.warnings.length > 0 && (
-            <ul aria-label="儲存提醒" className="basis-full space-y-1">
+            <ul aria-label="儲存提醒" className="space-y-1">
               {current.warnings.map((w, i) => (
                 <li key={i} className="rounded-md border border-orange-300 bg-orange-50 p-2 text-sm text-orange-900">
                   {w}
