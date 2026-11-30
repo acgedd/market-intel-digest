@@ -82,10 +82,10 @@ export function CurationControls({
   const seq = useRef(0); // one number per save; a stale answer has an old number
   const mounted = useRef(true);
   // saved after all (or saved later): an earlier "failed / cannot confirm" notice of this report is out of date
-  const { clearReport } = useNotices();
-  const latest = useRef({ onSaved, onLateSaved, onError, clearReport, value: local.value });
+  const { clearReport, mark } = useNotices();
+  const latest = useRef({ onSaved, onLateSaved, onError, clearReport, mark, value: local.value });
   idRef.current = reportId;
-  latest.current = { onSaved, onLateSaved, onError, clearReport, value: local.value };
+  latest.current = { onSaved, onLateSaved, onError, clearReport, mark, value: local.value };
 
   useEffect(() => {
     mounted.current = true;
@@ -112,7 +112,7 @@ export function CurationControls({
   const internalOnly = value.internal_only;
 
   /** The server may have saved even though the answer never came: ask it, and follow it. */
-  const resync = (requestId: number, mine: number) => {
+  const resync = (requestId: number, mine: number, noticeMark: number) => {
     apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`)
       .then((data) => {
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
@@ -122,7 +122,7 @@ export function CurationControls({
         }
         if (sameState(data.curation, latest.current.value)) return;
         setLocal((p) => ({ from: p.from, value: data.curation }));
-        latest.current.clearReport(requestId); // the server did save
+        latest.current.clearReport(requestId, noticeMark); // the server did save: the notices up to this check
         latest.current.onSaved?.(data.curation);
       })
       .catch((err) => {
@@ -140,10 +140,12 @@ export function CurationControls({
   const save = (path: string, body: Record<string, unknown>) => {
     const requestId = reportId;
     const mine = ++seq.current;
+    // notices that exist now are older than this save; a newer failure must survive this save's late success
+    const noticeMark = latest.current.mark();
     setStatus({ id: requestId, saving: true, error: null, warnings: [] });
     apiFetch<CurationWriteResult>(`/api/reports/${requestId}/${path}`, { method: "PUT", json: body })
       .then((res) => {
-        latest.current.clearReport(requestId); // saved: an older notice of this report is out of date
+        latest.current.clearReport(requestId, noticeMark); // saved: the older notices of this report are out of date
         // the user moved to another report (or left) while this was saving: the answer does not change what
         // is shown (wrong-row protection), but the parent hears that the server did save
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
@@ -167,7 +169,7 @@ export function CurationControls({
         else latest.current.onError?.(requestId, message);
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
         setStatus({ id: requestId, saving: false, error: message, warnings: [] });
-        if (err instanceof ApiError && err.status === 0) resync(requestId, mine);
+        if (err instanceof ApiError && err.status === 0) resync(requestId, mine, latest.current.mark());
       });
   };
 

@@ -27,8 +27,13 @@ interface NoticeApi {
   notices: Notice[];
   /** A failed save of report `reportId`. The same report, message and kind twice show once. */
   pushError: PushError;
-  /** Remove every notice of this report (it was saved after all). */
-  clearReport: (reportId: number) => void;
+  /**
+   * Remove the notices of this report (it was saved after all). With `upToKey`, only the ones that already
+   * existed then (key <= upToKey): a late success of an older save must not hide a newer failure.
+   */
+  clearReport: (reportId: number, upToKey?: number) => void;
+  /** The key of the newest notice so far (0 = none yet). Take it when a save starts, pass it to clearReport. */
+  mark: () => number;
   dismiss: (key: number) => void;
 }
 
@@ -39,23 +44,28 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
   const nextKey = useRef(1);
 
   const pushError = useCallback<PushError>((reportId, message, kind = "failed") => {
+    // the key is taken here, not inside the updater (which runs later): mark() must already count this notice
+    const key = nextKey.current++;
     setNotices((list) => {
       if (list.some((n) => n.reportId === reportId && n.message === message && n.kind === kind)) return list;
-      return [...list, { key: nextKey.current++, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
+      return [...list, { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
     });
   }, []);
-  const clearReport = useCallback(
-    (reportId: number) =>
-      setNotices((list) => (list.some((n) => n.reportId === reportId) ? list.filter((n) => n.reportId !== reportId) : list)),
-    [],
-  );
+  const clearReport = useCallback((reportId: number, upToKey: number = Infinity) => {
+    const hit = (n: Notice) => n.reportId === reportId && n.key <= upToKey;
+    setNotices((list) => (list.some(hit) ? list.filter((n) => !hit(n)) : list));
+  }, []);
+  const mark = useCallback(() => nextKey.current - 1, []);
   const dismiss = useCallback((key: number) => setNotices((list) => list.filter((n) => n.key !== key)), []);
 
-  const api = useMemo(() => ({ notices, pushError, clearReport, dismiss }), [notices, pushError, clearReport, dismiss]);
+  const api = useMemo(
+    () => ({ notices, pushError, clearReport, mark, dismiss }),
+    [notices, pushError, clearReport, mark, dismiss],
+  );
   return <NoticeContext.Provider value={api}>{children}</NoticeContext.Provider>;
 }
 
-const NO_NOTICES: NoticeApi = { notices: [], pushError: () => {}, clearReport: () => {}, dismiss: () => {} };
+const NO_NOTICES: NoticeApi = { notices: [], pushError: () => {}, clearReport: () => {}, mark: () => 0, dismiss: () => {} };
 
 /** Outside a provider (a component tested alone) nothing is shown; the component's own error text still is. */
 export function useNotices(): NoticeApi {
