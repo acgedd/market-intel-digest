@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFetch, json } from "../test/fakeFetch";
 import { curation as makeCuration } from "../test/samples";
-import { BUSY_NOT_SAVED, CurationControls } from "./CurationControls";
+import { BUSY_NOT_SAVED, CurationControls, RESYNC_FAILED } from "./CurationControls";
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -163,6 +163,45 @@ describe("CurationControls: following the state", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "true");
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("when the check after a network error fails too, the red text says the shown value may be old", async () => {
+    installFetch({
+      "PUT /api/reports/1/decision": () => {
+        throw new TypeError("down");
+      },
+      "GET /api/reports/1/curation": () => {
+        throw new TypeError("still down");
+      },
+    });
+    render(<CurationControls reportId={1} curation={makeCuration(1)} reportStatus="summarized" />);
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(RESYNC_FAILED));
+    expect(screen.getByRole("alert")).toHaveTextContent("連不到後端");
+    expect(RESYNC_FAILED).toBe("目前顯示的值可能不是最新的，請重新整理");
+    // said once
+    expect(screen.getByRole("alert").textContent?.split(RESYNC_FAILED)).toHaveLength(2);
+  });
+
+  it("a server error (not a network error) does not get that extra sentence", async () => {
+    installFetch({ "PUT /api/reports/1/decision": () => json(409, { detail: "不行" }) });
+    render(<CurationControls reportId={1} curation={makeCuration(1)} reportStatus="summarized" />);
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    expect(await screen.findByRole("alert")).not.toHaveTextContent(RESYNC_FAILED);
+  });
+
+  it("the live region is a normal element (no display: contents) and stays mounted", async () => {
+    installFetch({
+      "PUT /api/reports/1/decision": () =>
+        json(200, { curation: makeCuration(1, { decision: "adopted" }), changed: true, warnings: ["動態紀錄沒寫進去"] }),
+    });
+    render(<CurationControls reportId={1} curation={makeCuration(1)} reportStatus="summarized" />);
+    const region = screen.getByRole("status");
+    expect(region).not.toHaveClass("contents");
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    expect(await screen.findByText("動態紀錄沒寫進去")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region).toContainElement(screen.getByText("動態紀錄沒寫進去"));
   });
 
   it("an error from the server (409) does not ask the server again", async () => {

@@ -29,6 +29,9 @@ function setup(list: FakeHandler, filters: FakeHandler = () => json(200, OPTIONS
   });
 }
 
+/** The filter bar; the rows have controls with the same names (決定, 文件庫, 子資料夾). */
+const filterBar = () => within(screen.getByRole("group", { name: "篩選" }));
+
 const listCalls = (calls: FakeCall[]) => calls.filter((c) => c.url.pathname === "/api/curation/reports");
 
 describe("CuratePage (list)", () => {
@@ -46,10 +49,10 @@ describe("CuratePage (list)", () => {
     expect(q.has("decision")).toBe(false);
     expect(q.has("library")).toBe(false);
     expect(q.has("include_hidden")).toBe(false);
-    expect(screen.getByLabelText("子資料夾")).toBeInTheDocument();
+    expect(filterBar().getByLabelText("子資料夾")).toBeInTheDocument();
     expect(screen.queryByLabelText("類別")).toBeNull();
-    expect(screen.getByLabelText("決定")).toHaveValue("");
-    expect(screen.getByLabelText("文件庫")).toHaveValue("");
+    expect(filterBar().getByLabelText("決定")).toHaveValue("");
+    expect(filterBar().getByLabelText("文件庫")).toHaveValue("");
     expect(screen.getByLabelText("相關度：高")).toBeChecked();
     // the filter options come from the shared filters API
     expect(await screen.findByRole("option", { name: "MT-08 工業交換器市場" })).toBeInTheDocument();
@@ -71,11 +74,11 @@ describe("CuratePage (list)", () => {
     expect(q.get("library")).toBe("Internal Insight");
     expect(q.get("category")).toBe("Technology");
     expect(q.get("page")).toBe("2");
-    expect(screen.getByLabelText("決定")).toHaveValue("undecided");
-    expect(screen.getByLabelText("文件庫")).toHaveValue("Internal Insight");
-    expect(screen.getByLabelText("子資料夾")).toHaveValue("Technology");
+    expect(filterBar().getByLabelText("決定")).toHaveValue("undecided");
+    expect(filterBar().getByLabelText("文件庫")).toHaveValue("Internal Insight");
+    expect(filterBar().getByLabelText("子資料夾")).toHaveValue("Technology");
 
-    await userEvent.selectOptions(screen.getByLabelText("決定"), "adopted");
+    await userEvent.selectOptions(filterBar().getByLabelText("決定"), "adopted");
     await waitFor(() => {
       const last = listCalls(calls).at(-1)!.url.searchParams;
       expect(last.get("decision")).toBe("adopted");
@@ -83,7 +86,7 @@ describe("CuratePage (list)", () => {
     });
     expect(screen.getByTestId("where")).toHaveTextContent("decision=adopted");
     expect(screen.getByTestId("where")).not.toHaveTextContent("page=");
-    await userEvent.selectOptions(screen.getByLabelText("決定"), "");
+    await userEvent.selectOptions(filterBar().getByLabelText("決定"), "");
     await waitFor(() => expect(screen.getByTestId("where")).not.toHaveTextContent("decision="));
   });
 
@@ -143,7 +146,7 @@ describe("CuratePage (list)", () => {
     );
     renderApp("/curate");
     expect(await screen.findAllByTestId("curate-row")).toHaveLength(1);
-    expect(await screen.findByRole("status")).toHaveTextContent("篩選選項載入失敗：選項壞了");
+    expect(await filterBar().findByRole("status")).toHaveTextContent("篩選選項載入失敗：選項壞了");
     expect(errorSpy).toHaveBeenCalled();
   });
 
@@ -276,7 +279,7 @@ describe("CuratePage (rows)", () => {
     expect(warning).toHaveClass("text-orange-700");
   });
 
-  it("decision, library and category are shown read-only; a manual value is marked 人工 with the automatic one in the tooltip", async () => {
+  it("each row has the controls: decision pressed, library and 子資料夾 selects, 人工 marks with the automatic value", async () => {
     setup(() =>
       json(
         200,
@@ -295,26 +298,27 @@ describe("CuratePage (rows)", () => {
     );
     renderApp("/curate");
     const rows = await screen.findAllByTestId("curate-row");
-    const cell = (i: number, name: string) => within(rows[i]).getByTestId(`cell-${name}`);
+    const decision = (i: number, name: string) => within(rows[i]).getByRole("button", { name });
 
-    expect(cell(0, "decision")).toHaveTextContent("未決定");
-    expect(cell(0, "library")).toHaveTextContent(/^Public source$/);
-    expect(cell(0, "category")).toHaveTextContent(/^Competitors$/);
+    expect(decision(0, "未決定")).toHaveAttribute("aria-pressed", "true");
+    expect(within(rows[0]).getByRole("combobox", { name: "文件庫" })).toHaveValue("auto");
+    expect(within(rows[0]).getByRole("combobox", { name: "子資料夾" })).toHaveValue("auto");
+    expect(within(rows[0]).getByRole("option", { name: "自動（Public source）" })).toBeInTheDocument();
     expect(within(rows[0]).queryByText("人工")).toBeNull();
 
-    expect(cell(1, "decision")).toHaveTextContent("已採用");
-    expect(cell(1, "library")).toHaveTextContent("Internal Insight");
-    expect(within(cell(1, "library")).getByText("人工")).toHaveAttribute("title", "自動值：Public source");
-    expect(cell(1, "category")).toHaveTextContent("Technology");
-    expect(within(cell(1, "category")).getByText("人工")).toHaveAttribute("title", "自動值：Competitors");
+    expect(decision(1, "採用")).toHaveAttribute("aria-pressed", "true");
+    expect(within(rows[1]).getByRole("combobox", { name: "文件庫" })).toHaveValue("Internal Insight");
+    expect(within(rows[1]).getByRole("combobox", { name: "子資料夾" })).toHaveValue("Technology");
+    const marks = within(rows[1]).getAllByText("人工");
+    expect(marks.map((m) => m.getAttribute("title"))).toEqual(["自動值：Public source", "自動值：Competitors"]);
 
-    expect(cell(2, "decision")).toHaveTextContent("不採用");
-    // read-only for now: no buttons or dropdowns inside the cells
-    expect(within(rows[0]).queryByRole("button")).toBeNull();
-    expect(within(rows[0]).queryByRole("combobox")).toBeNull();
+    expect(decision(2, "不採用")).toHaveAttribute("aria-pressed", "true");
+    // one controls block per row, in one 決定與分類 column
+    expect(screen.getAllByTestId("curation-controls")).toHaveLength(3);
+    expect(screen.getByRole("columnheader", { name: "決定與分類" })).toBeInTheDocument();
   });
 
-  it("a missing library or category value shows a dash", async () => {
+  it("a missing automatic value shows 自動（無） and no 人工 mark", async () => {
     setup(() =>
       json(
         200,
@@ -330,8 +334,15 @@ describe("CuratePage (rows)", () => {
     );
     renderApp("/curate");
     const row = await screen.findByTestId("curate-row");
-    expect(within(row).getByTestId("cell-library")).toHaveTextContent(/^—$/);
-    expect(within(row).getByTestId("cell-category")).toHaveTextContent(/^—$/);
+    expect(within(row).getAllByRole("option", { name: "自動（無）" })).toHaveLength(2);
+    expect(within(row).queryByText("人工")).toBeNull();
+  });
+
+  it("an excluded report cannot be adopted from its row", async () => {
+    setup(() => json(200, curationPage([curationItem(1, { status: "excluded" })])));
+    renderApp("/curate?hidden=1");
+    const row = await screen.findByTestId("curate-row");
+    expect(within(row).getByRole("button", { name: "採用" })).toBeDisabled();
   });
 
   it("the title link carries the exact list URL so the detail page can go back to it", async () => {
@@ -381,13 +392,16 @@ describe("CuratePage (export)", () => {
   });
 
   it("the button stays (disabled) while the list is loading and keeps the last number after a failed reload", async () => {
-    let fail = false;
-    setup(() => (fail ? json(500, { detail: "壞了" }) : json(200, curationPage([curationItem(1)], 1, 4))));
+    // The first answer is held back by hand, so "still loading" is a fact and not a matter of timing.
+    let release: (r: Response) => void = () => {};
+    const first = new Promise<Response>((resolve) => (release = resolve));
+    let n = 0;
+    setup(() => (++n === 1 ? first : json(500, { detail: "壞了" })));
     renderApp("/curate");
     await screen.findByRole("heading", { name: "挑選與歸類" });
     expect(screen.getByRole("button", { name: /^匯出已採用的/ })).toBeDisabled();
-    await screen.findByRole("button", { name: "匯出已採用的 4 篇（zip）" });
-    fail = true;
+    release(json(200, curationPage([curationItem(1)], 1, 4)));
+    expect(await screen.findByRole("button", { name: "匯出已採用的 4 篇（zip）" })).toBeEnabled();
     await userEvent.click(screen.getByLabelText("相關度：低"));
     expect(await screen.findByRole("alert")).toHaveTextContent("壞了");
     expect(screen.getByRole("button", { name: "匯出已採用的 4 篇（zip）" })).toBeEnabled();
@@ -419,5 +433,230 @@ describe("CuratePage (export)", () => {
     expect(await screen.findByTestId("export-error")).toHaveTextContent("已採用的報告超過 1,000 篇");
     expect(screen.getAllByTestId("curate-row")).toHaveLength(1);
     expect(saveBlob).not.toHaveBeenCalled();
+  });
+});
+
+// ---------- C3: saving from the rows ----------
+
+function deferred() {
+  const box: { release: (r: Response) => void } = { release: () => {} };
+  const promise = new Promise<Response>((resolve) => (box.release = resolve));
+  return { box, promise };
+}
+
+const saved = (id: number, change: Parameters<typeof curation>[1] = {}) =>
+  json(200, { curation: curation(id, change), changed: true, warnings: [] });
+const adoptButton = (row: HTMLElement) => within(row).getByRole("button", { name: "採用" });
+const exportButton = (n: number) => screen.findByRole("button", { name: `匯出已採用的 ${n} 篇（zip）` });
+
+describe("CuratePage (saving in the rows)", () => {
+  it("a saved row changes in place: same element, no loading, no new list request", async () => {
+    const calls = installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () =>
+        json(200, curationPage([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })], 2, 4)),
+      "PUT /api/reports/1/decision": () => saved(1, { decision: "adopted" }),
+    });
+    renderApp("/curate");
+    const rows = await screen.findAllByTestId("curate-row");
+    await exportButton(4);
+    await userEvent.click(adoptButton(rows[0]));
+    await waitFor(() => expect(adoptButton(rows[0])).toHaveAttribute("aria-pressed", "true"));
+    // the same DOM element is still on the page (not unmounted), the other row is untouched
+    expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]);
+    expect(screen.queryByTestId("loading")).toBeNull();
+    expect(listCalls(calls)).toHaveLength(1);
+    expect(within(rows[1]).getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "true");
+    // no filter on 決定: the row still matches, so no fade and no label
+    expect(rows[0]).not.toHaveAttribute("data-off-filter");
+    expect(screen.queryByTestId("off-filter-note")).toBeNull();
+  });
+
+  it("a row that no longer matches the filter stays, faded, with its new decision, until the filters change", async () => {
+    const calls = installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () =>
+        json(200, curationPage([curationItem(1, { title: "第一篇" }), curationItem(2, { title: "第二篇" })], 2, 0)),
+      "PUT /api/reports/1/decision": (_url, init) =>
+        saved(1, { decision: JSON.parse(String(init.body)).decision }),
+    });
+    renderApp("/curate?decision=undecided");
+    const rows = await screen.findAllByTestId("curate-row");
+    await userEvent.click(adoptButton(rows[0]));
+    expect(await within(rows[0]).findByTestId("off-filter-note")).toHaveTextContent("已採用");
+    expect(rows[0]).toHaveClass("opacity-60");
+    expect(rows[0]).toHaveAttribute("data-off-filter", "true");
+    expect(rows[1]).not.toHaveClass("opacity-60");
+    expect(screen.getAllByTestId("curate-row")).toHaveLength(2);
+    expect(listCalls(calls)).toHaveLength(1);
+
+    // changing the decision again updates the label; going back to a matching value removes the fade
+    await userEvent.click(within(rows[0]).getByRole("button", { name: "不採用" }));
+    await waitFor(() => expect(within(rows[0]).getByTestId("off-filter-note")).toHaveTextContent("不採用"));
+    await userEvent.click(within(rows[0]).getByRole("button", { name: "未決定" }));
+    await waitFor(() => expect(rows[0]).not.toHaveAttribute("data-off-filter"));
+    expect(rows[0]).not.toHaveClass("opacity-60");
+
+    // adopt again, then change a filter: the list loads again and the fade is gone
+    await userEvent.click(adoptButton(rows[0]));
+    await within(rows[0]).findByTestId("off-filter-note");
+    await userEvent.click(screen.getByLabelText("相關度：低"));
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    await screen.findAllByTestId("curate-row");
+    expect(screen.queryByTestId("off-filter-note")).toBeNull();
+    for (const row of screen.getAllByTestId("curate-row")) expect(row).not.toHaveClass("opacity-60");
+  });
+
+  it("with a library or 子資料夾 filter, a row saved to another value is faded with that value as the label", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1), curationItem(2)], 2, 0)),
+      "PUT /api/reports/1/classification": () =>
+        saved(1, {
+          library: { value: "Internal Insight", auto: "Public source", user: "Internal Insight" },
+        }),
+      "PUT /api/reports/2/classification": () =>
+        saved(2, { category: { value: "Technology", auto: "Competitors", user: "Technology" } }),
+    });
+    renderApp("/curate?library=Public+source&category=Competitors");
+    const rows = await screen.findAllByTestId("curate-row");
+    await userEvent.selectOptions(within(rows[0]).getByRole("combobox", { name: "文件庫" }), "Internal Insight");
+    expect(await within(rows[0]).findByTestId("off-filter-note")).toHaveTextContent("文件庫：Internal Insight");
+    await userEvent.selectOptions(within(rows[1]).getByRole("combobox", { name: "子資料夾" }), "Technology");
+    expect(await within(rows[1]).findByTestId("off-filter-note")).toHaveTextContent("子資料夾：Technology");
+  });
+
+  it("the export number follows the saves: up on adopt, down on adopt -> reject, never below 0, unchanged by a classification save", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1), curationItem(2)], 2, 1)),
+      "PUT /api/reports/1/decision": (_u, init) => saved(1, { decision: JSON.parse(String(init.body)).decision }),
+      "PUT /api/reports/1/classification": () =>
+        saved(1, { decision: "adopted", category: { value: "Technology", auto: "Competitors", user: "Technology" } }),
+      "PUT /api/reports/2/decision": (_u, init) => saved(2, { decision: JSON.parse(String(init.body)).decision }),
+    });
+    renderApp("/curate");
+    const rows = await screen.findAllByTestId("curate-row");
+    await exportButton(1);
+
+    await userEvent.click(adoptButton(rows[0]));
+    await exportButton(2);
+    // a classification save of an adopted report does not count it twice
+    await userEvent.selectOptions(within(rows[0]).getByRole("combobox", { name: "子資料夾" }), "Technology");
+    await waitFor(() => expect(within(rows[0]).getByText("人工")).toBeInTheDocument());
+    await exportButton(2);
+    // adopted -> rejected takes it away again
+    await userEvent.click(within(rows[0]).getByRole("button", { name: "不採用" }));
+    await exportButton(1);
+    // undecided -> rejected does not change N
+    await userEvent.click(within(rows[1]).getByRole("button", { name: "不採用" }));
+    await waitFor(() => expect(within(rows[1]).getByRole("button", { name: "不採用" })).toHaveAttribute("aria-pressed", "true"));
+    await exportButton(1);
+  });
+
+  it("N cannot go negative, even when the list said 0 adopted but the row showed one", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () =>
+        json(200, curationPage([curationItem(1, { curation: curation(1, { decision: "adopted" }) })], 1, 0)),
+      "PUT /api/reports/1/decision": () => saved(1, { decision: "rejected" }),
+    });
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    await userEvent.click(within(row).getByRole("button", { name: "不採用" }));
+    await waitFor(() => expect(within(row).getByRole("button", { name: "不採用" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByRole("button", { name: /匯出已採用的 0 篇/ })).toBeDisabled();
+  });
+
+  it("a late resync (the answer was lost, then the server turned out to have saved) updates the row and N once", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () => json(200, curationPage([curationItem(1)], 1, 4)),
+      "PUT /api/reports/1/decision": () => {
+        throw new TypeError("down");
+      },
+      "GET /api/reports/1/curation": () => json(200, { curation: curation(1, { decision: "adopted" }), history: [] }),
+    });
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    await exportButton(4);
+    await userEvent.click(adoptButton(row));
+    await exportButton(5);
+    expect(adoptButton(row)).toHaveAttribute("aria-pressed", "true");
+    expect(within(row).getByRole("alert")).toHaveTextContent("連不到後端");
+    await new Promise((r) => setTimeout(r, 30));
+    await exportButton(5);
+  });
+
+  it("a failed save is red in the row and also a dismissible notice with the report number", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": () => json(200, curationPage([curationItem(7)], 1, 4)),
+      "PUT /api/reports/7/decision": () => json(409, { detail: "報告已被排除" }),
+    });
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    await userEvent.click(adoptButton(row));
+    const notice = await screen.findByTestId("app-notice");
+    expect(notice).toHaveTextContent("報告 #7 儲存失敗：報告已被排除");
+    expect(within(row).getByRole("alert")).toHaveTextContent("報告已被排除");
+    expect(adoptButton(row)).toHaveAttribute("aria-pressed", "false");
+    await exportButton(4);
+    await userEvent.click(within(notice).getByRole("button", { name: "關閉報告 #7 的通知" }));
+    expect(screen.queryByTestId("app-notice")).toBeNull();
+    // the row's own message stays
+    expect(within(row).getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("a failure that arrives after the row was left (next page) still shows as a notice", async () => {
+    const hold = deferred();
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/curation/reports": (url) =>
+        json(200, curationPage([curationItem(Number(url.searchParams.get("page") ?? "1") * 10)], 45, 4, Number(url.searchParams.get("page") ?? "1"))),
+      "PUT /api/reports/10/decision": () => hold.promise,
+    });
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    await userEvent.click(adoptButton(row));
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    expect(screen.queryByTestId("app-notice")).toBeNull();
+    hold.box.release(json(503, { detail: "x" }));
+    const notice = await screen.findByTestId("app-notice");
+    expect(notice).toHaveTextContent("報告 #10 儲存失敗：系統忙碌");
+    // the notice is app-wide: it is still there on another page of the app
+    await userEvent.click(screen.getByRole("link", { name: "最近的報告" }));
+    expect(screen.getByTestId("app-notice")).toBeInTheDocument();
+  });
+});
+
+describe("CuratePage (past the last page)", () => {
+  it("a page after the end goes to the last page (the URL is replaced, no empty message)", async () => {
+    const calls = setup((url) => {
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return json(200, curationPage(page > 3 ? [] : [curationItem(page)], 45, 0, page));
+    });
+    renderApp("/curate?page=9");
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("共 45 篇，第 3 / 3 頁"));
+    expect(screen.getByTestId("where")).toHaveTextContent("page=3");
+    expect(screen.queryByTestId("empty")).toBeNull();
+    expect(listCalls(calls).map((c) => c.url.searchParams.get("page"))).toEqual(["9", "3"]);
+    expect(screen.getByRole("button", { name: "下一頁" })).toBeDisabled();
+  });
+
+  it("no reports at all still shows the empty message", async () => {
+    const calls = setup(() => json(200, curationPage([], 0, 0)));
+    renderApp("/curate?page=2");
+    expect(await screen.findByTestId("empty")).toHaveTextContent("沒有符合條件的報告");
+    expect(listCalls(calls)).toHaveLength(1);
   });
 });

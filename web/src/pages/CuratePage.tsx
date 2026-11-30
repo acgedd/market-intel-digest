@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Badges } from "../components/Badges";
+import { CurationControls } from "../components/CurationControls";
 import { ExportButton } from "../components/ExportButton";
 import { Pager } from "../components/Pager";
 import { ReportFilterBar } from "../components/ReportFilterBar";
@@ -16,8 +17,16 @@ import {
   type CurateFilters,
 } from "../lib/curateFilters";
 import { formatDate } from "../lib/format";
+import { useNotices } from "../lib/notices";
 import { PAGE_SIZE, READERS } from "../lib/reportFilters";
-import type { CuratedField, CurationListItem, CurationPage, CurationReader, FilterOptions } from "../lib/types";
+import type {
+  Curation,
+  CurationListItem,
+  CurationPage,
+  CurationReader,
+  Decision,
+  FilterOptions,
+} from "../lib/types";
 
 type ListState =
   | { status: "loading" }
@@ -26,6 +35,18 @@ type ListState =
 
 function messageOf(err: unknown): string {
   return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+}
+
+/**
+ * Why a saved row no longer belongs in the current list (null = it still does). Only the three filters a
+ * save can change are checked; the others (topic, relevance...) are not touched by a save.
+ */
+export function offFilterNote(curation: Curation, f: CurateFilters): string | null {
+  if (f.decision !== null && f.decision !== curation.decision) return DECISION_LABELS[curation.decision];
+  if (f.library !== null && f.library !== curation.library.value) return `文件庫：${curation.library.value ?? "—"}`;
+  if (f.category !== null && f.category !== curation.category.value)
+    return `子資料夾：${curation.category.value ?? "—"}`;
+  return null;
 }
 
 export default function CuratePage() {
@@ -38,6 +59,13 @@ export default function CuratePage() {
   /** The last known number of adopted reports (what the export contains); it survives a reload or an error. */
   const [adoptedTotal, setAdoptedTotal] = useState<number | null>(null);
   const [reload, setReload] = useState(0);
+  /** Rows saved since the list was loaded that no longer match the filters: id -> label. They stay, faded. */
+  const [offFilter, setOffFilter] = useState<Record<number, string>>({});
+  /** The decision of every row on this page as the server last told us: the N of the export button follows it. */
+  const known = useRef(new Map<number, Decision>());
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const { pushError } = useNotices();
 
   useEffect(() => {
     const ac = new AbortController();
@@ -54,8 +82,10 @@ export default function CuratePage() {
   useEffect(() => {
     const ac = new AbortController();
     setList({ status: "loading" });
+    setOffFilter({});
     apiFetch<CurationPage>(`/api/curation/reports?${apiQuery}`, { signal: ac.signal })
       .then((data) => {
+        known.current = new Map(data.items.map((i) => [i.id, i.curation.decision]));
         setList({ status: "ok", data });
         setAdoptedTotal(data.adopted_total);
       })
@@ -71,6 +101,42 @@ export default function CuratePage() {
   const update = (change: Partial<CurateFilters>) =>
     setSearchParams(toCurateSearchParams(changeCurateFilters(filters, change)));
   const clear = () => setSearchParams(new URLSearchParams());
+
+  // A page past the end (for example a bookmark after reports were removed) goes to the last page.
+  const lastPage =
+    list.status === "ok" && list.data.items.length === 0 && list.data.total > 0
+      ? Math.ceil(list.data.total / PAGE_SIZE)
+      : null;
+  const pastEnd = lastPage !== null && lastPage < filters.page;
+  useEffect(() => {
+    if (pastEnd && lastPage !== null)
+      setSearchParams(toCurateSearchParams({ ...filtersRef.current, page: lastPage }), { replace: true });
+  }, [pastEnd, lastPage, setSearchParams]);
+
+  /** A row was saved (or found saved after a lost answer). Replace its state in place: no reload, no unmount. */
+  const rowSaved = useCallback((id: number, curation: Curation) => {
+    const before = known.current.get(id);
+    known.current.set(id, curation.decision);
+    if (before !== undefined && before !== curation.decision) {
+      const delta = (curation.decision === "adopted" ? 1 : 0) - (before === "adopted" ? 1 : 0);
+      setAdoptedTotal((n) => (n === null ? n : Math.max(0, n + delta)));
+    }
+    setList((s) =>
+      s.status === "ok"
+        ? { ...s, data: { ...s.data, items: s.data.items.map((i) => (i.id === id ? { ...i, curation } : i)) } }
+        : s,
+    );
+    setOffFilter((m) => {
+      const note = offFilterNote(curation, filtersRef.current);
+      if (note === null) {
+        if (!(id in m)) return m;
+        const rest = { ...m };
+        delete rest[id];
+        return rest;
+      }
+      return { ...m, [id]: note };
+    });
+  }, []);
 
   return (
     <section>
@@ -90,7 +156,9 @@ export default function CuratePage() {
       <div className="mt-4">
         {list.status === "loading" && <LoadingBlock rows={6} label="報告載入中…" />}
         {list.status === "error" && <ErrorState message={list.message} onRetry={() => setReload((n) => n + 1)} />}
+        {pastEnd && <LoadingBlock rows={6} label="報告載入中…" />}
         {list.status === "ok" &&
+          !pastEnd &&
           (list.data.items.length === 0 ? (
             <EmptyState title="沒有符合條件的報告">
               <button type="button" onClick={clear} className="mt-1 text-sky-700 underline">
@@ -99,14 +167,32 @@ export default function CuratePage() {
               {!filters.hidden && <p className="mt-2">也可以打開「也顯示排除、近似重複、內容不足」。</p>}
             </EmptyState>
           ) : (
-            <CurateTable data={list.data} onPage={(page) => update({ page })} />
+            <CurateTable
+              data={list.data}
+              offFilter={offFilter}
+              onPage={(page) => update({ page })}
+              onSaved={rowSaved}
+              onError={pushError}
+            />
           ))}
       </div>
     </section>
   );
 }
 
-function CurateTable({ data, onPage }: { data: CurationPage; onPage: (page: number) => void }) {
+function CurateTable({
+  data,
+  offFilter,
+  onPage,
+  onSaved,
+  onError,
+}: {
+  data: CurationPage;
+  offFilter: Record<number, string>;
+  onPage: (page: number) => void;
+  onSaved: (id: number, curation: Curation) => void;
+  onError: (reportId: number, message: string) => void;
+}) {
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
   const location = useLocation();
   const from = location.pathname + location.search;
@@ -122,14 +208,19 @@ function CurateTable({ data, onPage }: { data: CurationPage; onPage: (page: numb
               <th className="px-3 py-2 font-medium">標題</th>
               <th className="px-3 py-2 font-medium">狀態</th>
               <th className="px-3 py-2 font-medium">讀者</th>
-              <th className="px-3 py-2 font-medium">決定</th>
-              <th className="px-3 py-2 font-medium">文件庫</th>
-              <th className="px-3 py-2 font-medium">子資料夾</th>
+              <th className="px-3 py-2 font-medium">決定與分類</th>
             </tr>
           </thead>
           <tbody>
             {data.items.map((item) => (
-              <CurateRow key={item.id} item={item} from={from} />
+              <CurateRow
+                key={item.id}
+                item={item}
+                from={from}
+                note={offFilter[item.id] ?? null}
+                onSaved={onSaved}
+                onError={onError}
+              />
             ))}
           </tbody>
         </table>
@@ -139,12 +230,29 @@ function CurateTable({ data, onPage }: { data: CurationPage; onPage: (page: numb
   );
 }
 
-function CurateRow({ item, from }: { item: CurationListItem; from: string }) {
+function CurateRow({
+  item,
+  from,
+  note,
+  onSaved,
+  onError,
+}: {
+  item: CurationListItem;
+  from: string;
+  /** Set when a save moved this row out of the current filters: it stays, faded, with this label. */
+  note: string | null;
+  onSaved: (id: number, curation: Curation) => void;
+  onError: (reportId: number, message: string) => void;
+}) {
   const meta = [item.source_domain, formatDate(item.published_at), item.topic_ids.join(", ")].filter(
     (v) => v && v !== "—",
   );
   return (
-    <tr className="border-t border-slate-100 align-top" data-testid="curate-row">
+    <tr
+      className={`border-t border-slate-100 align-top ${note !== null ? "opacity-60" : ""}`}
+      data-testid="curate-row"
+      data-off-filter={note !== null ? "true" : undefined}
+    >
       <td className="max-w-md px-3 py-2">
         <Link to={`/reports/${item.id}`} state={{ from }} className="font-medium text-sky-800 hover:underline">
           {item.title || `（沒有標題）#${item.id}`}
@@ -162,7 +270,27 @@ function CurateRow({ item, from }: { item: CurationListItem; from: string }) {
       <td className="whitespace-nowrap px-3 py-2" data-testid="reader-scores">
         <ReaderScores readers={item.readers} primary={item.primary_reader} />
       </td>
-      <CurationCells item={item} />
+      <td className="px-3 py-2">
+        <CurationControls
+          reportId={item.id}
+          curation={item.curation}
+          reportStatus={item.status}
+          compact
+          onSaved={(c) => onSaved(item.id, c)}
+          onError={onError}
+        />
+        {note !== null && (
+          <p className="mt-1.5">
+            <span
+              data-testid="off-filter-note"
+              className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700"
+            >
+              {note}
+            </span>
+            <span className="sr-only">，不符合目前的篩選，換頁或重新整理後會消失</span>
+          </p>
+        )}
+      </td>
     </tr>
   );
 }
@@ -189,43 +317,6 @@ function ReaderScores({ readers, primary }: { readers: CurationReader[]; primary
           </span>
         );
       })}
-    </>
-  );
-}
-
-/**
- * The three cells 決定, 文件庫, 子資料夾 of a row. Read-only for now (the value that counts, plus 「人工」
- * when it was changed by hand); the editing controls replace the content of these three cells later.
- */
-function CurationCells({ item }: { item: CurationListItem }) {
-  const { curation } = item;
-  return (
-    <>
-      <td className="whitespace-nowrap px-3 py-2" data-testid="cell-decision">
-        {DECISION_LABELS[curation.decision]}
-      </td>
-      <td className="whitespace-nowrap px-3 py-2" data-testid="cell-library">
-        <FieldValue field={curation.library} />
-      </td>
-      <td className="whitespace-nowrap px-3 py-2" data-testid="cell-category">
-        <FieldValue field={curation.category} />
-      </td>
-    </>
-  );
-}
-
-function FieldValue({ field }: { field: CuratedField }) {
-  return (
-    <>
-      {field.value ?? "—"}
-      {field.user !== null && (
-        <span
-          className="ml-1 rounded border border-sky-300 bg-sky-50 px-1 text-xs text-sky-800"
-          title={`自動值：${field.auto ?? "—"}`}
-        >
-          人工
-        </span>
-      )}
     </>
   );
 }
