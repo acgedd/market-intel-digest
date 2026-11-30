@@ -8,6 +8,7 @@ describe("stepName", () => {
     expect(stepName("export")).toBe("匯出");
     expect(stepName("db_migrate")).toBe("資料庫升級");
     expect(stepName("summarize_en_result")).toBe("英文版摘要");
+    expect(stepName("summarize_en")).toBe("英文版摘要（AI 呼叫）");
   });
 
   it("keeps the existing names and shows unknown steps with their own name", () => {
