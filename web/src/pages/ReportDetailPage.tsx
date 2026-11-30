@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Badges, RelevanceTag } from "../components/Badges";
+import { CurationPanel } from "../components/CurationPanel";
 import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
@@ -15,9 +16,17 @@ type DetailState =
   | { status: "missing" }
   | { status: "error"; message: string };
 
-function backTarget(state: unknown): string {
+/** Where "back" goes: the report list or the 挑選與歸類 list the user came from (with its filters), else /reports. */
+export function backTarget(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
-  return typeof from === "string" && from.startsWith("/reports") && !from.startsWith("//") ? from : "/reports";
+  if (typeof from !== "string" || from.startsWith("//")) return "/reports";
+  if (from.startsWith("/reports")) return from;
+  if (from === "/curate" || from.startsWith("/curate?")) return from;
+  return "/reports";
+}
+
+function backLabel(target: string): string {
+  return target === "/curate" || target.startsWith("/curate?") ? "← 回到挑選與歸類" : "← 回到報告清單";
 }
 
 export default function ReportDetailPage() {
@@ -49,7 +58,7 @@ export default function ReportDetailPage() {
   return (
     <section className="max-w-5xl">
       <Link to={back} className="text-sm text-sky-700 underline">
-        ← 回到報告清單
+        {backLabel(back)}
       </Link>
       <div className="mt-3">
         {state.status === "loading" && <LoadingBlock rows={4} label="報告載入中…" />}
@@ -219,6 +228,8 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
         <Row label="主題">{r.topic_ids.join(", ") || "—"}</Row>
         <Row label="報告類型">{r.report_type}</Row>
       </dl>
+
+      <CurationPanel reportId={r.id} reportStatus={r.status} />
 
       <LanguageSwitch english={english} onChange={setLanguage} />
       {english ? (
