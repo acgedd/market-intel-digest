@@ -18,7 +18,7 @@
 | s18 | 即時動態頁 | 完成 | Claude | `68b39ff` | 已由 s17 完成 |
 | s19 | 最近的報告頁 | 完成 | Claude | `1eb69ae` | 已由 s17 完成（清單 `78f4663`、詳細 `1eb69ae`） |
 | s20 | 上傳頁 | 未開始 | 未指定 | | PDF、PowerPoint、Word 上傳，Confidential 一律拒絕 |
-| s21 | 挑選、歸類、匯出 | 進行中 | s21-backend（後端）；s21-front-a、s21-front-b（前端） | `a8c2710`（後端） | 後端完成並審過。前端 C1–C6 見 `s21_frontend_plan.md` 第 7 節：C1 完成（`6108017`，reviewer PASS，3 個 low 併入 C2 修）；C1、C2、C4、C5 完成（main `11f0d14`；複審 PASS）；C3、C6 進行中（A，含複審 1 medium 2 low 和一個不穩定的 CuratePage 測試）；C3（把元件放進清單）、C6 在 C5 之後 |
+| s21 | 挑選、歸類、匯出 | 進行中 | s21-backend（後端）；s21-front-a、s21-front-b（前端） | `a8c2710`（後端） | 後端完成並審過。前端 C1–C6 見 `s21_frontend_plan.md` 第 7 節：C1 完成（`6108017`，reviewer PASS，3 個 low 併入 C2 修）；C1–C6 完成（main `c4cedd8`；最終審查 PASS；e2e 下載 zip 檢查結構通過）；收尾修正進行中（A：翻頁漏看、存檔中換篩選、5 個 low）；C3（把元件放進清單）、C6 在 C5 之後 |
 | s22 | 電子報 | 未開始 | 未指定 | | 四類讀者，只用採用的報告 |
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
