@@ -37,8 +37,8 @@ test("login → report list → filters in the URL (kept on reload) → detail �
   // Change filters: only 中, category Technology. The URL follows.
   await page.getByLabel("相關度：高").click();
   await expect(page).toHaveURL(/relevance=%E4%B8%AD/);
-  // The URL changes before the page renders it. A second filter change in between would be built
-  // from the old filters and drop this one, so wait for the box to be unticked on screen.
+  // The router renders each URL change at once (main.tsx). This check is kept as a screen check;
+  // the test "typing a domain and clicking a checkbox right away" covers fast changes.
   await expect(page.getByLabel("相關度：高")).not.toBeChecked();
   await page.getByLabel("類別").selectOption("Technology");
   await expect(page).toHaveURL(/category=Technology/);
@@ -107,4 +107,35 @@ test("login expires while on a filtered page: the next API call goes back to log
   await login(page);
   await expect(page).toHaveURL(/\/reports\?.*category=Technology/);
   await expect(page.getByLabel("相關度：低")).toBeChecked();
+});
+
+test("typing a domain and clicking a checkbox right away keeps both filters", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await page.goto("/login");
+  await login(page);
+  await expect(page).toHaveURL(/\/activity$/);
+  await page.goto("/reports");
+  await expect(page.getByTestId("report-total")).toHaveText("共 6 篇，第 1 / 1 頁");
+
+  // fill() does not blur. The click blurs the box (which applies the domain) and ticks the box
+  // in the same moment, with no wait in between.
+  await page.getByLabel("來源網域").fill("news.example.com");
+  await page.getByLabel("相關度：低").click();
+
+  await expect(page).toHaveURL(/source=news\.example\.com/);
+  await expect(page).toHaveURL(/relevance=%E4%BD%8E/);
+  await expect(page.getByLabel("相關度：低")).toBeChecked();
+  await expect(page.getByLabel("來源網域")).toHaveValue("news.example.com");
+
+  // The other order: untick a box, then type a domain and apply it at once. (The 套用 button,
+  // not Enter: in WebKit, Enter in a box with a suggestion list can pick a suggestion instead.)
+  await page.getByLabel("相關度：高").click();
+  await page.getByLabel("來源網域").fill("expo.example.com");
+  await page.getByRole("button", { name: "套用" }).click();
+  await expect(page).toHaveURL(/source=expo\.example\.com/);
+  await expect(page.getByLabel("相關度：高")).not.toBeChecked();
+  await expect(page.getByLabel("相關度：低")).toBeChecked();
+  expect(new URL(page.url()).searchParams.getAll("relevance")).not.toContain("高");
+
+  expect(errors).toEqual([]);
 });

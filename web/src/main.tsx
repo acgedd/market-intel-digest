@@ -8,7 +8,10 @@ const root = document.getElementById("root");
 if (!root) throw new Error("index.html 缺少 #root");
 createRoot(root).render(
   <StrictMode>
-    <BrowserRouter>
+    {/* useTransitions={false}: render each URL change at once. With transitions, a second filter
+        change made before the re-render (blur of the domain box + click on a checkbox) was built
+        from the old URL and dropped the first one. */}
+    <BrowserRouter useTransitions={false}>
       <App />
     </BrowserRouter>
   </StrictMode>,
