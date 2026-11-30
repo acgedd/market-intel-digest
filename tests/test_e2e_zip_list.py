@@ -52,7 +52,7 @@ def test_a_manual_library_puts_the_file_under_it(tmp_path):
 def test_entries_that_are_not_reports_are_not_listed_as_reports(tmp_path):
     path = tmp_path / "odd.zip"
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("metadata.csv", "﻿編號\n1\n".encode("utf-8"))
+        z.writestr("metadata.csv", "\ufeff編號\n1\n".encode("utf-8"))
         z.writestr("Public source/Technology/12_short-id.md", "x")       # id has fewer than 4 digits
         z.writestr("Public source/0012_no-category.md", "x")             # only two levels
         z.writestr("notes.txt", "x")
