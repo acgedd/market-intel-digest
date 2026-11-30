@@ -1,4 +1,4 @@
-import type { ReportListItem } from "./types";
+import type { Curation, ReportListItem } from "./types";
 
 export type BadgeTone = "red" | "orange" | "gray" | "blue" | "green";
 
@@ -31,5 +31,12 @@ export function reportBadges(r: Flags): Badge[] {
   if (r.status === "excluded") out.push({ key: "excluded", label: "已排除", tone: "gray" });
   if (r.summary_pending) out.push({ key: "pending", label: "待摘要", tone: "blue" });
   if (r.newsletter_eligible) out.push({ key: "eligible", label: "可用於電子報", tone: "green" });
+  return out;
+}
+
+/** The labels of the curation page: the ordinary ones plus 「僅限內部使用」 for internal-only reports. */
+export function curationBadges(r: Flags & { curation: Pick<Curation, "internal_only"> }): Badge[] {
+  const out = reportBadges(r);
+  if (r.curation.internal_only) out.push({ key: "internal_only", label: "僅限內部使用", tone: "orange" });
   return out;
 }

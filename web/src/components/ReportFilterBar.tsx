@@ -12,7 +12,7 @@ import {
 } from "../lib/reportFilters";
 import type { Decision, FilterOptions, Library } from "../lib/types";
 
-export const SELECT =
+const SELECT =
   "rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500";
 
 interface Props {
