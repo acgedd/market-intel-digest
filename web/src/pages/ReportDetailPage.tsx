@@ -20,7 +20,7 @@ type DetailState =
 export function backTarget(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
   if (typeof from !== "string" || from.startsWith("//")) return "/reports";
-  if (from.startsWith("/reports")) return from;
+  if (from === "/reports" || from.startsWith("/reports?") || from.startsWith("/reports/")) return from;
   if (from === "/curate" || from.startsWith("/curate?")) return from;
   return "/reports";
 }
