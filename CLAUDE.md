@@ -47,7 +47,8 @@
        - 進度寫在 `docs/planning/ROADMAP.md`（狀態、負責人、commit）。
        - 硬性規則和 commit 前檢查一樣適用於每個 worker。
        - 會花錢的實測（Claude、Tavily）和連 Agent37 的動作，worker 不能自己做，要經理先問使用者。
-       - 同時開的 worker 預設最多 3 個。
+       - 同時開的 worker 預設最多 3 個；worker 一律用 Sonnet（使用者 2026-11-30 要求）。
+       - pytest、Vitest、e2e 要一個跑完再跑下一個，同時跑會互相干擾、出現假的失敗。
 
 ## 技術選擇
 
