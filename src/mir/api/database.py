@@ -26,7 +26,8 @@ from mir.api.config import BACKUPS_DIR, ApiConfigError, ApiSettings
 
 # a database without these is not a mir database: neither the API nor migrate touches it
 CORE_TABLES = (db.Report.__table__, db.ActivityLog.__table__)
-REQUIRED_TABLES = CORE_TABLES + (db.ReportCuration.__table__, db.CurationHistory.__table__)
+REQUIRED_TABLES = CORE_TABLES + (db.ReportCuration.__table__, db.CurationHistory.__table__,
+                                 db.NewsletterDraft.__table__)
 MIGRATE_HINT = "請先執行 python -m mir.api migrate（會先自動備份資料庫）"
 
 

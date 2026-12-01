@@ -4,6 +4,7 @@
 - config/extract.toml -> ExtractSettings (User-Agent, restricted sites, politeness, limits)
 - config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
 - config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping)
+- config/newsletter.toml -> NewsletterSettings (prompts per reader, reports per newsletter, cost cap)
 
 Report terms are not here: they come from the keyword workbook (查詢組合規則 > 報告型態).
 Invalid or missing settings raise SettingsError with the file and key name.
@@ -22,6 +23,8 @@ EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
 QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
+NEWSLETTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "newsletter.toml"
+NEWSLETTER_READERS = ("業務", "研發", "PM", "主管")
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
 LIBRARIES = ("Public source", "Internal Insight")   # SharePoint document libraries (top folder level)
 EFFORT_LEVELS = ("low", "medium", "high")
@@ -347,3 +350,72 @@ def load_english_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> English
     return EnglishSettings(prompt_version=_prompt_version(data, path), effort=effort,
                            max_output_tokens=max_out,
                            max_cost_usd_per_day=_positive(data, "max_cost_usd_per_day", path))
+
+
+# ---------- newsletter (newsletter.py, s22) ----------
+
+@dataclass(frozen=True)
+class NewsletterSettings:
+    prompts: dict[str, str]          # reader (業務 / 研發 / PM / 主管) -> system prompt file name
+    input_prompt: str                # shared input template file name
+    retry_prompt: str                # rewrite prompt file name
+    effort: str
+    max_output_tokens: int
+    max_reports_per_reader: int
+    max_cost_usd_per_day: float      # all newsletters together, over the last 24 hours
+    highlights_min: int
+    highlights_max: int
+    why_max_chars: int
+    summary_max_chars: int
+
+
+def _file_name(value: object, label: str, path: Path) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError(f"{path.name}：{label} 不能是空的")
+    value = value.strip()
+    if not value.replace("_", "").isalnum() or not value.isascii():
+        raise SettingsError(f"{path.name}：{label} 只能用英數字和底線（例：newsletter_rd_v1）")
+    return value
+
+
+def _at_least(data: dict, key: str, minimum: int, path: Path) -> int:
+    value = _int(data, key, path)
+    if value < minimum:
+        raise SettingsError(f"{path.name}：{key} 至少要 {minimum}")
+    return value
+
+
+def load_newsletter_settings(path: str | Path = NEWSLETTER_SETTINGS_PATH) -> NewsletterSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    table = data.get("prompts")
+    if not isinstance(table, dict):
+        raise SettingsError(f"{path.name}：缺少 [prompts]")
+    unknown = [k for k in table if k not in NEWSLETTER_READERS]
+    if unknown:
+        raise SettingsError(f"{path.name}：[prompts] 裡的「{unknown[0]}」不是讀者（{'、'.join(NEWSLETTER_READERS)}）")
+    prompts = {}
+    for reader in NEWSLETTER_READERS:
+        if reader not in table:
+            raise SettingsError(f"{path.name}：[prompts] 缺少「{reader}」")
+        prompts[reader] = _file_name(table[reader], f"[prompts] {reader}", path)
+    effort = _text(data, "effort", path)
+    if effort not in EFFORT_LEVELS:
+        raise SettingsError(f"{path.name}：effort 只能是 {' / '.join(EFFORT_LEVELS)}")
+    highlights_min = _at_least(data, "highlights_min", 1, path)
+    highlights_max = _at_least(data, "highlights_max", 1, path)
+    if highlights_min > highlights_max:
+        raise SettingsError(f"{path.name}：highlights_min 不能大於 highlights_max")
+    return NewsletterSettings(
+        prompts=prompts,
+        input_prompt=_file_name(data.get("input_prompt"), "input_prompt", path),
+        retry_prompt=_file_name(data.get("retry_prompt"), "retry_prompt", path),
+        effort=effort,
+        max_output_tokens=_at_least(data, "max_output_tokens", 1000, path),
+        max_reports_per_reader=_at_least(data, "max_reports_per_reader", 1, path),
+        max_cost_usd_per_day=_positive(data, "max_cost_usd_per_day", path),
+        highlights_min=highlights_min,
+        highlights_max=highlights_max,
+        why_max_chars=_at_least(data, "why_max_chars", 1, path),
+        summary_max_chars=_at_least(data, "summary_max_chars", 1, path),
+    )

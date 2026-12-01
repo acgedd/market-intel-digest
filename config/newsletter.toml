@@ -1,0 +1,35 @@
+# Newsletter settings (s22, Sonnet). The client may edit this file.
+# The system writes suggestions only; it never sends mail. Copy the result and send it yourself.
+
+# Prompt files in src/mir/prompts/. One system prompt per reader (the version number is part of the name),
+# plus the shared input and the rewrite prompt.
+input_prompt = "newsletter_v1_input"
+retry_prompt = "newsletter_v1_retry"
+
+# How hard Sonnet thinks: low / medium / high. Higher costs more.
+effort = "medium"
+
+# Upper limit for the AI's answer, including its thinking tokens.
+max_output_tokens = 16000
+
+# At most this many reports in one newsletter. Reports beyond it are listed as not included.
+# Order: the reader's main reports first (score 3), then score 2; newer first.
+max_reports_per_reader = 8
+
+# All newsletters together may spend this much (US$) in the last 24 hours.
+# Counted apart from the English versions of summaries (US$1 a day).
+max_cost_usd_per_day = 2.0
+
+# How many points the AI writes for 「本期重點」, and the longest 「為什麼要看」 and summary per report
+# (characters). Too long or too many: the AI rewrites once, then the newsletter is marked 需人工確認.
+highlights_min = 3
+highlights_max = 5
+why_max_chars = 80
+summary_max_chars = 150
+
+# Prompt file of each reader.
+[prompts]
+"業務" = "newsletter_sales_v1"
+"研發" = "newsletter_rd_v1"
+"PM" = "newsletter_pm_v1"
+"主管" = "newsletter_ceo_v1"
