@@ -17,7 +17,9 @@ from mir.api import database
 from mir.api.cli import migrate_command
 from mir.api.config import ApiConfigError, ApiSettings
 from mir.api.database import open_report_db
-from mir.newsletter import INTERNAL_LABEL, SNIPPET_LABEL, plan_newsletters, reader_state, render_markdown
+from mir.newsletter import (INTERNAL_LABEL, NO_LINK_NOTE, SNIPPET_LABEL, _left_out_reason, plan_newsletters,
+                            reader_state, render_markdown, reports_without_link)
+from mir.quality import newsletter_eligible
 from mir.settings import SettingsError, load_newsletter_settings
 from tests.test_curate_api import make_old_db, sqlite_url, table_names
 
@@ -131,6 +133,46 @@ def test_score_none_counts_as_two(engine):
     assert result.scores[("PM", 2)] == 2
 
 
+def test_over_cap_report_still_goes_to_other_readers(engine):
+    for n in range(1, 9):                               # 8 reports fill the R&D newsletter
+        add(engine, n, scores={"研發": 3}, published=date(2026, 11, 20))
+    add(engine, 9, scores={"研發": 2, "PM": 3}, published=date(2026, 11, 20))
+    result = plan(engine)
+    assert result.by_reader["研發"] == list(range(1, 9))
+    assert result.by_reader["PM"] == [9]
+    assert [(e.report_id, e.reason, e.reader) for e in result.excluded] == [(9, "超過每份 8 篇上限", "研發")]
+
+
+@pytest.mark.parametrize("status,level,reason", [
+    ("filtered_out", "低", "相關度不是高或中"),
+    ("filtered_out", "無關", "相關度不是高或中"),
+    ("new", "高", "還沒有摘要"),
+    ("new", "中", "還沒有摘要"),
+    ("new", None, "還沒有摘要"),
+    ("summarized", "低", "相關度不是高或中"),
+    ("summarized", None, "相關度不是高或中"),
+])
+def test_reason_order_relevance_then_status(engine, status, level, reason):
+    add(engine, 1, status=status, relevance_level=level)
+    assert [(e.report_id, e.reason) for e in plan(engine).excluded] == [(1, reason)]
+
+
+def test_left_out_none_means_eligible():
+    """_left_out_reason may return None only for reports quality.newsletter_eligible() accepts."""
+    base = dict(status="summarized", relevance_level="高", summary_check="ok", duplicate_of=None,
+                content_insufficient=False, readers=readers(研發=3))
+    cases = [dict(), dict(relevance_level="中"), dict(status="new"), dict(status="filtered_out"),
+             dict(relevance_level="低"), dict(relevance_level="無關"), dict(relevance_level=None),
+             dict(duplicate_of=3), dict(content_insufficient=True), dict(content_insufficient=None),
+             dict(summary_check="needs_review"), dict(summary_check=None), dict(readers=readers(研發=1)),
+             dict(readers=None), dict(status="new", relevance_level=None, duplicate_of=2)]
+    for n, extra in enumerate(cases, start=1):
+        r = db.Report(id=n, url=f"https://example.com/{n}", **{**base, **extra})
+        if _left_out_reason(r) is None:
+            assert newsletter_eligible(r), extra
+    assert _left_out_reason(db.Report(id=99, url="https://example.com/99", **base)) is None
+
+
 def test_bad_readers_json_is_not_planned(engine):
     add(engine, 1, readers="not json")
     add(engine, 2, readers=None)
@@ -171,11 +213,65 @@ def test_render_markdown_labels_and_links():
 def test_render_markdown_keeps_one_line_per_field():
     r = make_report(title="Two\nlines  [x]", url="https://example.com/a b(1)")
     text = render_markdown("業務", ISSUE, ["a\nb"], [(r, "why\n\n- not a list", "sum\n# not a heading")])
-    assert "### Two lines [x]\n" in text
+    assert "### Two lines ［x］\n" in text
     assert "- a b\n" in text
     assert "**為什麼要看：**why - not a list\n" in text
     assert "\nsum # not a heading\n" in text
     assert "[原文連結](https://example.com/a%20b%281%29)" in text
+
+
+def test_markdown_injection_in_text_fields_makes_no_links():
+    evil = make_report(title="[x](https://evil.example)", publisher="[p](https://evil.example/p)")
+    other = make_report(id=2, url="https://example.com/b", title="Other")
+    text = render_markdown("研發", ISSUE, ["[h](https://evil.example/h) 重點", "- 巢狀", "# 標題"],
+                           [(evil, "[w](https://evil.example/w) **粗** <b>x</b>", "[y](javascript:alert(1))"),
+                            (other, "理由", "# 標題")])
+    assert text.count("](") == 2                                   # one 原文連結 per report, nothing else
+    assert text.count("[原文連結](") == 2
+    assert "[x]" not in text and "［x］(https://evil.example)" in text
+    assert "**粗**" not in text and text.count("**") == 4          # only the program's own 為什麼要看 marks
+    assert "<b>" not in text and "＜b＞x＜/b＞" in text
+    lines = text.splitlines()
+    own = ("# 研發（R&D）電子報", "## 本期重點", "## 推薦報告", "### ")
+    assert [ln for ln in lines if ln.startswith("#") and not ln.startswith(own)] == []
+    assert [ln for ln in lines if ln.startswith("- ")] == ["- ［h］(https://evil.example/h) 重點", "- － 巢狀", "- ＃ 標題"]
+
+
+def test_summary_that_looks_like_heading_or_list_is_plain_text():
+    r = make_report()
+    text = render_markdown("業務", ISSUE, ["重點"], [(r, "理由", "# 標題"), (r, "理由", "- 項目")])
+    lines = text.splitlines()
+    assert "＃ 標題" in lines and "－ 項目" in lines
+    assert [ln for ln in lines if ln.startswith("- ")] == ["- 重點"]
+    assert [ln for ln in lines if ln.startswith("#") and not ln.startswith(("# 業務", "## ", "### "))] == []
+
+
+def test_sanitizer_keeps_numbers():
+    r = make_report(title="US$12.5 億的市場")
+    text = render_markdown("主管", ISSUE, ["成長 45%，約 US$12.5 億"],
+                           [(r, "年增 45%，規模 1,234.5 萬", "CAGR 7.2%，2030 年 US$12.5 億")])
+    for piece in ("US$12.5 億", "45%", "1,234.5 萬", "7.2%", "2030"):
+        assert piece in text
+
+
+@pytest.mark.parametrize("url", ["ftp://example.com/a", "javascript:alert(1)", "mailto:a@b.com", "https://",
+                                 "//example.com/a", "example.com/a", "", "https://exa\nmple.com/"])
+def test_unsafe_report_url_gets_no_link(url):
+    r = make_report(url=url, final_url=None)
+    text = render_markdown("研發", ISSUE, ["重點"], [(r, "理由", "摘要")])
+    assert NO_LINK_NOTE in text and NO_LINK_NOTE == "原文連結：網址不是 http/https，未附連結"
+    assert text.count("](") == 0
+    assert reports_without_link([(r, "", "")]) == [r.id]
+
+
+def test_link_scheme_is_case_insensitive_and_final_url_falls_back():
+    r = make_report(url="HTTPS://Example.com/a", final_url="javascript:alert(1)")
+    assert "[原文連結](HTTPS://Example.com/a)" in render_markdown("研發", ISSUE, ["重點"], [(r, "理由", "摘要")])
+    ok = make_report(url="https://example.com/a")
+    assert reports_without_link([(ok, "", "")]) == []
+    brackets = make_report(url="https://example.com/a[1]<b>")
+    assert "[原文連結](https://example.com/a%5B1%5D%3Cb%3E)" in render_markdown(
+        "研發", ISSUE, ["重點"], [(brackets, "理由", "摘要")])
 
 
 def test_render_markdown_empty():
@@ -204,6 +300,14 @@ def test_reader_state_without_draft(engine):
     s = state(engine)
     assert s == {"key": "rd", "reader": "研發", "title": "研發（R&D）",
                  "planned": [{"id": 1, "title": "Report 1", "score": 3}], "draft": None}
+
+
+@pytest.mark.parametrize("title", [None, ""])
+def test_planned_title_falls_back_to_url(engine, title):
+    add(engine, 1, scores={"研發": 3}, title=title)
+    assert state(engine)["planned"][0]["title"] == "https://example.com/r1"
+    add(engine, 2, status="new", title=title)
+    assert [e.title for e in plan(engine).excluded] == ["https://example.com/r2"]
 
 
 def test_reader_state_draft_edited_and_stale(engine):
