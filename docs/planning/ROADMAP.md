@@ -18,7 +18,7 @@
 | s18 | 即時動態頁 | 完成 | Claude | `68b39ff` | 已由 s17 完成 |
 | s19 | 最近的報告頁 | 完成 | Claude | `1eb69ae` | 已由 s17 完成（清單 `78f4663`、詳細 `1eb69ae`） |
 | s20 | 上傳頁 | 未開始 | 未指定 | | PDF、PowerPoint、Word 上傳，Confidential 一律拒絕 |
-| s21 | 挑選、歸類、匯出 | 完成 | s21-backend（後端）；s21-front-a、s21-front-b（前端，Sonnet） | `06d6862` | 後端 `a8c2710`；前端 C1 `6108017`、C2/C4 `b23fd49`、C5 `670cc3e`+`9f556e7`、C3/C6 `d695d33`+`c4cedd8`、收尾 `a23b9ac`+`06d6862`。每個檢查點 reviewer 審過（中間兩次 BLOCK 已修）；e2e 在 Chromium、WebKit 下載 zip 檢查資料夾結構通過。剩下的 low 見「上線前加固」。還沒部署 |
+| s21 | 挑選、歸類、匯出 | 完成 | s21-backend（後端）；s21-front-a、s21-front-b（前端，Sonnet） | `06d6862` | 後端 `a8c2710`；前端 C1 `6108017`、C2/C4 `b23fd49`、C5 `670cc3e`+`9f556e7`、C3/C6 `d695d33`+`c4cedd8`、收尾 `a23b9ac`+`06d6862`。每個檢查點 reviewer 審過（中間兩次 BLOCK 已修）；e2e 在 Chromium、WebKit 下載 zip 檢查資料夾結構通過。剩下的 low 見「上線前加固」（2026-12-01 修完）。2026-12-01 已部署到 Agent37（`c86e3a7`） |
 | s22 | 電子報 | 未開始 | 未指定 | | 四類讀者，只用採用的報告 |
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
