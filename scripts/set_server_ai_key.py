@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
     if result.returncode != 0:
         print("失敗：" + masked(result.stderr or "").strip()[-500:], file=sys.stderr)
         return 1
-    print("完成。改過 key 之後，照 deploy_agent37.md 1.4 重新啟動伺服器程式。")
+    print("完成。第一次放 key 不用重新啟動；換 key 或拿掉 key 時，照 deploy_agent37.md 14.3 重新啟動伺服器程式。")
     return 0
 
 
