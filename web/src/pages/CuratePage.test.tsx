@@ -591,24 +591,24 @@ describe("CuratePage (saving in the rows)", () => {
     expect(within(row).getByRole("alert")).toBeInTheDocument();
   });
 
-  it("a failure that arrives after the row was left (next page) still shows as a notice", async () => {
+  it("a failure that arrives after the row was left (previous page) still shows as a notice", async () => {
     const hold = deferred();
     installFetch({
       "GET /api/auth/me": () => json(200, ME),
       "GET /api/reports/filters": () => json(200, OPTIONS),
       "GET /api/curation/reports": (url) =>
         json(200, curationPage([curationItem(Number(url.searchParams.get("page") ?? "1") * 10)], 45, 4, Number(url.searchParams.get("page") ?? "1"))),
-      "PUT /api/reports/10/decision": () => hold.promise,
+      "PUT /api/reports/20/decision": () => hold.promise,
     });
-    renderApp("/curate");
+    renderApp("/curate?page=2");
     const row = await screen.findByTestId("curate-row");
     await userEvent.click(adoptButton(row));
-    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
-    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    await userEvent.click(screen.getByRole("button", { name: "上一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 1 / 3 頁"));
     expect(screen.queryByTestId("app-notice")).toBeNull();
     hold.box.release(json(503, { detail: "x" }));
     const notice = await screen.findByTestId("app-notice");
-    expect(notice).toHaveTextContent("報告 #10 儲存失敗：系統忙碌");
+    expect(notice).toHaveTextContent("報告 #20 儲存失敗：系統忙碌");
     // the notice is app-wide: it is still there on another page of the app
     await userEvent.click(screen.getByRole("link", { name: "最近的報告" }));
     expect(screen.getByTestId("app-notice")).toBeInTheDocument();

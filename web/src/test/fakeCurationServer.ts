@@ -7,11 +7,13 @@ import type { Curation, CurationListItem, CurationPage, Decision, Library } from
  * returns afterwards (so the quiet refresh after every save reads the truth), the list honours the
  * decision, library, category and hidden filters like the real one, and `adopted_total` is computed.
  */
-export function curationServer(items: CurationListItem[], opts: { baseAdopted?: number; pageSize?: number } = {}) {
+export function curationServer(items: CurationListItem[], opts: { baseAdopted?: number; pageSize?: number; stepMs?: number } = {}) {
   const rows = new Map(items.map((i) => [i.id, i]));
   const pageSize = opts.pageSize ?? 20;
   let clock = 0;
-  const stamp = () => new Date(Date.UTC(2026, 10, 30, 10, 0, 0) + ++clock * 1000).toISOString();
+  // the real backend stamps with milliseconds (2026-12-01T03:04:05.123Z): `stepMs: 1` makes stamps differ only there
+  const stepMs = opts.stepMs ?? 1000;
+  const stamp = () => new Date(Date.UTC(2026, 10, 30, 10, 0, 0) + ++clock * stepMs).toISOString();
 
   const matches = (item: CurationListItem, q: URLSearchParams): boolean => {
     const c = item.curation;
