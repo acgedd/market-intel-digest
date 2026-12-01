@@ -221,12 +221,14 @@ export default function CuratePage() {
     const ac = new AbortController();
     q.ac = ac;
     const seq = q.seq;
-    // not an AbortError on purpose: the catch below drops those silently, a timeout must show up in red
-    const timer = setTimeout(
-      () => ac.abort(new DOMException("quiet refresh timed out", "TimeoutError")),
-      QUIET_REFRESH_TIMEOUT_MS,
-    );
-    const timedOut = () => ac.signal.aborted && (ac.signal.reason as { name?: string } | undefined)?.name === "TimeoutError";
+    // A timeout must show up in red, but the catch below drops AbortErrors silently. Browsers that cannot
+    // abort with a reason (Safari before 15.4) reject with a plain AbortError, so the timer sets a flag of
+    // its own and the catch checks it first.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort(new DOMException("quiet refresh timed out", "TimeoutError"));
+    }, QUIET_REFRESH_TIMEOUT_MS);
     const finish = () => {
       if (seq !== quiet.current.seq) return; // a full load took over and reset the flags
       quiet.current.inFlight = false;
@@ -237,7 +239,7 @@ export default function CuratePage() {
     };
     apiFetch<CurationPage>(`/api/curation/reports?${apiQueryRef.current}`, { signal: ac.signal })
       .then((data) => {
-        if (!alive.current || ac.signal.aborted || seq !== quiet.current.seq) return;
+        if (!alive.current || (ac.signal.aborted && !timedOut) || seq !== quiet.current.seq) return;
         const shown = listRef.current.status === "ok" ? listRef.current.data.items : [];
         const incoming = new Map(data.items.map((i) => [i.id, i]));
         const used = new Set<number>();
@@ -263,10 +265,11 @@ export default function CuratePage() {
         finish();
       })
       .catch((err) => {
-        if (isAbort(err) || (err instanceof ApiError && err.status === 401)) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        if (isAbort(err) && !timedOut) return;
         if (!alive.current || seq !== quiet.current.seq) return;
         console.error("[curate] quiet refresh", err);
-        const reason = timedOut() ? "伺服器太久沒有回應" : messageOf(err);
+        const reason = timedOut ? "伺服器太久沒有回應" : messageOf(err);
         setRefreshError(`清單更新失敗：${reason}。畫面上的篇數可能不是最新的，請重新整理`);
         quiet.current.queued = false;
         finish();

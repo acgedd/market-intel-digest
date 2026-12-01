@@ -18,6 +18,35 @@ export const RESYNC_FAILED = "目前顯示的值可能不是最新的，請重�
 export const AUTO = "auto";
 const INTERNAL: Library = "Internal Insight";
 
+/** A save (and the check after a lost answer) that has not answered after this long counts as a lost answer. */
+export const SAVE_TIMEOUT_MS = 30_000;
+export const TIMEOUT_MESSAGE = "伺服器太久沒有回應";
+
+/**
+ * Run a request with a timer. On timeout it aborts and fails as `ApiError(0)` (no answer at all), which
+ * takes the "unconfirmed" + resync path. A flag of its own marks the timeout, because browsers that cannot
+ * abort with a reason (Safari before 15.4) reject with a plain AbortError.
+ */
+async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort(new DOMException("request timed out", "TimeoutError"));
+  }, SAVE_TIMEOUT_MS);
+  try {
+    return await run(ac.signal);
+  } catch (err) {
+    if (timedOut) {
+      console.error("[curation] request timed out", err);
+      throw new ApiError(0, TIMEOUT_MESSAGE);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Button wording (採用), not the filter wording (已採用) of curateFilters.ts.
 const DECISION_BUTTONS: { value: Decision; label: string }[] = [
   { value: "adopted", label: "採用" },
@@ -130,7 +159,7 @@ export function CurationControls({
 
   /** The server may have saved even though the answer never came: ask it, and follow it. */
   const resync = (requestId: number, mine: number, noticeMark: number): Promise<void> => {
-    return apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`)
+    return withTimeout((signal) => apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`, { signal }))
       .then((data) => {
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
           // the row was left: it cannot change, but the parent's list may now be out of date
@@ -168,7 +197,9 @@ export function CurationControls({
       latest.current.onSaveEnd?.(requestId);
     };
     latest.current.onSaveStart?.(requestId);
-    apiFetch<CurationWriteResult>(`/api/reports/${requestId}/${path}`, { method: "PUT", json: body })
+    withTimeout((signal) =>
+      apiFetch<CurationWriteResult>(`/api/reports/${requestId}/${path}`, { method: "PUT", json: body, signal }),
+    )
       .then((res) => {
         latest.current.clearReport(requestId, noticeMark); // saved: the older notices of this report are out of date
         // the user moved to another report (or left) while this was saving: the answer does not change what
@@ -193,15 +224,15 @@ export function CurationControls({
         const message = failureMessage(err);
         console.error("[curation]", requestId, path, message);
         // no answer at all (status 0): we do not know whether it was saved
-        if (err instanceof ApiError && err.status === 0) latest.current.onError?.(requestId, message, "unconfirmed");
+        const lost = err instanceof ApiError && err.status === 0;
+        if (lost) latest.current.onError?.(requestId, message, "unconfirmed");
         else latest.current.onError?.(requestId, message);
-        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
-          end();
-          return;
+        if (mounted.current && idRef.current === requestId && seq.current === mine) {
+          setStatus({ id: requestId, saving: false, error: message, warnings: [] });
         }
-        setStatus({ id: requestId, saving: false, error: message, warnings: [] });
-        // a lost answer: the save is over only when the check has told whether the server saved
-        if (err instanceof ApiError && err.status === 0) void resync(requestId, mine, latest.current.mark()).finally(end);
+        // A lost answer: the save is over only when the check has told whether the server saved. This also
+        // runs for a row that was left: the check then reports to onLateSaved, so the parent's list is not stale.
+        if (lost) void resync(requestId, mine, latest.current.mark()).finally(end);
         else end();
       });
   };

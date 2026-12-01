@@ -101,6 +101,43 @@ describe("CuratePage (paging after rows left the filter)", () => {
     expect(listCalls(calls).at(-1)!.url.searchParams.get("page")).toBe("2");
   }, 30000);
 
+  it.each([
+    ["a 503", () => json(503, { detail: "x" })],
+    [
+      "a lost answer (after the check)",
+      () => {
+        throw new TypeError("network down");
+      },
+    ],
+  ])("after a held save fails with %s the save counter is released: 下一頁 moves on to page 2", async (_name, fail) => {
+    const hold = deferred();
+    const calls = installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/filters": () => json(200, OPTIONS),
+      "GET /api/reports/10/curation": () => json(200, { curation: curation(10), history: [] }),
+      [LIST]: (url) => {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        return json(200, curationPage([curationItem(page * 10)], 45, 4, page));
+      },
+      "PUT /api/reports/10/decision": async () => {
+        await hold.promise;
+        return fail();
+      },
+    });
+    renderApp("/curate");
+    await userEvent.click(adoptButton(await screen.findByTestId("curate-row")));
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" })); // in flight: reloads page 1
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    expect(screen.getByTestId("where")).not.toHaveTextContent("page=");
+    hold.box.release(json(200, {}));
+    await screen.findByTestId("app-notice");
+    await waitFor(() => expect(screen.getByRole("button", { name: "下一頁" })).toBeEnabled());
+    await sleep(60); // a lost answer is checked first (GET .../curation), then the save is over
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    expect(listCalls(calls).at(-1)!.url.searchParams.get("page")).toBe("2");
+  }, 30000);
+
   it("on the last page 下一頁 is disabled, so the hint does not point at it: a 重新整理清單 button reloads the page", async () => {
     // 21 reports: 2 pages. Handle all 20 on page 1: one report is left, so there is one page and no 下一頁.
     const calls = installFetch(curationServer(items(21)).routes);
@@ -239,7 +276,7 @@ describe("CuratePage (N comes from the server)", () => {
     await exportButton(6);
   });
 
-  it("a quiet refresh that never answers times out: red error, logged, and a later save refreshes again", async () => {
+  it.each(["reason", "abort-error"] as const)("a quiet refresh that never answers times out: red error, logged, and a later save refreshes again (abort: %s)", async (kind) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     try {
       const server = curationServer(items(3));
@@ -250,7 +287,10 @@ describe("CuratePage (N comes from the server)", () => {
           if (++listCount !== 2) return server.routes[LIST](url, init);
           // the first quiet refresh hangs until it is aborted (a real fetch rejects with the abort reason)
           return new Promise<Response>((_resolve, reject) =>
-            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+            // a browser without abort(reason) (Safari before 15.4) rejects with a plain AbortError
+            init.signal?.addEventListener("abort", () =>
+              reject(kind === "reason" ? init.signal?.reason : new DOMException("aborted", "AbortError")),
+            ),
           );
         },
       });
