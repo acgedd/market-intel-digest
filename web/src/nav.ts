@@ -10,7 +10,7 @@ export const NAV_ITEMS: NavItem[] = [
   { path: "/reports", label: "最近的報告", open: true },
   { path: "/upload", label: "上傳", open: false },
   { path: "/curate", label: "挑選與歸類", open: true },
-  { path: "/newsletter", label: "電子報", open: false },
+  { path: "/newsletter", label: "電子報", open: true },
   { path: "/settings", label: "設定", open: false },
 ];
 
