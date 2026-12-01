@@ -373,6 +373,7 @@ def test_edit_too_long_422(client):
                    json={"markdown": "x" * (newsletter.MAX_MARKDOWN_CHARS + 1), "updated_at": draft["updated_at"]},
                    headers=CSRF)
     assert r.status_code == 422
+    assert r.json()["detail"] == f"內容太長（超過 {newsletter.MAX_MARKDOWN_CHARS} 字），沒有儲存"
     assert reader(client, "rd")["draft"]["markdown"] == draft["markdown"]
     ok = client.put(EDIT.format("rd"),
                     json={"markdown": "x" * newsletter.MAX_MARKDOWN_CHARS, "updated_at": draft["updated_at"]},

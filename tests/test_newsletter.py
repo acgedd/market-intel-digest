@@ -650,6 +650,53 @@ def test_unsupported_number_rewrites_once(engine):
     assert "12.5%" in draft(engine).markdown and "45" not in draft(engine).markdown
 
 
+class FakeMonotonic:
+    """A clock that only moves when a test says so (here: while the fake AI is 'thinking')."""
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float):
+        self.t += seconds
+
+
+def test_slow_first_call_skips_the_rewrite(engine):
+    add(engine, 1)
+    clock = FakeMonotonic()
+    bad = answer(summary="市場規模 US$9.9 億。")
+    client = FakeClient(bad, answer(), on_call=lambda: clock.advance(newsletter.REWRITE_TIME_LIMIT_SECONDS + 1))
+    newsletter.generate("rd", settings=SETTINGS, banned=BANNED, engine=engine, write_engine=engine,
+                        write_session=write_session_for(engine), by="client", client=client, now=NOW, monotonic=clock)
+    row = draft(engine)
+    assert len(client.calls) == 1
+    assert row.check == "needs_review" and row.check_note.startswith("時間不夠，沒有重寫；")
+    assert "#1 數字「9.9」不在這篇的關鍵數據中" in row.check_note
+    assert "9.9" in row.markdown                       # the first answer is what is saved
+    assert len(steps(engine, "newsletter_result")) == 1 and steps(engine, "newsletter_result")[0].error is None
+
+
+def test_fast_first_call_still_rewrites(engine):
+    add(engine, 1)
+    clock = FakeMonotonic()
+    bad = answer(summary="市場規模 US$9.9 億。")
+    client = FakeClient(bad, answer(), on_call=lambda: clock.advance(newsletter.REWRITE_TIME_LIMIT_SECONDS))
+    newsletter.generate("rd", settings=SETTINGS, banned=BANNED, engine=engine, write_engine=engine,
+                        write_session=write_session_for(engine), by="client", client=client, now=NOW, monotonic=clock)
+    row = draft(engine)
+    assert len(client.calls) == 2 and row.check == "ok" and row.check_note is None
+
+
+def test_slow_first_call_without_problems_is_fine(engine):
+    add(engine, 1)
+    clock = FakeMonotonic()
+    client = FakeClient(answer(), on_call=lambda: clock.advance(500))
+    newsletter.generate("rd", settings=SETTINGS, banned=BANNED, engine=engine, write_engine=engine,
+                        write_session=write_session_for(engine), by="client", client=client, now=NOW, monotonic=clock)
+    assert len(client.calls) == 1 and draft(engine).check == "ok"
+
+
 def test_unsupported_number_after_rewrite_is_flagged(engine):
     add(engine, 1)
     bad = answer(summary="市場規模 US$9.9 億。")

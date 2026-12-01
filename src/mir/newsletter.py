@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -285,6 +286,10 @@ MAX_MARKDOWN_CHARS = 50_000
 # are not seen by the cost cap: a short timeout and one retry at most.
 CALL_TIMEOUT_SECONDS = 120
 CALL_MAX_RETRIES = 1
+# The page waits 5 minutes (GENERATE_TIMEOUT_MS) but one call may take 2 attempts x 120 s. If the first answer
+# took longer than this, there is no time for a rewrite: save it flagged for a person instead.
+REWRITE_TIME_LIMIT_SECONDS = 150
+NO_TIME_NOTE = "時間不夠，沒有重寫"
 NO_ANSWER_WHY = "（AI 沒有為這篇回答，請人工補寫）"
 NO_ANSWER_SUMMARY = "（AI 沒有為這篇寫摘要，請人工補寫）"
 TAIWAN = timezone(timedelta(hours=8))      # the issue date is the date in Taiwan (no DST); stored times stay UTC
@@ -536,12 +541,12 @@ def _state(engine, settings: NewsletterSettings, reader: str) -> dict:
 
 def generate(reader_key: str, *, settings: NewsletterSettings, banned: tuple[str, ...], engine, write_engine,
              write_session: Callable[[], AbstractContextManager[Session]], by: str, client=None,
-             now: datetime | None = None) -> dict:
+             now: datetime | None = None, monotonic: Callable[[], float] = time.monotonic) -> dict:
     """Write (or rewrite) one reader's newsletter and save it. Returns {"reader": ReaderState, "warnings": [...]}.
 
     engine: read engine; write_engine: for activity_log rows outside the save; write_session(): one write
     transaction. `now` (default: the current UTC time) sets the issue date (the date in Taiwan, UTC+8)
-    and the saved time (UTC).
+    and the saved time (UTC). `monotonic` measures how long the first AI call took (swapped in tests).
     Raises a NewsletterError subclass when nothing was saved; any other failure (missing prompt file,
     database error) is logged with the cost spent so far and raised as NewsletterError (502).
     A new version replaces the old one, including the client's edits (the page asks first); but if the
@@ -550,7 +555,7 @@ def generate(reader_key: str, *, settings: NewsletterSettings, banned: tuple[str
     reader = READER_KEYS.get(reader_key)
     try:
         return _generate(reader_key, reader, settings, banned, engine, write_engine, write_session, by, client,
-                         now, spent)
+                         now, spent, monotonic)
     except NewsletterError as exc:
         if not getattr(exc, "logged", False):
             _log_failure(reader or str(reader_key), by, write_engine, spent[0], str(exc))
@@ -570,7 +575,8 @@ def _log_failure(reader: str, by: str, write_engine, cost: float, error: str) ->
         pass
 
 
-def _generate(reader_key, reader, settings, banned, engine, write_engine, write_session, by, client, now, spent):
+def _generate(reader_key, reader, settings, banned, engine, write_engine, write_session, by, client, now, spent,
+              monotonic):
     def clock() -> datetime:
         return now if now is not None else datetime.now(UTC)
 
@@ -596,7 +602,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
         _refuse(reader, by, write_engine, Busy("另一份電子報正在產生，請稍候再按一次"))
     try:
         markdown, check, note, warnings = _write(reader, planned, plan, issue_date, settings, banned, engine,
-                                                 write_engine, client, clock, spent)
+                                                 write_engine, client, clock, spent, monotonic)
         _save(write_session, reader, [r.id for r in planned], markdown, check, note, settings, spent[0], by,
               clock(), check, before)
     finally:
@@ -604,7 +610,8 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
     return {"reader": _state(engine, settings, reader), "warnings": warnings}
 
 
-def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, client, clock, cost):
+def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, client, clock, cost,
+           monotonic=time.monotonic):
     """Ask the AI (one rewrite at most), check, and build the Markdown.
     `cost` is a one-item list the US$ spent is added to (the caller logs it if anything fails).
     Returns (markdown, check, check_note, warnings)."""
@@ -622,9 +629,12 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
         return parse_output(answer.text, NewsletterOutput)
 
     try:
+        started = monotonic()
         out = ask(prompt)
         problems = check_output(out, planned, settings, banned)
-        if problems and over_budget(engine, settings, clock()):      # the first call reached the cap
+        if problems and monotonic() - started > REWRITE_TIME_LIMIT_SECONDS:     # too slow to wait for a rewrite
+            problems = [NO_TIME_NOTE] + problems
+        elif problems and over_budget(engine, settings, clock()):      # the first call reached the cap
             problems = problems + ["已達每日花費上限，沒有重寫"]
         elif problems:       # one rewrite with the problems listed
             retry = prompt + "\n\n" + load_prompt(settings.retry_prompt,

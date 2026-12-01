@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from mir import newsletter
@@ -34,7 +34,7 @@ class GenerateBody(BaseModel):
 
 class EditBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    markdown: str = Field(max_length=newsletter.MAX_MARKDOWN_CHARS)
+    markdown: str            # the length limit is newsletter.save_edit's (TooLong, with a readable message)
     updated_at: str
 
 
