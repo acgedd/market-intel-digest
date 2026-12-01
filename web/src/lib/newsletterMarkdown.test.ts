@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseNewsletter, toHtmlDocument, toHtmlFragment } from "./newsletterMarkdown";
+import { parseNewsletter, toHtmlDocument, toHtmlFragment, type Block } from "./newsletterMarkdown";
 
 const SAMPLE = `# 業務電子報（2026-12-01）
 
@@ -69,6 +69,18 @@ describe("parseNewsletter", () => {
     expect(blocks).toEqual([{ t: "p", inl: [{ t: "text", v: "line one\nline two" }] }]);
   });
 
+  it("parses a long run of unclosed [ quickly (bounded link pattern)", () => {
+    const evil = "[".repeat(50_000);
+    const start = performance.now();
+    const blocks = parseNewsletter(evil);
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(blocks).toHaveLength(1);
+    const evil2 = "[a](".repeat(12_000);
+    const start2 = performance.now();
+    parseNewsletter(evil2);
+    expect(performance.now() - start2).toBeLessThan(200);
+  });
+
   it("accepts Windows line endings", () => {
     const blocks = parseNewsletter("# T\r\n\r\n- a\r\n- b\r\n");
     expect(blocks).toHaveLength(2);
@@ -113,6 +125,27 @@ describe("toHtmlFragment", () => {
     const href = /href="([^"]*)"/.exec(html)?.[1] ?? "";
     expect(href).not.toContain('"');
     expect(href).not.toContain("<");
+  });
+
+  it("escapes quotes in the href of a hand-built link (parser bypassed)", () => {
+    const blocks: Block[] = [
+      { t: "p", inl: [{ t: "link", text: "t", href: `https://example.com/it's"x" onclick="alert(1)` }] },
+    ];
+    const html = toHtmlFragment(blocks);
+    const href = /href="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(href).toContain("&#39;");
+    expect(href).not.toContain("'");
+    expect(html).not.toContain(' onclick="');
+    // the attribute list is exactly href, target, rel: nothing was injected
+    expect(html).toMatch(/^<p><a href="[^"]*" target="_blank" rel="noopener noreferrer">t<\/a><\/p>$/);
+  });
+
+  it("writes <br> for line breaks inside paragraphs and list items (text still escaped)", () => {
+    const html = toHtmlFragment(parseNewsletter("one <b>\ntwo\n\n- a\n  b"));
+    expect(html).toContain("<p>one &lt;b&gt;<br>two</p>");
+    expect(html).not.toContain("\ntwo");
+    const hand: Block[] = [{ t: "ul", items: [[{ t: "text", v: "x\ny" }]] }];
+    expect(toHtmlFragment(hand)).toContain("<li>x<br>y</li>");
   });
 
   it("renders headings, lists, bold and paragraphs", () => {
