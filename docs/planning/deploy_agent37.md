@@ -1208,7 +1208,8 @@ sh ~/mir/post-restart.sh
 ### 14.3 讓伺服器讀到新的 key
 
 第一次放 key：不用重新啟動，下一次按「產生英文版」就會讀到。
-**換** key 時：照 1.4 重新啟動伺服器程式，舊的 key 才會換掉。
+**換** key 時：要重新啟動伺服器程式，舊的 key 才會換掉。在伺服器終端機（node 使用者）先貼第 6 節「停止伺服器」那一段，
+看到「伺服器停好了」後再執行 `cd ~/mir && sh post-restart.sh`，看到「伺服器在執行」就好了。
 
 ### 14.4 拿掉 key
 
@@ -1216,7 +1217,7 @@ sh ~/mir/post-restart.sh
 .\.venv\Scripts\python.exe scripts\set_server_ai_key.py --remove
 ```
 
-然後照 1.4 重新啟動伺服器程式。之後也要到 Anthropic Console 把那把 key 停用。
+然後照 14.3「換 key 時」的方法重新啟動伺服器程式。之後也要到 Anthropic Console 把那把 key 停用。
 
 ### 14.5 更新版本時
 
