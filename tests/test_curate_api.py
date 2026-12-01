@@ -526,9 +526,12 @@ def call_with_id(client, method: str, path: str, rid):
 
 
 def test_every_api_route_with_an_id_in_its_path_is_listed(client):
-    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it."""
+    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it.
+    The newsletter routes take a reader key (sales, rd, pm, ceo), not a number; they are tested in
+    test_newsletter_api.py (unknown key -> 404)."""
     found = {(method, route.path) for route in client.app.routes
              if getattr(route, "path", "").startswith("/api/") and "{" in route.path
+             and "{reader_key}" not in route.path
              for method in route.methods}
     assert found == set(ID_ROUTES)
 
