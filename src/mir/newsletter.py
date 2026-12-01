@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ConfigDict
@@ -286,6 +286,8 @@ MAX_MARKDOWN_CHARS = 50_000
 CALL_TIMEOUT_SECONDS = 120
 CALL_MAX_RETRIES = 1
 NO_ANSWER_WHY = "（AI 沒有為這篇回答，請人工補寫）"
+NO_ANSWER_SUMMARY = "（AI 沒有為這篇寫摘要，請人工補寫）"
+TAIWAN = timezone(timedelta(hours=8))      # the issue date is the date in Taiwan (no DST); stored times stay UTC
 
 
 class ItemOut(BaseModel):
@@ -413,7 +415,7 @@ def check_output(out: NewsletterOutput, planned: list[Report], settings: Newslet
 
 # ---------- prompt ----------
 
-_REPORT_TAG_RE = re.compile(r"<\s*/?\s*report(?![A-Za-z0-9_])[^>]*>", re.IGNORECASE)
+_REPORT_TAG_RE = re.compile(r"<\s*/?\s*reports?(?![A-Za-z0-9_])[^>]*>", re.IGNORECASE)
 
 
 def _fence(text: str) -> str:
@@ -495,6 +497,7 @@ def _refuse(reader: str, by: str, write_engine, exc: NewsletterError):
     """Never silent (hard rule 8): a refusal is in activity_log too, then raised."""
     log_activity(STEP_RESULT, result_count=1, kept_count=0, reason=f"reader={reader} | by {by} | refused "
                  f"({type(exc).__name__})", error=str(exc), engine=write_engine)
+    exc.logged = True
     raise exc
 
 
@@ -537,23 +540,51 @@ def generate(reader_key: str, *, settings: NewsletterSettings, banned: tuple[str
     """Write (or rewrite) one reader's newsletter and save it. Returns {"reader": ReaderState, "warnings": [...]}.
 
     engine: read engine; write_engine: for activity_log rows outside the save; write_session(): one write
-    transaction. `now` (default: the current UTC time) sets the issue date and the saved time.
-    Raises a NewsletterError subclass when nothing was saved. A new version replaces the old one,
-    including the client's edits (the page asks first)."""
+    transaction. `now` (default: the current UTC time) sets the issue date (the date in Taiwan, UTC+8)
+    and the saved time (UTC).
+    Raises a NewsletterError subclass when nothing was saved; any other failure (missing prompt file,
+    database error) is logged with the cost spent so far and raised as NewsletterError (502).
+    A new version replaces the old one, including the client's edits (the page asks first); but if the
+    saved newsletter changed while the AI was working, nothing is overwritten (Conflict)."""
+    spent = [0.0]
+    reader = READER_KEYS.get(reader_key)
+    try:
+        return _generate(reader_key, reader, settings, banned, engine, write_engine, write_session, by, client,
+                         now, spent)
+    except NewsletterError as exc:
+        if not getattr(exc, "logged", False):
+            _log_failure(reader or str(reader_key), by, write_engine, spent[0], str(exc))
+        raise
+    except Exception as exc:
+        _log_failure(reader or str(reader_key), by, write_engine, spent[0], f"{type(exc).__name__}: {exc}")
+        raise NewsletterError(f"電子報產生失敗：{type(exc).__name__}（詳細原因在動態紀錄）") from exc
+
+
+def _log_failure(reader: str, by: str, write_engine, cost: float, error: str) -> None:
+    """Hard rule 8: a failed request is in activity_log, with what it already cost. If even that write fails,
+    log_activity has printed the reason to stderr; the original error is still the one raised."""
+    try:
+        log_activity(STEP_RESULT, result_count=1, kept_count=0, cost_usd=round(cost, 8) if cost else None,
+                     reason=f"reader={reader} | by {by}", error=error, engine=write_engine)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _generate(reader_key, reader, settings, banned, engine, write_engine, write_session, by, client, now, spent):
     def clock() -> datetime:
         return now if now is not None else datetime.now(UTC)
 
-    reader = READER_KEYS.get(reader_key)
     if reader is None:
         _refuse(str(reader_key), by, write_engine, UnknownReader("找不到這類讀者的電子報"))
     with Session(engine) as session:
         plan = plan_newsletters(session, settings)
+        before = session.scalar(select(NewsletterDraft.updated_at).where(NewsletterDraft.reader == reader))
     planned = _load_reports(engine, plan.by_reader[reader])
-    issue_date = clock().astimezone(UTC).date()
+    issue_date = clock().astimezone(TAIWAN).date()
 
     if not planned:       # nothing to write about: no AI call, no key, no cost
         markdown = render_markdown(reader, issue_date, [], [])
-        _save(write_session, reader, [], markdown, CHECK_OK, None, settings, 0.0, by, clock(), "no reports")
+        _save(write_session, reader, [], markdown, CHECK_OK, None, settings, 0.0, by, clock(), "no reports", before)
         return {"reader": _state(engine, settings, reader), "warnings": []}
 
     if client is None and not has_api_key():
@@ -564,21 +595,21 @@ def generate(reader_key: str, *, settings: NewsletterSettings, banned: tuple[str
     if not _one_at_a_time.acquire(blocking=False):
         _refuse(reader, by, write_engine, Busy("另一份電子報正在產生，請稍候再按一次"))
     try:
-        markdown, check, note, cost, warnings = _write(reader, planned, plan, issue_date, settings, banned, engine,
-                                                       write_engine, by, client, clock)
-        _save(write_session, reader, [r.id for r in planned], markdown, check, note, settings, cost, by,
-              clock(), check)
+        markdown, check, note, warnings = _write(reader, planned, plan, issue_date, settings, banned, engine,
+                                                 write_engine, client, clock, spent)
+        _save(write_session, reader, [r.id for r in planned], markdown, check, note, settings, spent[0], by,
+              clock(), check, before)
     finally:
         _one_at_a_time.release()
     return {"reader": _state(engine, settings, reader), "warnings": warnings}
 
 
-def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, by, client, clock):
+def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, client, clock, cost):
     """Ask the AI (one rewrite at most), check, and build the Markdown.
-    Returns (markdown, check, check_note, cost_usd, warnings)."""
+    `cost` is a one-item list the US$ spent is added to (the caller logs it if anything fails).
+    Returns (markdown, check, check_note, warnings)."""
     system = load_prompt(settings.prompts[reader])
     prompt = build_prompt(reader, planned, plan, settings, banned)
-    cost = [0.0]
 
     def ask(text: str) -> NewsletterOutput:
         answer: LLMResult = call_sonnet(text, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
@@ -604,8 +635,6 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
             except (LLMError, OutputError) as exc:       # keep the first answer, flag it for a person
                 problems = problems + [f"重寫失敗：{exc}"]
     except (LLMError, OutputError) as exc:
-        log_activity(STEP_RESULT, result_count=1, kept_count=0, cost_usd=round(cost[0], 8),
-                     reason=f"reader={reader} | by {by}", error=str(exc), engine=write_engine)
         raise NewsletterError(f"電子報產生失敗：{exc}") from exc
 
     answers: dict[int, ItemOut] = {}
@@ -614,17 +643,22 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
     items = []
     for report in planned:
         item = answers.get(report.id)
-        items.append((report, item.why if item else NO_ANSWER_WHY, item.summary if item else report.summary or ""))
+        # no answer: placeholders, never the stored summary (its numbers were not checked against key_numbers)
+        items.append((report, item.why if item else NO_ANSWER_WHY, item.summary if item else NO_ANSWER_SUMMARY))
     highlights = [h for h in out.highlights if h.strip()]
     markdown = render_markdown(reader, issue_date, highlights, items)
     warnings = [f"#{rid} 沒有可用的原文連結（網址不是 http/https）" for rid in reports_without_link(items)]
-    return (markdown, CHECK_NEEDS_REVIEW if problems else CHECK_OK, "；".join(problems) or None, cost[0], warnings)
+    return (markdown, CHECK_NEEDS_REVIEW if problems else CHECK_OK, "；".join(problems) or None, warnings)
 
 
-def _save(write_session, reader, ids, markdown, check, note, settings, cost, by, moment, outcome) -> None:
-    """Replace the reader's saved newsletter (edits included) and write the result row, in one transaction."""
+def _save(write_session, reader, ids, markdown, check, note, settings, cost, by, moment, outcome, before) -> None:
+    """Replace the reader's saved newsletter (edits included) and write the result row, in one transaction.
+    `before` is the saved updated_at when the request began; if it is different now, someone saved meanwhile
+    and nothing is overwritten."""
     with write_session() as session:
         row = session.get(NewsletterDraft, reader)
+        if (row.updated_at if row is not None else None) != before:
+            raise Conflict("產生期間這份已在別處修改，沒有覆蓋；請重新整理後再決定是否重新產生")
         stamp = _next_stamp(moment, row.updated_at if row is not None else None)
         if row is None:
             row = NewsletterDraft(reader=reader)
