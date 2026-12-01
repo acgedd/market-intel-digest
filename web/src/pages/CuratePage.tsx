@@ -36,6 +36,9 @@ function messageOf(err: unknown): string {
   return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
 }
 
+/** A quiet refresh that has not answered after this long is given up and shown as a failure (so later saves can refresh again). */
+export const QUIET_REFRESH_TIMEOUT_MS = 15_000;
+
 export const HIDDEN_NOTE = "已隱藏（取消採用後不會顯示）";
 const GONE_NOTE = "已不在目前的清單中";
 
@@ -218,6 +221,12 @@ export default function CuratePage() {
     const ac = new AbortController();
     q.ac = ac;
     const seq = q.seq;
+    // not an AbortError on purpose: the catch below drops those silently, a timeout must show up in red
+    const timer = setTimeout(
+      () => ac.abort(new DOMException("quiet refresh timed out", "TimeoutError")),
+      QUIET_REFRESH_TIMEOUT_MS,
+    );
+    const timedOut = () => ac.signal.aborted && (ac.signal.reason as { name?: string } | undefined)?.name === "TimeoutError";
     const finish = () => {
       if (seq !== quiet.current.seq) return; // a full load took over and reset the flags
       quiet.current.inFlight = false;
@@ -257,10 +266,12 @@ export default function CuratePage() {
         if (isAbort(err) || (err instanceof ApiError && err.status === 401)) return;
         if (!alive.current || seq !== quiet.current.seq) return;
         console.error("[curate] quiet refresh", err);
-        setRefreshError(`清單更新失敗：${messageOf(err)}。畫面上的篇數可能不是最新的，請重新整理`);
+        const reason = timedOut() ? "伺服器太久沒有回應" : messageOf(err);
+        setRefreshError(`清單更新失敗：${reason}。畫面上的篇數可能不是最新的，請重新整理`);
         quiet.current.queued = false;
         finish();
-      });
+      })
+      .finally(() => clearTimeout(timer));
   }, []);
 
   /** A row was saved (or found saved after a lost answer): show it, then ask the server for N and the list. */
@@ -292,9 +303,20 @@ export default function CuratePage() {
   // page + 1 would skip as many reports as rows left. After the reload the user is on the same page number
   // with the unseen ones, and the next 下一頁 click goes on. 上一頁 needs nothing: the pages before this one
   // did not change, and the move loads fresh data (total, page count) anyway.
+  //
+  // A save that is still in flight counts like a row that already left: its answer has not arrived, so
+  // `offFilter` does not know it yet, but when it commits the row leaves the server's list and the next
+  // page shifts back just the same.
   const offCount = Object.keys(offFilter).length;
+  const savesInFlight = useRef(0);
+  const onSaveStart = useCallback(() => {
+    savesInFlight.current++;
+  }, []);
+  const onSaveEnd = useCallback(() => {
+    savesInFlight.current = Math.max(0, savesInFlight.current - 1);
+  }, []);
   const goToPage = (page: number) => {
-    if (page > filters.page && offCount > 0) setReload((n) => n + 1);
+    if (page > filters.page && (offCount > 0 || savesInFlight.current > 0)) setReload((n) => n + 1);
     else update({ page });
   };
 
@@ -340,6 +362,8 @@ export default function CuratePage() {
               onSaved={rowSaved}
               onLateSaved={rowLateSaved}
               onError={pushError}
+              onSaveStart={onSaveStart}
+              onSaveEnd={onSaveEnd}
             />
           ))}
       </div>
@@ -355,6 +379,8 @@ function CurateTable({
   onSaved,
   onLateSaved,
   onError,
+  onSaveStart,
+  onSaveEnd,
 }: {
   data: CurationPage;
   offFilter: Record<number, string>;
@@ -363,6 +389,8 @@ function CurateTable({
   onSaved: (id: number, curation: Curation) => void;
   onLateSaved: (id: number, curation: Curation) => void;
   onError: PushError;
+  onSaveStart: () => void;
+  onSaveEnd: () => void;
 }) {
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
   const off = data.items.filter((i) => i.id in offFilter).length;
@@ -393,6 +421,8 @@ function CurateTable({
                 onSaved={onSaved}
                 onLateSaved={onLateSaved}
                 onError={onError}
+                onSaveStart={onSaveStart}
+                onSaveEnd={onSaveEnd}
               />
             ))}
           </tbody>
@@ -428,6 +458,8 @@ function CurateRow({
   onSaved,
   onLateSaved,
   onError,
+  onSaveStart,
+  onSaveEnd,
 }: {
   item: CurationListItem;
   from: string;
@@ -436,6 +468,8 @@ function CurateRow({
   onSaved: (id: number, curation: Curation) => void;
   onLateSaved: (id: number, curation: Curation) => void;
   onError: PushError;
+  onSaveStart: () => void;
+  onSaveEnd: () => void;
 }) {
   const meta = [item.source_domain, formatDate(item.published_at), item.topic_ids.join(", ")].filter(
     (v) => v && v !== "—",
@@ -472,6 +506,8 @@ function CurateRow({
           onSaved={(c) => onSaved(item.id, c)}
           onLateSaved={onLateSaved}
           onError={onError}
+          onSaveStart={onSaveStart}
+          onSaveEnd={onSaveEnd}
         />
         {note !== null && (
           <p className="mt-1.5">

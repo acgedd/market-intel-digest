@@ -47,7 +47,10 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
     // the key is taken here, not inside the updater (which runs later): mark() must already count this notice
     const key = nextKey.current++;
     setNotices((list) => {
-      if (list.some((n) => n.reportId === reportId && n.message === message && n.kind === kind)) return list;
+      const same = (n: Notice) => n.reportId === reportId && n.message === message && n.kind === kind;
+      // shown once, but it takes the NEW key: the failure is as new as this push, so an older save's late
+      // success (clearReport up to its own mark) must not remove it
+      if (list.some(same)) return list.map((n) => (same(n) ? { ...n, key } : n));
       return [...list, { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
     });
   }, []);

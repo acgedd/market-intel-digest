@@ -280,6 +280,51 @@ describe("CurationPanel with the provider", () => {
     expect(screen.getByTestId("app-notice")).toHaveTextContent("新的失敗");
   });
 
+  it("a late success of an OLDER save does not clear a NEWER failure with the SAME message (one notice, newest key)", async () => {
+    const hold = (() => {
+      const box: { release: (r: Response) => void } = { release: () => {} };
+      return { box, promise: new Promise<Response>((resolve) => (box.release = resolve)) };
+    })();
+    let puts = 0;
+    installFetch({
+      "PUT /api/reports/1/decision": () => {
+        puts++;
+        if (puts === 2) return hold.promise; // save A: held
+        return json(409, { detail: "一樣的失敗" }); // saves 1 and B fail with the very same message
+      },
+    });
+    function Row() {
+      const { pushError } = useNotices();
+      const [n, setN] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setN((v) => v + 1)}>
+            remount
+          </button>
+          <CurationControls key={n} reportId={1} curation={curation(1)} reportStatus="summarized" onError={pushError} />
+        </>
+      );
+    }
+    render(
+      <NoticeProvider>
+        <NoticeList />
+        <Row />
+      </NoticeProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "採用" })); // save 1 fails: notice (key 1)
+    expect(await screen.findByTestId("app-notice")).toHaveTextContent("一樣的失敗");
+    await userEvent.click(screen.getByRole("button", { name: "採用" })); // save A starts (after notice 1), held
+    await userEvent.click(screen.getByRole("button", { name: "remount" })); // the row is left and comes back
+    await userEvent.click(screen.getByRole("button", { name: "採用" })); // save B fails with the same message
+    await waitFor(() => expect(puts).toBe(3));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getAllByTestId("app-notice")).toHaveLength(1); // still shown only once
+    hold.box.release(json(200, { curation: curation(1, { decision: "adopted" }), changed: true, warnings: [] }));
+    await new Promise((r) => setTimeout(r, 40));
+    // A succeeded late, but B's failure is newer than A's start: it stays
+    expect(screen.getByTestId("app-notice")).toHaveTextContent("一樣的失敗");
+  });
+
   it("a failure while the panel is open shows both in the panel and as a notice", async () => {
     installFetch({
       "GET /api/reports/1/curation": () => json(200, { curation: curation(1), history: [] }),
