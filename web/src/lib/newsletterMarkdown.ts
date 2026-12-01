@@ -18,7 +18,8 @@ export type Block =
   | { t: "ul"; items: Inline[][] };
 
 // **bold** or [text](url); the url may hold one level of balanced parentheses, e.g. javascript:alert(1).
-const INLINE = /\*\*([^*]+)\*\*|\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)/g;
+// The lengths are bounded so a long run of "[" without "]" cannot make the scan quadratic.
+const INLINE = /\*\*([^*]+)\*\*|\[([^\]\n]{0,300})\]\(((?:[^()\s]|\([^()\s]{0,500}\)){0,2000})\)/g;
 
 function pushText(out: Inline[], v: string): void {
   if (!v) return;
@@ -99,17 +100,22 @@ function esc(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** Escape, and keep line breaks: pasted into an email the lines must not run together (no CSS there). */
+function escBr(s: string): string {
+  return esc(s).replace(/\r\n|\r|\n/g, "<br>");
+}
+
 function inlineHtml(inl: Inline[]): string {
   return inl
     .map((n) => {
-      if (n.t === "strong") return `<strong>${esc(n.v)}</strong>`;
+      if (n.t === "strong") return `<strong>${escBr(n.v)}</strong>`;
       if (n.t === "link") {
         // Checked again here, so a hand-built block cannot smuggle in javascript:.
         const href = safeExternalUrl(n.href);
-        if (!href) return esc(n.text);
-        return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(n.text)}</a>`;
+        if (!href) return escBr(n.text);
+        return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${escBr(n.text)}</a>`;
       }
-      return esc(n.v);
+      return escBr(n.v);
     })
     .join("");
 }
