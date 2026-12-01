@@ -9,12 +9,12 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 
 
-def iso_utc(value: datetime | None) -> str | None:
+def iso_utc(value: datetime | None, *, timespec: str = "seconds") -> str | None:
     if value is None:
         return None
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return value.astimezone(UTC).isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
 def iso_date(value: date | None) -> str | None:

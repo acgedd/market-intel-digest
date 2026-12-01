@@ -36,6 +36,7 @@ from mir.api.cli import migrate_command
 from mir.api.config import ApiConfigError, ApiSettings, load_api_settings
 from mir.api.database import open_report_db
 from mir.api.passwords import hash_password
+from mir.api.timefmt import iso_utc
 from mir.summarize import reset_summary
 from tests.test_api import LEFT_OUT, NOTE_PREFIX, stored_note
 
@@ -1809,6 +1810,58 @@ def test_write_waits_for_short_lock(make_client, mir_db):
     assert r.status_code == 200 and time.monotonic() - started >= 0.4
 
 
+def write_lock_is_held(path: Path) -> bool:
+    """True when another connection cannot take the write lock right now."""
+    probe = sqlite3.connect(path, timeout=0, isolation_level=None)
+    try:
+        probe.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        return True
+    probe.execute("ROLLBACK")
+    return False
+
+
+@pytest.mark.parametrize("url, body", WRITE_CASES)
+def test_clock_is_read_only_after_the_write_lock(make_client, mir_db, url, body):
+    """The time stored in updated_at and the history is read while the write lock is held."""
+    client = make_client()
+    add_report(client, 1)
+    held = []
+    now = datetime(2026, 12, 1, 3, 4, 5, tzinfo=UTC).timestamp()
+
+    def clock():
+        held.append(write_lock_is_held(mir_db))
+        return now
+    client.app.state.clock = clock
+    assert client.put(url, json=body, headers=CSRF).status_code == 200
+    assert held == [True]
+
+
+def test_stored_time_is_read_after_waiting_for_the_lock(make_client, mir_db):
+    """A write that waits for the lock gets the time after the wait, not the time it arrived."""
+    client = make_client(write_busy_seconds=10)
+    add_report(client, 1)
+    t = [datetime(2026, 12, 1, 3, 4, 5, tzinfo=UTC).timestamp()]
+    client.app.state.clock = lambda: t[0]
+    released = datetime(2026, 12, 1, 3, 4, 8, 250000, tzinfo=UTC)
+
+    def release():
+        t[0] = released.timestamp()          # time moves on while the request is waiting
+        lock.execute("ROLLBACK")
+    lock = lock_database(mir_db)
+    timer = threading.Timer(0.5, release)
+    timer.start()
+    try:
+        r = decide(client, "adopted")
+    finally:
+        timer.join()
+        lock.close()
+    assert r.status_code == 200
+    assert r.json()["curation"]["updated_at"] == "2026-12-01T03:04:08.250Z"
+    assert r.json()["curation"]["decided_at"] == "2026-12-01T03:04:08Z"
+    assert history(client)[0]["changed_at"] == "2026-12-01T03:04:08Z"
+
+
 def test_history_and_change_are_atomic(client, mir_db):
     """27. If the audit row cannot be written, the decision is not saved either."""
     add_report(client, 1)
@@ -1832,3 +1885,31 @@ def test_adopted_report_ids(client):
     decide(client, "rejected", 2)
     with Session(client.app.state.engine) as session:
         assert curation.adopted_report_ids(session) == [1, 3]
+
+
+# ---------- updated_at keeps milliseconds ----------
+
+def test_iso_utc_default_stays_in_seconds():
+    moment = datetime(2026, 12, 1, 3, 4, 5, 123456, tzinfo=UTC)
+    assert iso_utc(moment) == "2026-12-01T03:04:05Z"
+    assert iso_utc(datetime(2026, 12, 1, 3, 4, 5, 123456)) == "2026-12-01T03:04:05Z"      # naive = UTC
+    assert iso_utc(moment, timespec="milliseconds") == "2026-12-01T03:04:05.123Z"
+    assert iso_utc(datetime(2026, 12, 1, 3, 4, 5), timespec="milliseconds") == "2026-12-01T03:04:05.000Z"
+    assert iso_utc(None, timespec="milliseconds") is None
+
+
+def test_updated_at_tells_two_saves_in_the_same_second_apart(client):
+    add_report(client, 1)
+    stamps = {"first": datetime(2026, 12, 1, 3, 4, 5, 123000, tzinfo=UTC),
+              "second": datetime(2026, 12, 1, 3, 4, 5, 456000, tzinfo=UTC)}
+    client.app.state.clock = lambda: stamps["first"].timestamp()
+    first = decide(client, "adopted").json()["curation"]["updated_at"]
+    client.app.state.clock = lambda: stamps["second"].timestamp()
+    second = classify(client, {"category": "Competitors"}).json()["curation"]["updated_at"]
+    assert first == "2026-12-01T03:04:05.123Z" and second == "2026-12-01T03:04:05.456Z"
+    assert first < second
+    r = client.get(HISTORY_URL.format(1))                       # single-report state
+    assert r.json()["curation"]["updated_at"] == second
+    listed = client.get("/api/curation/reports").json()
+    item = next(i for i in listed["items"] if i["id"] == 1)
+    assert item["curation"]["updated_at"] == second
