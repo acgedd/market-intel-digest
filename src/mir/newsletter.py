@@ -1,7 +1,8 @@
 """Newsletter suggestions for four readers (s22). The system never sends mail; it only writes content.
 
-This part (Task B1) has no AI: which adopted reports go to which reader, the Markdown layout,
-and the state of a saved newsletter. Plan: docs/planning/s22_newsletter_plan.md.
+Task B1 (no AI): which adopted reports go to which reader, the Markdown layout, the state of a saved
+newsletter. Task B2 (AI): generate() has Sonnet write only the highlights and, per report, 為什麼要看 and a
+short summary; save_edit() stores the client's changes. Plan: docs/planning/s22_newsletter_plan.md.
 
 Rules (plain code, not the AI):
 - Only reports the client adopted (curation.adopted_report_ids), that pass quality.newsletter_eligible()
@@ -10,24 +11,36 @@ Rules (plain code, not the AI):
 - Order: the reader's primary reader report, other 3s, then 2s; newer first, then lower id.
   At most max_reports_per_reader per reader; the rest are listed as not included.
 - Titles, publisher, dates, links and labels come from the database, never from the AI.
+- Numbers the AI writes must be in that report's key_numbers (summarize.unsupported_numbers). One rewrite with
+  the problems listed; still wrong -> saved with check "needs_review" and the problems in check_note.
+- One newsletter is written at a time in this process. The cost limit (last 24 hours, step newsletter) is
+  checked before the first call and again before a rewrite. Every request ends with one newsletter_result row.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import date
-from urllib.parse import urlsplit
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import quote, urlsplit
 
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from mir.api.timefmt import iso_utc
 from mir.curation import adopted_report_ids
-from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, STATUS_SUMMARIZED, NewsletterDraft, Report
+from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
+                    ActivityLog, NewsletterDraft, Report, log_activity, redact)
+from mir.llm import LLMError, LLMResult, call_sonnet, has_api_key
+from mir.prompts import load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
 from mir.settings import NEWSLETTER_SETTINGS_PATH, NewsletterSettings  # noqa: F401  (path re-exported for tests)
-from mir.summarize import listed_readers
+from mir.summarize import OutputError, listed_readers, parse_output, unsupported_numbers
 
 STEP_CALL = "newsletter"             # one row per AI call (written by llm.py)
 STEP_RESULT = "newsletter_result"    # one row per generate request, refusals too
@@ -177,22 +190,27 @@ def _line(text: str) -> str:
     return text
 
 
+MAX_URL_CHARS = 2000
+_URL_SAFE_CHARS = ":/?#@!$&'*+,;=%~-._"     # kept as they are; every other character is percent-encoded
+
+
 def safe_link(url: str | None) -> str | None:
-    """The link target if it is an http or https address with a host; otherwise None."""
+    """The link target if it is an http or https address with an ASCII host and at most MAX_URL_CHARS
+    characters; otherwise None. Other characters (spaces, brackets, quotes, non-ASCII such as U+FEFF)
+    are percent-encoded, so the link cannot break out of the Markdown or HTML around it."""
     url = (url or "").strip()
-    if not url or any(ord(c) < 32 or ord(c) == 127 or (c.isspace() and c != " ") for c in url):
+    if not url or len(url) > MAX_URL_CHARS:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 or (c.isspace() and c != " ") for c in url):
         return None
     try:
         parts = urlsplit(url)
         host = parts.hostname
     except ValueError:
         return None
-    if parts.scheme.lower() not in ("http", "https") or not host:
+    if parts.scheme.lower() not in ("http", "https") or not host or not host.isascii():
         return None
-    for char, code in ((" ", "%20"), ("(", "%28"), (")", "%29"), ("[", "%5B"), ("]", "%5D"),
-                       ("<", "%3C"), (">", "%3E")):
-        url = url.replace(char, code)
-    return url
+    return quote(url, safe=_URL_SAFE_CHARS)
 
 
 def report_link(report: Report) -> str | None:
@@ -258,3 +276,389 @@ def reader_state(session: Session, reader: str, plan: Plan) -> dict:
             "planned": [{"id": rid, "title": titles.get(rid, ""), "score": plan.scores[(reader, rid)]}
                         for rid in ids],
             "draft": draft}
+
+
+# ---------- AI output (Task B2) ----------
+
+MAX_MARKDOWN_CHARS = 50_000
+# One call must not hold the one-at-a-time lock for the SDK's default 10 minutes, and SDK retries
+# are not seen by the cost cap: a short timeout and one retry at most.
+CALL_TIMEOUT_SECONDS = 120
+CALL_MAX_RETRIES = 1
+NO_ANSWER_WHY = "（AI 沒有為這篇回答，請人工補寫）"
+
+
+class ItemOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_id: int
+    why: str
+    summary: str
+
+
+class NewsletterOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    highlights: list[str]
+    items: list[ItemOut]
+
+
+NEWSLETTER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "highlights": {"type": "array", "items": {"type": "string"}},
+        "items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"report_id": {"type": "integer"}, "why": {"type": "string"},
+                           "summary": {"type": "string"}},
+            "required": ["report_id", "why", "summary"], "additionalProperties": False}},
+    },
+    "required": ["highlights", "items"],
+    "additionalProperties": False,
+}
+
+
+# ---------- errors (the API turns each into an HTTP status) ----------
+
+class NewsletterError(Exception):
+    """The newsletter was not written or saved. The message is shown to the user."""
+    status = 502
+
+
+class UnknownReader(NewsletterError):
+    status = 404
+
+
+class Busy(NewsletterError):
+    status = 409
+
+
+class OverBudget(NewsletterError):
+    status = 429
+
+
+class NoApiKey(NewsletterError):
+    status = 501      # not 503: the front end shows a fixed busy text for 503
+
+
+class Conflict(NewsletterError):
+    status = 409
+
+
+class TooLong(NewsletterError):
+    status = 422
+
+
+class NoDraft(NewsletterError):
+    status = 404
+
+
+_one_at_a_time = threading.Lock()
+
+
+# ---------- checks ----------
+
+def key_number_source(report: Report) -> str:
+    """The text a number in this report's newsletter text is checked against: the value and the quote
+    of each of its key_numbers (and nothing else)."""
+    try:
+        rows = json.loads(report.key_numbers or "[]")
+    except ValueError:
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    parts: list[str] = []
+    for row in rows:
+        if isinstance(row, dict):
+            parts += [str(row.get("value") or ""), str(row.get("quote") or "")]
+    return "\n".join(p for p in parts if p)
+
+
+def _id_list(ids: list[int]) -> str:
+    return "、".join(str(i) for i in ids) or "（空）"
+
+
+def check_output(out: NewsletterOutput, planned: list[Report], settings: NewsletterSettings,
+                 banned: tuple[str, ...]) -> list[str]:
+    """Problems found; empty list = the answer keeps every rule the program can check."""
+    problems: list[str] = []
+    expected, got = [r.id for r in planned], [item.report_id for item in out.items]
+    if got != expected:
+        problems.append(f"報告編號應該是 {_id_list(expected)}，回答的是 {_id_list(got)}")
+    n = len(out.highlights)
+    if not settings.highlights_min <= n <= settings.highlights_max or any(not h.strip() for h in out.highlights):
+        problems.append(f"本期重點要 {settings.highlights_min}–{settings.highlights_max} 點，回答 {n} 點")
+    by_id = {r.id: r for r in planned}
+    seen: set[int] = set()
+    for item in out.items:
+        report = by_id.get(item.report_id)
+        if report is None or item.report_id in seen:
+            continue                       # extra or repeated ids are already named above
+        seen.add(item.report_id)
+        rid = item.report_id
+        if not item.why.strip():
+            problems.append(f"#{rid} 為什麼要看是空的")
+        if len(item.why) > settings.why_max_chars:
+            problems.append(f"#{rid} 為什麼要看超過 {settings.why_max_chars} 字")
+        if not item.summary.strip():
+            problems.append(f"#{rid} 摘要是空的")
+        if len(item.summary) > settings.summary_max_chars:
+            problems.append(f"#{rid} 摘要超過 {settings.summary_max_chars} 字")
+        problems += [f"#{rid} 為什麼要看用了禁用說法「{p}」" for p in banned if p and p in item.why]
+        problems += [f"#{rid} 數字「{num}」不在這篇的關鍵數據中"
+                     for num in unsupported_numbers(f"{item.why}\n{item.summary}", key_number_source(report))]
+    all_sources = "\n".join(key_number_source(r) for r in planned)
+    problems += [f"本期重點的數字「{num}」不在任何一篇的關鍵數據中"
+                 for num in unsupported_numbers("\n".join(out.highlights), all_sources)]
+    return problems
+
+
+# ---------- prompt ----------
+
+_REPORT_TAG_RE = re.compile(r"<\s*/?\s*report(?![A-Za-z0-9_])[^>]*>", re.IGNORECASE)
+
+
+def _fence(text: str) -> str:
+    """Text from the web or the AI placed inside <report>: it cannot open or close the tags around it."""
+    text = neutralize_tags(text or "")
+    return _REPORT_TAG_RE.sub(lambda m: "[" + m.group(0).strip("<>").strip() + "]", text)
+
+
+def _json_list(text: str | None) -> list:
+    try:
+        value = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _report_block(report: Report, reader: str, score: int) -> str:
+    published = report.published_at.isoformat() if report.published_at else NOT_MARKED
+    lines = [f'<report id="{report.id}">', f"標題：{_fence(report.title or report.url)}",
+             f"發布單位：{_fence(report.publisher or report.source_domain or NOT_MARKED)}",
+             f"發布日期：{published}", f"摘要：{_fence(report.summary or '')}"]
+    points = [str(p) for p in _json_list(report.key_points) if isinstance(p, str)]
+    lines += ["重點："] + [f"- {_fence(p)}" for p in points] if points else ["重點：（無）"]
+    numbers = [row for row in _json_list(report.key_numbers) if isinstance(row, dict)]
+    if numbers:
+        lines.append("關鍵數據（這篇的數字只能用這裡的）：")
+        lines += [f"- {_fence(str(row.get('type') or ''))}｜{_fence(str(row.get('value') or ''))}"
+                  f"：「{_fence(str(row.get('quote') or ''))}」" for row in numbers]
+    else:
+        lines.append("關鍵數據：（沒有關鍵數據，這篇不要寫數字）")
+    lead = "（主要讀者）" if score == 3 and report.primary_reader == reader else ""
+    lines.append(f"{reader} 的分數：{score}{lead}")
+    reason = next((str(row.get("reason") or "") for row in _json_list(report.readers)
+                   if isinstance(row, dict) and row.get("reader") == reader), "")
+    lines.append(f"{reader} 的理由：{_fence(reason)}" if reason else f"{reader} 的理由：（無）")
+    lines.append("</report>")
+    return "\n".join(lines)
+
+
+def build_prompt(reader: str, planned: list[Report], plan: Plan, settings: NewsletterSettings,
+                 banned: tuple[str, ...]) -> str:
+    return load_prompt(
+        settings.input_prompt, reader=READER_TITLES[reader], count=str(len(planned)),
+        reports="\n\n".join(_report_block(r, reader, plan.scores[(reader, r.id)]) for r in planned),
+        title_list=_id_list([r.id for r in planned]),
+        highlights_min=str(settings.highlights_min), highlights_max=str(settings.highlights_max),
+        why_max=str(settings.why_max_chars), summary_max=str(settings.summary_max_chars),
+        banned="、".join(f"「{p}」" for p in banned))
+
+
+# ---------- helpers ----------
+
+def spent_last_day(engine, now: datetime) -> float:
+    """US$ spent on newsletters (step newsletter) in the 24 hours before `now`."""
+    since = (now - timedelta(hours=24)).astimezone(UTC).replace(tzinfo=None)
+    with Session(engine) as session:
+        total = session.scalar(select(func.sum(ActivityLog.cost_usd))
+                               .where(ActivityLog.step == STEP_CALL, ActivityLog.created_at >= since))
+    return float(total or 0.0)
+
+
+def over_budget(engine, settings: NewsletterSettings, now: datetime) -> OverBudget | None:
+    spent = spent_last_day(engine, now)
+    if spent < settings.max_cost_usd_per_day:
+        return None
+    return OverBudget(f"過去 24 小時電子報已花 US${spent:.2f}，達到上限 US${settings.max_cost_usd_per_day:g}，"
+                      "請明天再試（上限在 config/newsletter.toml）")
+
+
+def _log_row(step: str, *, reason: str, cost_usd: float | None = None, kept: int = 1,
+             error: str | None = None) -> ActivityLog:
+    """An activity_log row to add inside a write transaction (same shape as db.log_activity)."""
+    return ActivityLog(step=step, result_count=1, kept_count=0 if error else kept, reason=redact(reason),
+                       cost_usd=None if cost_usd is None else round(cost_usd, 8),
+                       status=STATUS_ERROR if error else STATUS_OK, error=redact(error))
+
+
+def _refuse(reader: str, by: str, write_engine, exc: NewsletterError):
+    """Never silent (hard rule 8): a refusal is in activity_log too, then raised."""
+    log_activity(STEP_RESULT, result_count=1, kept_count=0, reason=f"reader={reader} | by {by} | refused "
+                 f"({type(exc).__name__})", error=str(exc), engine=write_engine)
+    raise exc
+
+
+def _ms(moment: datetime) -> datetime:
+    """Naive UTC, cut to whole milliseconds (the precision of the updated_at the page sends back)."""
+    moment = moment.astimezone(UTC).replace(tzinfo=None) if moment.tzinfo else moment
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+
+
+def _next_stamp(moment: datetime, previous: datetime | None) -> datetime:
+    """updated_at for a save: the clock reading, but always at least 1 ms after the previous one,
+    so two saves never share a stamp (the conflict check compares stamps)."""
+    stamp = _ms(moment)
+    if previous is not None and stamp <= _ms(previous):
+        stamp = _ms(previous) + timedelta(milliseconds=1)
+    return stamp
+
+
+def _load_reports(engine, ids: list[int]) -> list[Report]:
+    """The planned reports, detached, in newsletter order (without the full text)."""
+    if not ids:
+        return []
+    with Session(engine, expire_on_commit=False) as session:
+        rows = {r.id: r for r in session.scalars(select(Report).where(Report.id.in_(ids))
+                                                 .options(defer(Report.extracted_text)))}
+        session.expunge_all()
+    return [rows[i] for i in ids if i in rows]
+
+
+def _state(engine, settings: NewsletterSettings, reader: str) -> dict:
+    with Session(engine) as session:
+        return reader_state(session, reader, plan_newsletters(session, settings))
+
+
+# ---------- generate ----------
+
+def generate(reader_key: str, *, settings: NewsletterSettings, banned: tuple[str, ...], engine, write_engine,
+             write_session: Callable[[], AbstractContextManager[Session]], by: str, client=None,
+             now: datetime | None = None) -> dict:
+    """Write (or rewrite) one reader's newsletter and save it. Returns {"reader": ReaderState, "warnings": [...]}.
+
+    engine: read engine; write_engine: for activity_log rows outside the save; write_session(): one write
+    transaction. `now` (default: the current UTC time) sets the issue date and the saved time.
+    Raises a NewsletterError subclass when nothing was saved. A new version replaces the old one,
+    including the client's edits (the page asks first)."""
+    def clock() -> datetime:
+        return now if now is not None else datetime.now(UTC)
+
+    reader = READER_KEYS.get(reader_key)
+    if reader is None:
+        _refuse(str(reader_key), by, write_engine, UnknownReader("找不到這類讀者的電子報"))
+    with Session(engine) as session:
+        plan = plan_newsletters(session, settings)
+    planned = _load_reports(engine, plan.by_reader[reader])
+    issue_date = clock().astimezone(UTC).date()
+
+    if not planned:       # nothing to write about: no AI call, no key, no cost
+        markdown = render_markdown(reader, issue_date, [], [])
+        _save(write_session, reader, [], markdown, CHECK_OK, None, settings, 0.0, by, clock(), "no reports")
+        return {"reader": _state(engine, settings, reader), "warnings": []}
+
+    if client is None and not has_api_key():
+        _refuse(reader, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生電子報"))
+    refused = over_budget(engine, settings, clock())
+    if refused:
+        _refuse(reader, by, write_engine, refused)
+    if not _one_at_a_time.acquire(blocking=False):
+        _refuse(reader, by, write_engine, Busy("另一份電子報正在產生，請稍候再按一次"))
+    try:
+        markdown, check, note, cost, warnings = _write(reader, planned, plan, issue_date, settings, banned, engine,
+                                                       write_engine, by, client, clock)
+        _save(write_session, reader, [r.id for r in planned], markdown, check, note, settings, cost, by,
+              clock(), check)
+    finally:
+        _one_at_a_time.release()
+    return {"reader": _state(engine, settings, reader), "warnings": warnings}
+
+
+def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, by, client, clock):
+    """Ask the AI (one rewrite at most), check, and build the Markdown.
+    Returns (markdown, check, check_note, cost_usd, warnings)."""
+    system = load_prompt(settings.prompts[reader])
+    prompt = build_prompt(reader, planned, plan, settings, banned)
+    cost = [0.0]
+
+    def ask(text: str) -> NewsletterOutput:
+        answer: LLMResult = call_sonnet(text, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
+                                        effort=settings.effort, json_schema=NEWSLETTER_SCHEMA, cache_system=True,
+                                        client=client, engine=write_engine, timeout=CALL_TIMEOUT_SECONDS,
+                                        max_retries=CALL_MAX_RETRIES)
+        cost[0] += answer.cost_usd
+        if answer.truncated:
+            raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
+        return parse_output(answer.text, NewsletterOutput)
+
+    try:
+        out = ask(prompt)
+        problems = check_output(out, planned, settings, banned)
+        if problems and over_budget(engine, settings, clock()):      # the first call reached the cap
+            problems = problems + ["已達每日花費上限，沒有重寫"]
+        elif problems:       # one rewrite with the problems listed
+            retry = prompt + "\n\n" + load_prompt(settings.retry_prompt,
+                                                  problems="\n".join(f"- {p}" for p in problems))
+            try:
+                out = ask(retry)
+                problems = check_output(out, planned, settings, banned)
+            except (LLMError, OutputError) as exc:       # keep the first answer, flag it for a person
+                problems = problems + [f"重寫失敗：{exc}"]
+    except (LLMError, OutputError) as exc:
+        log_activity(STEP_RESULT, result_count=1, kept_count=0, cost_usd=round(cost[0], 8),
+                     reason=f"reader={reader} | by {by}", error=str(exc), engine=write_engine)
+        raise NewsletterError(f"電子報產生失敗：{exc}") from exc
+
+    answers: dict[int, ItemOut] = {}
+    for item in out.items:
+        answers.setdefault(item.report_id, item)
+    items = []
+    for report in planned:
+        item = answers.get(report.id)
+        items.append((report, item.why if item else NO_ANSWER_WHY, item.summary if item else report.summary or ""))
+    highlights = [h for h in out.highlights if h.strip()]
+    markdown = render_markdown(reader, issue_date, highlights, items)
+    warnings = [f"#{rid} 沒有可用的原文連結（網址不是 http/https）" for rid in reports_without_link(items)]
+    return (markdown, CHECK_NEEDS_REVIEW if problems else CHECK_OK, "；".join(problems) or None, cost[0], warnings)
+
+
+def _save(write_session, reader, ids, markdown, check, note, settings, cost, by, moment, outcome) -> None:
+    """Replace the reader's saved newsletter (edits included) and write the result row, in one transaction."""
+    with write_session() as session:
+        row = session.get(NewsletterDraft, reader)
+        stamp = _next_stamp(moment, row.updated_at if row is not None else None)
+        if row is None:
+            row = NewsletterDraft(reader=reader)
+            session.add(row)
+        row.report_ids, row.ai_markdown, row.markdown = list(ids), markdown, markdown
+        row.check, row.check_note, row.prompt_version = check, note, settings.prompts[reader]
+        row.cost_usd, row.generated_at, row.generated_by = round(cost, 8), stamp, by
+        row.updated_at, row.updated_by = stamp, by
+        session.add(_log_row(STEP_RESULT, cost_usd=cost,
+                             reason=f"reader={reader} | reports={len(ids)} | by {by} | {outcome}"
+                                    + (f" | problems: {note}" if note else "")))
+
+
+# ---------- save an edit ----------
+
+def save_edit(reader_key: str, markdown: str, updated_at: str, *, engine,
+              write_session: Callable[[], AbstractContextManager[Session]], by: str,
+              settings: NewsletterSettings, now: datetime | None = None) -> dict:
+    """Store the client's edited Markdown. `updated_at` is the stamp the page was showing; if the saved one
+    differs (another tab or a new generation saved meanwhile) nothing is written (Conflict).
+    The check and the write are one transaction. Returns {"reader": ReaderState}."""
+    reader = READER_KEYS.get(reader_key)
+    if reader is None:
+        raise UnknownReader("找不到這類讀者的電子報")
+    if len(markdown) > MAX_MARKDOWN_CHARS:
+        raise TooLong(f"內容太長（超過 {MAX_MARKDOWN_CHARS} 字），沒有儲存")
+    moment = now if now is not None else datetime.now(UTC)
+    with write_session() as session:
+        row = session.get(NewsletterDraft, reader)
+        if row is None:
+            raise NoDraft("這份電子報還沒有產生，不能儲存修改")
+        if iso_utc(row.updated_at, timespec="milliseconds") != updated_at:
+            raise Conflict("這份已在別處更新，請重新整理後再改")
+        row.markdown = markdown
+        row.updated_at, row.updated_by = _next_stamp(moment, row.updated_at), by
+        session.add(_log_row(STEP_EDIT, reason=f"reader={reader} | by {by} | {len(markdown)} chars"))
+    return {"reader": _state(engine, settings, reader)}
