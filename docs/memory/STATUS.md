@@ -1,6 +1,15 @@
 # 目前進度
 
-最後更新：2026-11-30 深夜（s21 前端完成，main `06d6862`）
+最後更新：2026-12-01 晚上（s21 五個 low 修完，main `c06d270`，部署進行中）
+
+## 2026-12-01 s21 五個 low 修正
+
+- 使用者決定先修再部署。worker `s21-low-back`（後端，`f243f8c`）、`s21-low-front`（前端，`850de45`、`a7c2c4d`），都用 Sonnet；唯讀 reviewer 兩輪 PASS。merge `c06d270`。
+- 後端：存檔先拿寫入鎖（`session.connection()`）才取時間；挑選狀態 `updated_at` 改到毫秒（`iso_utc(..., timespec="milliseconds")`），其他時間欄位不變。
+- 前端：背景重抓 15 秒逾時、存檔與確認 30 秒逾時（舊版 Safari 不支援中止原因也會停）；存檔中按下一頁先重抓同一頁；回應遺失的存檔即使列已離開也會確認；重複的失敗提示換新編號並移到最後。
+- main 測試：pytest 1463、Vitest 314、build、e2e 19+1 skip。
+- 沒修（記在 ROADMAP「上線前加固」）：列已離開且存檔回應與確認都失敗時，清單不重抓；一個分頁測試用固定 60 ms 等待。
+- 下一步：`-CodeOnly` 部署包 → `verify_deploy_bundle.py --browser` → 問使用者後經 SSH 照第 11 節更新。
 
 ## 2026-11-30 s21 前端（完成，還沒部署）
 
