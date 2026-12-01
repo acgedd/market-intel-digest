@@ -217,3 +217,61 @@ export interface ReportCuration {
   curation: Curation;
   history: CurationHistoryRow[];
 }
+
+// ---- s22 newsletter (GET /api/newsletter, PUT /api/newsletter/{key}[/generate]) ----
+
+/** Reader keys used in the URL, in the order the API returns them. */
+export type NewsletterReaderKey = "sales" | "rd" | "pm" | "ceo";
+
+export interface PlannedReport {
+  id: number;
+  title: string;
+  score: number;
+}
+
+export interface NewsletterDraft {
+  markdown: string;
+  /** markdown differs from what the AI wrote. */
+  edited: boolean;
+  check: "ok" | "needs_review";
+  check_note: string | null;
+  generated_at: string;
+  /** With milliseconds; sent back on save to detect a change made elsewhere. */
+  updated_at: string;
+  /** The adopted reports changed since this draft was made. */
+  stale: boolean;
+}
+
+export interface ReaderState {
+  key: NewsletterReaderKey;
+  reader: string;
+  title: string;
+  planned: PlannedReport[];
+  draft: NewsletterDraft | null;
+}
+
+/** An adopted report that is not in any newsletter; `reader` is only set for "over the per-newsletter limit". */
+export interface ExcludedReport {
+  id: number;
+  title: string;
+  reason: string;
+  reader: string | null;
+}
+
+export interface NewsletterState {
+  issue_date: string;
+  adopted_total: number;
+  readers: ReaderState[];
+  excluded: ExcludedReport[];
+}
+
+/** PUT /api/newsletter/{key}/generate. */
+export interface NewsletterGenerateResult {
+  reader: ReaderState;
+  warnings: string[];
+}
+
+/** PUT /api/newsletter/{key}. */
+export interface NewsletterSaveResult {
+  reader: ReaderState;
+}
