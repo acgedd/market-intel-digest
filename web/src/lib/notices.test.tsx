@@ -325,6 +325,41 @@ describe("CurationPanel with the provider", () => {
     expect(screen.getByTestId("app-notice")).toHaveTextContent("一樣的失敗");
   });
 
+  it("the same failure pushed again moves to the end, so the display limit never hides the newest one", async () => {
+    function Many() {
+      const { pushError } = useNotices();
+      return (
+        <>
+          <button type="button" onClick={() => pushError(100, "一樣")}>
+            first
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              for (let i = 0; i < MAX_NOTICES; i++) pushError(i, "別的");
+            }}
+          >
+            others
+          </button>
+        </>
+      );
+    }
+    render(
+      <NoticeProvider>
+        <NoticeList />
+        <Many />
+      </NoticeProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "first" })); // the oldest
+    await userEvent.click(screen.getByRole("button", { name: "others" })); // MAX_NOTICES newer ones: it is cut off
+    expect(screen.queryByText(/#100/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "first" })); // the same failure again: newest now
+    const shown = screen.getAllByTestId("app-notice");
+    expect(shown).toHaveLength(MAX_NOTICES);
+    expect(shown.at(-1)).toHaveTextContent("報告 #100 儲存失敗：一樣");
+    expect(screen.getAllByText(/#100/)).toHaveLength(1); // still shown only once
+  });
+
   it("a failure while the panel is open shows both in the panel and as a notice", async () => {
     installFetch({
       "GET /api/reports/1/curation": () => json(200, { curation: curation(1), history: [] }),

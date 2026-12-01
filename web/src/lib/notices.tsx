@@ -48,10 +48,10 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
     const key = nextKey.current++;
     setNotices((list) => {
       const same = (n: Notice) => n.reportId === reportId && n.message === message && n.kind === kind;
-      // shown once, but it takes the NEW key: the failure is as new as this push, so an older save's late
-      // success (clearReport up to its own mark) must not remove it
-      if (list.some(same)) return list.map((n) => (same(n) ? { ...n, key } : n));
-      return [...list, { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
+      // shown once, but as the NEWEST notice: it takes the new key (an older save's late success, clearReport
+      // up to its own mark, must not remove it) and the last position (the display and storage limits keep
+      // the tail, so the newest failure must not be the one that is cut off)
+      return [...list.filter((n) => !same(n)), { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
     });
   }, []);
   const clearReport = useCallback((reportId: number, upToKey: number = Infinity) => {
