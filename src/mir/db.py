@@ -35,6 +35,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     create_engine,
@@ -248,6 +249,26 @@ class CurationHistory(Base):
     new_value: Mapped[str | None] = mapped_column(String(64))
     changed_by: Mapped[str] = mapped_column(String(200))
     changed_at: Mapped[datetime] = mapped_column(DateTime)          # UTC
+
+
+# ---------- newsletter (s22) ----------
+# One row per reader (業務 / 研發 / PM / 主管): the newsletter written for that reader and the client's edit.
+
+class NewsletterDraft(Base):
+    __tablename__ = "newsletter_drafts"
+
+    reader: Mapped[str] = mapped_column(String(16), primary_key=True)
+    report_ids: Mapped[list] = mapped_column(JSON)                 # report ids the newsletter was written for, in order
+    ai_markdown: Mapped[str] = mapped_column(Text)                 # what the AI (and code) produced
+    markdown: Mapped[str] = mapped_column(Text)                    # what the client sees; differs after an edit
+    check: Mapped[str] = mapped_column(String(16))                 # ok / needs_review
+    check_note: Mapped[str | None] = mapped_column(Text)           # why needs_review
+    prompt_version: Mapped[str | None] = mapped_column(String(64))
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+    generated_by: Mapped[str | None] = mapped_column(String(200))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime)     # UTC, with milliseconds (conflict check)
+    updated_by: Mapped[str | None] = mapped_column(String(200))
 
 
 # ---------- engine ----------
