@@ -74,7 +74,7 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
         "category": pair("category"),
         "subcategory_auto": report.subcategory,
         "internal_only": bool(report.internal_only),
-        "updated_at": iso_utc(row.updated_at) if row else None,
+        "updated_at": iso_utc(row.updated_at, timespec="milliseconds") if row else None,
     }
 
 
@@ -106,9 +106,10 @@ def _describe_classification(result: curation.Result) -> str:
 def _save(request: Request, step: str, change, describe) -> dict:
     """Run change(session, user, now) in one write transaction and build the answer."""
     app = request.app
-    now = datetime.fromtimestamp(app.state.clock(), UTC)
     try:
         with write_session(app.state.write_engine) as session:
+            session.connection()     # takes the write lock (BEGIN IMMEDIATE) before the clock is read
+            now = datetime.fromtimestamp(app.state.clock(), UTC)
             result = change(session, request.state.session.username, now)
             session.flush()
             state = curation_state(result.report, result.row)

@@ -212,7 +212,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 報告詳細頁的原文衍生文字（原文對照句子、`ai_quote`、`cited_numbers`／`key_numbers` 的 quote、檢查備註裡的引用片段）共用一個上限：全文 30% 且最多 2,000 字（只有搜尋片段的報告只套 2,000 字），相同字串算一次；放不下的標 `omitted`，前端顯示灰字「對照省略：請看原文連結」，紅字只給原文真的找不到的數字。截短一律用 `export.py` 的共用函式，數字整段保留或整段丟掉；詳細頁和匯出用同一套。超過 50 字的 number／value 當成壞資料不輸出。
 - 自動分類不被人工值覆蓋：人工值只存在 `report_curation`，pipeline 只寫 `reports`。
 - 部署包：`tests/`、`docs/`、`CLAUDE.md` 由打包腳本的排除清單排除（不用 .gitattributes export-ignore）。完整 key 樣式必須 0 筆；`sk-ant-`、`tvly-` 開頭字串只准出現在 `db.py` 的兩行遮蔽規則。伺服器更新只換程式，不覆蓋伺服器資料庫。
-- API 回傳時間一律 ISO 8601 帶時區（`mir.api.timefmt.iso_utc`，結尾 `Z`）；只有日期的欄位回 `YYYY-MM-DD`。
+- API 回傳時間一律 ISO 8601 帶時區（`mir.api.timefmt.iso_utc`，結尾 `Z`）；只有日期的欄位回 `YYYY-MM-DD`。s21 挑選狀態的 `updated_at` 例外，帶毫秒（`iso_utc(..., timespec="milliseconds")`，例如 `2026-12-01T03:04:05.123Z`）。
 - API 測試的 SSE 用真的 uvicorn（127.0.0.1 隨機埠），因為 TestClient 會等整個回應結束；串流間隔用設定改短。
 - 測試裡不要寫像 key 的字串（`sk-ant-...`、`tvly-...`），要用時在執行時組出來，避免 commit 前檢查與 GitHub 掃描誤判。
 - `requirements.txt` 所有套件鎖版本；升級時改版本號、用全新虛擬環境安裝並跑全部測試。
