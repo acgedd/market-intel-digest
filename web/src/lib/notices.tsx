@@ -47,8 +47,11 @@ export function NoticeProvider({ children }: { children: ReactNode }) {
     // the key is taken here, not inside the updater (which runs later): mark() must already count this notice
     const key = nextKey.current++;
     setNotices((list) => {
-      if (list.some((n) => n.reportId === reportId && n.message === message && n.kind === kind)) return list;
-      return [...list, { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
+      const same = (n: Notice) => n.reportId === reportId && n.message === message && n.kind === kind;
+      // shown once, but as the NEWEST notice: it takes the new key (an older save's late success, clearReport
+      // up to its own mark, must not remove it) and the last position (the display and storage limits keep
+      // the tail, so the newest failure must not be the one that is cut off)
+      return [...list.filter((n) => !same(n)), { key, reportId, message, kind }].slice(-MAX_STORED_NOTICES);
     });
   }, []);
   const clearReport = useCallback((reportId: number, upToKey: number = Infinity) => {
