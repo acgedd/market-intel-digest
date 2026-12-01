@@ -46,6 +46,12 @@ export interface CurationControlsProps {
    * failure arrives after the row was left or removed, so a parent can still show it.
    */
   onError?: (reportId: number, message: string, kind?: NoticeKind) => void;
+  /**
+   * A save started / is completely over (answered, failed, or, after a lost answer, checked). Called once each
+   * per save, also when the row was left meanwhile, so a parent can tell that a save is still in flight.
+   */
+  onSaveStart?: (reportId: number) => void;
+  onSaveEnd?: (reportId: number) => void;
 }
 
 interface Status {
@@ -75,6 +81,8 @@ export function CurationControls({
   onSaved,
   onLateSaved,
   onError,
+  onSaveStart,
+  onSaveEnd,
 }: CurationControlsProps) {
   const [local, setLocal] = useState({ from: curation, value: curation });
   const [status, setStatus] = useState<Status>(IDLE(reportId));
@@ -83,9 +91,18 @@ export function CurationControls({
   const mounted = useRef(true);
   // saved after all (or saved later): an earlier "failed / cannot confirm" notice of this report is out of date
   const { clearReport, mark } = useNotices();
-  const latest = useRef({ onSaved, onLateSaved, onError, clearReport, mark, value: local.value });
+  const latest = useRef({
+    onSaved,
+    onLateSaved,
+    onError,
+    onSaveStart,
+    onSaveEnd,
+    clearReport,
+    mark,
+    value: local.value,
+  });
   idRef.current = reportId;
-  latest.current = { onSaved, onLateSaved, onError, clearReport, mark, value: local.value };
+  latest.current = { onSaved, onLateSaved, onError, onSaveStart, onSaveEnd, clearReport, mark, value: local.value };
 
   useEffect(() => {
     mounted.current = true;
@@ -112,8 +129,8 @@ export function CurationControls({
   const internalOnly = value.internal_only;
 
   /** The server may have saved even though the answer never came: ask it, and follow it. */
-  const resync = (requestId: number, mine: number, noticeMark: number) => {
-    apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`)
+  const resync = (requestId: number, mine: number, noticeMark: number): Promise<void> => {
+    return apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`)
       .then((data) => {
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
           // the row was left: it cannot change, but the parent's list may now be out of date
@@ -143,6 +160,14 @@ export function CurationControls({
     // notices that exist now are older than this save; a newer failure must survive this save's late success
     const noticeMark = latest.current.mark();
     setStatus({ id: requestId, saving: true, error: null, warnings: [] });
+    // the parent hears exactly once that this save is over, whatever way it ends
+    let over = false;
+    const end = () => {
+      if (over) return;
+      over = true;
+      latest.current.onSaveEnd?.(requestId);
+    };
+    latest.current.onSaveStart?.(requestId);
     apiFetch<CurationWriteResult>(`/api/reports/${requestId}/${path}`, { method: "PUT", json: body })
       .then((res) => {
         latest.current.clearReport(requestId, noticeMark); // saved: the older notices of this report are out of date
@@ -150,16 +175,19 @@ export function CurationControls({
         // is shown (wrong-row protection), but the parent hears that the server did save
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
           latest.current.onLateSaved?.(requestId, res.curation);
+          end();
           return;
         }
         setLocal((p) => ({ from: p.from, value: res.curation }));
         setStatus({ id: requestId, saving: false, error: null, warnings: res.warnings });
         for (const w of res.warnings) console.warn("[curation]", requestId, w);
         latest.current.onSaved?.(res.curation);
+        end();
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
           if (mounted.current && seq.current === mine) setStatus(IDLE(requestId)); // the auth provider goes to /login
+          end();
           return;
         }
         const message = failureMessage(err);
@@ -167,9 +195,14 @@ export function CurationControls({
         // no answer at all (status 0): we do not know whether it was saved
         if (err instanceof ApiError && err.status === 0) latest.current.onError?.(requestId, message, "unconfirmed");
         else latest.current.onError?.(requestId, message);
-        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
+        if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
+          end();
+          return;
+        }
         setStatus({ id: requestId, saving: false, error: message, warnings: [] });
-        if (err instanceof ApiError && err.status === 0) resync(requestId, mine, latest.current.mark());
+        // a lost answer: the save is over only when the check has told whether the server saved
+        if (err instanceof ApiError && err.status === 0) void resync(requestId, mine, latest.current.mark()).finally(end);
+        else end();
       });
   };
 

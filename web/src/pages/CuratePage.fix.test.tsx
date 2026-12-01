@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { curationServer } from "../test/fakeCurationServer";
 import { ME, installFetch, json, type FakeCall } from "../test/fakeFetch";
 import { renderApp } from "../test/renderApp";
+import { QUIET_REFRESH_TIMEOUT_MS } from "./CuratePage";
 import { OPTIONS, curation, curationItem, curationPage } from "../test/samples";
 
 /** Fix rounds after the final reviews: paging after rows left the filter, late saves, N from the server, hidden reports. */
@@ -66,6 +67,38 @@ describe("CuratePage (paging after rows left the filter)", () => {
     await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 2 頁"));
     expect(listCalls(calls).at(-1)!.url.searchParams.get("page")).toBe("2");
     expect(shownIds()).toEqual([41, 42, 43, 44, 45]);
+  }, 30000);
+
+  it("下一頁 while a save is still in flight reloads the same page first: the row that leaves later skips no report", async () => {
+    const server = curationServer(items(45));
+    const hold = deferred();
+    const calls = installFetch({
+      ...server.routes,
+      // the server commits only when the answer is released (the row leaves the filter at that moment)
+      "PUT /api/reports/1/decision": async (url, init) => {
+        await hold.promise;
+        return server.routes["PUT /api/reports/1/decision"](url, init);
+      },
+    });
+    renderApp("/curate?decision=undecided");
+    const rows = await screen.findAllByTestId("curate-row");
+    await userEvent.click(adoptButton(rows[0])); // in flight: no answer yet, so nothing is faded
+    expect(screen.queryByTestId("paging-hint")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
+    // still page 1, loaded again (not page 2: report 21 would be skipped when the save commits)
+    await waitFor(() => expect(listCalls(calls)).toHaveLength(2));
+    expect(listCalls(calls).at(-1)!.url.searchParams.get("page")).toBe("1");
+    expect(screen.getByTestId("where")).not.toHaveTextContent("page=");
+    await waitFor(() => expect(shownIds()).toEqual(Array.from({ length: 20 }, (_, i) => 1 + i)));
+
+    hold.box.release(json(200, {})); // the save commits: report 1 leaves the server's list
+    await waitFor(() => expect(screen.getByTestId("paging-hint")).toHaveTextContent("有 1 篇已不符合篩選"));
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" })); // the save is over: normal rule, reload first
+    await waitFor(() => expect(shownIds()).toEqual(Array.from({ length: 20 }, (_, i) => 2 + i)));
+    expect(screen.getByTestId("where")).not.toHaveTextContent("page=");
+    await userEvent.click(screen.getByRole("button", { name: "下一頁" })); // nothing faded now: moves on
+    await waitFor(() => expect(shownIds()).toEqual(Array.from({ length: 20 }, (_, i) => 22 + i)));
+    expect(listCalls(calls).at(-1)!.url.searchParams.get("page")).toBe("2");
   }, 30000);
 
   it("on the last page 下一頁 is disabled, so the hint does not point at it: a 重新整理清單 button reloads the page", async () => {
@@ -206,6 +239,72 @@ describe("CuratePage (N comes from the server)", () => {
     await exportButton(6);
   });
 
+  it("a quiet refresh that never answers times out: red error, logged, and a later save refreshes again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const server = curationServer(items(3));
+      let listCount = 0;
+      const calls = installFetch({
+        ...server.routes,
+        [LIST]: (url, init) => {
+          if (++listCount !== 2) return server.routes[LIST](url, init);
+          // the first quiet refresh hangs until it is aborted (a real fetch rejects with the abort reason)
+          return new Promise<Response>((_resolve, reject) =>
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          );
+        },
+      });
+      renderApp("/curate");
+      const rows = await screen.findAllByTestId("curate-row");
+      await userEvent.click(adoptButton(rows[0]));
+      await waitFor(() => expect(adoptButton(rows[0])).toHaveAttribute("aria-pressed", "true"));
+      await waitFor(() => expect(listCalls(calls)).toHaveLength(2)); // the hung refresh
+      await userEvent.click(adoptButton(rows[1])); // only queued behind it
+      await waitFor(() => expect(adoptButton(rows[1])).toHaveAttribute("aria-pressed", "true"));
+      expect(listCalls(calls)).toHaveLength(2);
+      expect(screen.queryByTestId("refresh-error")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(QUIET_REFRESH_TIMEOUT_MS);
+      });
+      expect(await screen.findByTestId("refresh-error")).toHaveTextContent("清單更新失敗：伺服器太久沒有回應");
+      expect(errorSpy).toHaveBeenCalled();
+      expect(screen.getAllByTestId("curate-row")).toHaveLength(3); // the list stays
+
+      await userEvent.click(adoptButton(rows[2])); // no refresh is stuck "in flight" any more
+      await waitFor(() => expect(listCalls(calls)).toHaveLength(3));
+      await exportButton(3);
+      await waitFor(() => expect(screen.queryByTestId("refresh-error")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30000);
+
+  it("updated_at with milliseconds: two stamps that differ only there are ordered (a late older answer is ignored)", async () => {
+    const server = curationServer(items(2), { stepMs: 1 });
+    const hold = deferred();
+    let puts = 0;
+    installFetch({
+      ...server.routes,
+      "PUT /api/reports/1/decision": (url, init) => {
+        if (++puts === 1) return hold.promise;
+        return server.routes["PUT /api/reports/1/decision"](url, init);
+      },
+    });
+    renderApp("/curate");
+    const oldRows = await screen.findAllByTestId("curate-row");
+    await userEvent.click(adoptButton(oldRows[0])); // held
+    await userEvent.click(screen.getByLabelText("相關度：低")); // new list, new row elements
+    await waitFor(() => expect(screen.getAllByTestId("curate-row")[0]).not.toBe(oldRows[0]));
+    const row = screen.getAllByTestId("curate-row")[0];
+    await userEvent.click(pressed(row, "不採用")); // stamped 2026-11-30T10:00:00.001Z
+    await waitFor(() => expect(pressed(row, "不採用")).toHaveAttribute("aria-pressed", "true"));
+    hold.box.release(saved(1, { decision: "adopted", updated_at: "2026-11-30T10:00:00.000Z" })); // 1 ms older
+    await sleep(50);
+    expect(pressed(row, "不採用")).toHaveAttribute("aria-pressed", "true");
+    expect(adoptButton(row)).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("a refresh that no longer lists a row keeps it, faded, with 已不在目前的清單中", async () => {
     const server = curationServer(items(3));
     let listSeen = 0;
@@ -293,24 +392,24 @@ describe("CuratePage (a save that lands after its row is gone)", () => {
         if (listCount === 3) return holdList.promise;
         return json(200, curationPage([curationItem(page * 10)], 45, 4, page));
       },
-      "PUT /api/reports/10/decision": () => holdPut.promise,
+      "PUT /api/reports/20/decision": () => holdPut.promise,
     });
-    renderApp("/curate");
+    renderApp("/curate?page=2");
     await userEvent.click(adoptButton(await screen.findByTestId("curate-row")));
-    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
-    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    await userEvent.click(screen.getByRole("button", { name: "上一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 1 / 3 頁"));
     await exportButton(4);
     const page2Row = screen.getByTestId("curate-row");
 
-    holdPut.box.release(saved(10, { decision: "adopted" }));
+    holdPut.box.release(saved(20, { decision: "adopted" }));
     await waitFor(() => expect(listCalls(calls)).toHaveLength(3));
-    expect(listCalls(calls)[2].url.searchParams.get("page")).toBe("2"); // the list on screen
+    expect(listCalls(calls)[2].url.searchParams.get("page")).toBe("1"); // the list on screen
     // while it runs: nothing flashes, the old numbers stay
     expect(screen.queryByTestId("loading")).toBeNull();
     expect(screen.getByTestId("curate-row")).toBe(page2Row);
     await exportButton(4);
 
-    holdList.box.release(json(200, curationPage([curationItem(20)], 45, 5, 2)));
+    holdList.box.release(json(200, curationPage([curationItem(10)], 45, 5, 1)));
     await exportButton(5);
     expect(screen.getByTestId("curate-row")).toBe(page2Row); // the same element: not unmounted
     expect(screen.queryByTestId("loading")).toBeNull();
@@ -327,17 +426,17 @@ describe("CuratePage (a save that lands after its row is gone)", () => {
         const page = Number(url.searchParams.get("page") ?? "1");
         if (listCount === 3) return hold.r1.promise;
         if (listCount === 4) return hold.r2.promise;
-        return json(200, curationPage(page === 1 ? [curationItem(1), curationItem(2)] : [curationItem(30)], 45, 4, page));
+        return json(200, curationPage(page === 2 ? [curationItem(1), curationItem(2)] : [curationItem(30)], 45, 4, page));
       },
       "PUT /api/reports/1/decision": () => hold.put1.promise,
       "PUT /api/reports/2/decision": () => hold.put2.promise,
     });
-    renderApp("/curate");
+    renderApp("/curate?page=2");
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.click(adoptButton(rows[0]));
     await userEvent.click(adoptButton(rows[1]));
-    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
-    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    await userEvent.click(screen.getByRole("button", { name: "上一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 1 / 3 頁"));
 
     hold.put1.box.release(saved(1, { decision: "adopted" }));
     await waitFor(() => expect(listCalls(calls)).toHaveLength(3));
@@ -345,10 +444,10 @@ describe("CuratePage (a save that lands after its row is gone)", () => {
     await sleep(30);
     expect(listCalls(calls)).toHaveLength(3); // the second one waits behind the first
 
-    hold.r1.box.release(json(200, curationPage([curationItem(30)], 45, 5, 2)));
+    hold.r1.box.release(json(200, curationPage([curationItem(30)], 45, 5, 1)));
     await exportButton(5);
     await waitFor(() => expect(listCalls(calls)).toHaveLength(4));
-    hold.r2.box.release(json(200, curationPage([curationItem(30)], 45, 6, 2)));
+    hold.r2.box.release(json(200, curationPage([curationItem(30)], 45, 6, 1)));
     await exportButton(6);
     await sleep(30);
     expect(listCalls(calls)).toHaveLength(4);
@@ -390,10 +489,10 @@ describe("CuratePage (a save that lands after its row is gone)", () => {
       },
       "PUT /api/reports/10/decision": () => holdPut.promise,
     });
-    renderApp("/curate");
+    renderApp("/curate?page=2");
     await userEvent.click(adoptButton(await screen.findByTestId("curate-row")));
-    await userEvent.click(screen.getByRole("button", { name: "下一頁" }));
-    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 2 / 3 頁"));
+    await userEvent.click(screen.getByRole("button", { name: "上一頁" }));
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("第 1 / 3 頁"));
     holdPut.box.release(saved(10, { decision: "adopted" }));
     expect(await screen.findByTestId("refresh-error")).toHaveTextContent("清單更新失敗：資料庫忙線");
     expect(errorSpy).toHaveBeenCalled();
