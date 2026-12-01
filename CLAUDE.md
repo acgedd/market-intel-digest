@@ -23,7 +23,7 @@
 - 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
-- s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄）：`docs/planning/s21_frontend_plan.md`
+- s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
@@ -219,6 +219,8 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 前端：npm 套件用 `npm install --save-exact`，commit `package-lock.json`；裝完跑 `npm audit`（高風險 0）。呼叫後端只透過 `web/src/lib/api.ts`（401 自動回登入頁並記住原頁面）。不用 `dangerouslySetInnerHTML`；外部連結先過 `safeExternalUrl`（只允許 http/https）。前端錯誤一定顯示在畫面上並 `console.error`。
 - 前端受控的勾選框用 `key` 帶入目前的值（例如 `key={`${level}-${checked}`}`）並加 `autoComplete="off"`：Chromium 曾讓畫面上的勾和網址的篩選條件不一致。
 - 即時動態（SSE）連線中每 20 秒打一次公開的 `/api/health`（不用 `/api/auth/me`，避免開著頁面就讓登入不過期）：中間有代理（Vite）時，後端停掉瀏覽器不會收到錯誤，要靠這個檢查才會重連。
+- 前端請求要有逾時，逾時當成連線失敗（`ApiError(0)`）顯示在畫面上：挑選頁背景重抓 15 秒（`QUIET_REFRESH_TIMEOUT_MS`）、存檔與確認 30 秒（`SAVE_TIMEOUT_MS`）。用自己的 `timedOut` 旗標判斷逾時，不要只靠 `abort(reason)`：舊版 Safari 一律丟 `AbortError`。
+- 挑選頁有存檔還沒結束時，「下一頁」先重抓同一頁（和有淡化的列一樣），避免存檔後清單位移漏掉一篇。
 - 前端測試不連網：單元測試用 `web/src/test/fakeFetch.ts`、`fakeEventSource.ts`；端到端測試用 `tests/e2e_seed.py` 建的暫存資料庫，帳密在執行時隨機產生、只存在環境變數。
 
 ## 每次工作結束前
