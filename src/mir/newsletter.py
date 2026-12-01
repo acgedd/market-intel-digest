@@ -285,11 +285,15 @@ MAX_MARKDOWN_CHARS = 50_000
 # One call must not hold the one-at-a-time lock for the SDK's default 10 minutes, and SDK retries
 # are not seen by the cost cap: a short timeout and one retry at most.
 CALL_TIMEOUT_SECONDS = 120
-CALL_MAX_RETRIES = 1
+CALL_MAX_RETRIES = 1                   # the first call: at most 2 attempts x 120 s = 240 s
+REWRITE_MAX_RETRIES = 0                # the rewrite: 1 attempt x 120 s
 # The page waits 5 minutes (GENERATE_TIMEOUT_MS) but one call may take 2 attempts x 120 s. If the first answer
 # took longer than this, there is no time for a rewrite: save it flagged for a person instead.
 REWRITE_TIME_LIMIT_SECONDS = 150
 NO_TIME_NOTE = "時間不夠，沒有重寫"
+# Worst case for one request: the first call alone is 2 x 120 = 240 s; a rewrite only starts if the first
+# answer took <= 150 s, and then takes 120 s at most, so 150 + 120 = 270 s. max(240, 270) = 270 s must stay
+# under the page's GENERATE_TIMEOUT_MS (300 s, web/src/pages/NewsletterPage.tsx). Change one, check the other.
 NO_ANSWER_WHY = "（AI 沒有為這篇回答，請人工補寫）"
 NO_ANSWER_SUMMARY = "（AI 沒有為這篇寫摘要，請人工補寫）"
 TAIWAN = timezone(timedelta(hours=8))      # the issue date is the date in Taiwan (no DST); stored times stay UTC
@@ -618,11 +622,11 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
     system = load_prompt(settings.prompts[reader])
     prompt = build_prompt(reader, planned, plan, settings, banned)
 
-    def ask(text: str) -> NewsletterOutput:
+    def ask(text: str, retries: int = CALL_MAX_RETRIES) -> NewsletterOutput:
         answer: LLMResult = call_sonnet(text, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
                                         effort=settings.effort, json_schema=NEWSLETTER_SCHEMA, cache_system=True,
                                         client=client, engine=write_engine, timeout=CALL_TIMEOUT_SECONDS,
-                                        max_retries=CALL_MAX_RETRIES)
+                                        max_retries=retries)
         cost[0] += answer.cost_usd
         if answer.truncated:
             raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
@@ -640,7 +644,7 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
             retry = prompt + "\n\n" + load_prompt(settings.retry_prompt,
                                                   problems="\n".join(f"- {p}" for p in problems))
             try:
-                out = ask(retry)
+                out = ask(retry, REWRITE_MAX_RETRIES)
                 problems = check_output(out, planned, settings, banned)
             except (LLMError, OutputError) as exc:       # keep the first answer, flag it for a person
                 problems = problems + [f"重寫失敗：{exc}"]

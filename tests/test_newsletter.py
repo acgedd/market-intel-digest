@@ -688,6 +688,26 @@ def test_fast_first_call_still_rewrites(engine):
     assert len(client.calls) == 2 and row.check == "ok" and row.check_note is None
 
 
+def test_rewrite_call_has_no_sdk_retry(engine, monkeypatch):
+    """First call: 2 attempts (240 s); rewrite: 1 attempt, so the worst case stays under the page's 300 s."""
+    add(engine, 1)
+    seen = []
+    real = newsletter.call_sonnet
+
+    def spy(*args, **kwargs):
+        seen.append((kwargs["max_retries"], kwargs["timeout"]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(newsletter, "call_sonnet", spy)
+    client = FakeClient(answer(summary="市場規模 US$9.9 億。"), answer())
+    generate(engine, "rd", client)
+    assert seen == [(1, 120), (0, 120)]
+    assert draft(engine).check == "ok"
+    assert (newsletter.CALL_TIMEOUT_SECONDS * (newsletter.CALL_MAX_RETRIES + 1) <= 270
+            and newsletter.REWRITE_TIME_LIMIT_SECONDS + newsletter.CALL_TIMEOUT_SECONDS * (
+                newsletter.REWRITE_MAX_RETRIES + 1) <= 270 < 300)
+
+
 def test_slow_first_call_without_problems_is_fine(engine):
     add(engine, 1)
     clock = FakeMonotonic()
