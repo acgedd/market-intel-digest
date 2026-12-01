@@ -16,7 +16,8 @@
   - 11.3 換好了：`~/mir-old` 是 `2333602` 版；上一份 `~/mir-old`（`acd3478` 版）改名 `~/mir-old-20261201-124407`。`.env`、`mir.db*`、`auth.db` 搬回。
   - 11.4 套件裝完；migrate「已經是最新」；啟動 PID 308。
   - 檢查：公開網址 `/api/health` 200、`/login` 200、`/curate` 200、`/.env` 404、`/docs` 404、`/api/auth/me`、`/api/reports`、`/api/curation/reports`、`/api/curation/export` 401、未登入 `PUT /decision` 401；只有 1 個伺服器；`server.log` 沒有 error。
-- 下一步：使用者在 Mac Safari 試「挑選與歸類」（採用一篇、換分類、匯出 zip）；伺服器 AI key（第 14 節）還沒放。
+- 伺服器 AI key：使用者自己照第 14.2 節放好（`.env` 有 1 行 `ANTHROPIC_API_KEY`，內容沒經過 Claude）；使用者要求後 Claude 經 SSH 重新啟動（停止後 `post-restart.sh`，PID 375，只有 1 個伺服器，公開網址 health 200、login 200、me 401）。14.3、14.4 原本指向不存在的「1.4」，已改正（`c89b4dd`）。
+- 下一步：使用者在 Mac Safari 試「挑選與歸類」（採用一篇、換分類、匯出 zip）和按一篇「產生英文版」。
 - 伺服器上要保留、使用者說可以才刪：`~/mir-old`、`~/mir-old-20261201-124407`、`~/mir-backup-20261129-035103*`、`~/mir-db-backups/`、`~/mir-update.tar.gz`、`~/mir-bundle.tar.gz`。
 
 ## 2026-11-30 s21 前端（完成，還沒部署）
