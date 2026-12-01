@@ -17,7 +17,11 @@
   - 11.4 套件裝完；migrate「已經是最新」；啟動 PID 308。
   - 檢查：公開網址 `/api/health` 200、`/login` 200、`/curate` 200、`/.env` 404、`/docs` 404、`/api/auth/me`、`/api/reports`、`/api/curation/reports`、`/api/curation/export` 401、未登入 `PUT /decision` 401；只有 1 個伺服器；`server.log` 沒有 error。
 - 伺服器 AI key：使用者自己照第 14.2 節放好（`.env` 有 1 行 `ANTHROPIC_API_KEY`，內容沒經過 Claude）；使用者要求後 Claude 經 SSH 重新啟動（停止後 `post-restart.sh`，PID 375，只有 1 個伺服器，公開網址 health 200、login 200、me 401）。14.3、14.4 原本指向不存在的「1.4」，已改正（`c89b4dd`）。
-- 下一步：使用者在 Mac Safari 試「挑選與歸類」（採用一篇、換分類、匯出 zip）和按一篇「產生英文版」。
+- 使用者實測（2026-12-01）：伺服器上「挑選與歸類」與「產生英文版」都正常（使用者回報 working）。
+- 下一步（等使用者決定）：
+  1. s22 電子報（大功能，先寫計畫給使用者確認）。
+  2. 伺服器舊版要不要刪：`~/mir-old`、`~/mir-old-20261201-124407`、`~/mir-backup-20261129-035103*`。
+  3. 本機舊的 worker worktree 要不要清：`mir-s21-int`、`mir-deploy`、`mir-review`、`mir-s21`、`.claude/worktrees/` 底下的（含這次被鎖住的 `agent-a0c162a4b54aa6b12`）。
 - 伺服器上要保留、使用者說可以才刪：`~/mir-old`、`~/mir-old-20261201-124407`、`~/mir-backup-20261129-035103*`、`~/mir-db-backups/`、`~/mir-update.tar.gz`、`~/mir-bundle.tar.gz`。
 
 ## 2026-11-30 s21 前端（完成，還沒部署）
