@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
@@ -39,6 +40,7 @@ SNIPPET_LABEL = "僅依搜尋摘要"
 INTERNAL_LABEL = "僅限內部使用"
 EMPTY_NOTE = "本期沒有適合這類讀者的採用報告。"
 NOT_MARKED = "未標示"
+NO_LINK_NOTE = "原文連結：網址不是 http/https，未附連結"
 
 # reasons a report is left out (fixed strings; the web page shows them as they are)
 NOT_SUMMARIZED = "還沒有摘要"
@@ -91,7 +93,12 @@ def _reader_scores(report: Report) -> dict[str, int]:
 
 
 def _left_out_reason(report: Report) -> str | None:
-    """Why an adopted report cannot be in any newsletter; None if it can."""
+    """Why an adopted report cannot be in any newsletter; None if it can.
+
+    Relevance is named first when the level is known (a report judged 低 or 無關 was never summarized,
+    so 「還沒有摘要」 would be the wrong reason); a missing level counts as not summarized yet."""
+    if report.relevance_level is not None and report.relevance_level not in NEWSLETTER_LEVELS:
+        return LOW_RELEVANCE
     if report.status != STATUS_SUMMARIZED:
         return NOT_SUMMARIZED
     if report.relevance_level not in NEWSLETTER_LEVELS:
@@ -100,7 +107,9 @@ def _left_out_reason(report: Report) -> str | None:
         return duplicate_reason(report.duplicate_of)
     if report.content_insufficient:
         return INSUFFICIENT
-    if not newsletter_eligible(report):      # quality.py is the single rule; keep in step with the checks above
+    # Unreachable while the checks above cover quality.newsletter_eligible(). It must stay in step with
+    # that function: if eligibility gains a new condition, add its own reason above, never rely on this.
+    if not newsletter_eligible(report):
         return NOT_SUMMARIZED
     if report.summary_check == CHECK_NEEDS_REVIEW:
         return NEEDS_REVIEW
@@ -152,13 +161,49 @@ def plan_newsletters(session: Session, settings: NewsletterSettings) -> Plan:
 
 # ---------- Markdown ----------
 
+_TEXT_MARKS = str.maketrans({"[": "［", "]": "］", "*": "＊", "<": "＜", ">": "＞"})
+
+
 def _line(text: str) -> str:
-    """One line of text: AI or database text must not add lines, headings or list items of its own."""
-    return " ".join((text or "").split())
+    """One safe line of text for any field that comes from the web or the AI. It must not add lines,
+    headings, list items, bold, links or HTML of its own: the program-made 原文連結 is the only link.
+    Brackets, asterisks and angle brackets become full-width; a leading # or - becomes full-width.
+    Digits, %, $, . and , are left alone, so numbers are unchanged."""
+    text = " ".join((text or "").split()).translate(_TEXT_MARKS)
+    if text.startswith("#"):
+        text = "＃" + text[1:]
+    elif text.startswith("- "):
+        text = "－" + text[1:]
+    return text
 
 
-def _url(url: str) -> str:
-    return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+def safe_link(url: str | None) -> str | None:
+    """The link target if it is an http or https address with a host; otherwise None."""
+    url = (url or "").strip()
+    if not url or any(ord(c) < 32 or ord(c) == 127 or (c.isspace() and c != " ") for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    for char, code in ((" ", "%20"), ("(", "%28"), (")", "%29"), ("[", "%5B"), ("]", "%5D"),
+                       ("<", "%3C"), (">", "%3E")):
+        url = url.replace(char, code)
+    return url
+
+
+def report_link(report: Report) -> str | None:
+    """The link written for a report: final_url if it is a safe address, else url, else None."""
+    return safe_link(report.final_url) or safe_link(report.url)
+
+
+def reports_without_link(items: list[tuple[Report, str, str]]) -> list[int]:
+    """Ids of reports whose address is not http/https, so the newsletter has no link for them
+    (the generate step adds a warning for each)."""
+    return [report.id for report, _, _ in items if report_link(report) is None]
 
 
 def _labels(report: Report) -> str:
@@ -187,8 +232,9 @@ def render_markdown(reader: str, issue_date: date, highlights: list[str],
         labels = _labels(report)
         if labels:
             blocks.append(f"標示：{labels}")
+        link = report_link(report)
         blocks += [f"**為什麼要看：**{_line(why)}", _line(summary),
-                   f"[原文連結]({_url(report.final_url or report.url)})"]
+                   f"[原文連結]({link})" if link else NO_LINK_NOTE]
     return "\n\n".join(blocks) + "\n"
 
 
