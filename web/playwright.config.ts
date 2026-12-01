@@ -73,6 +73,9 @@ export default defineConfig({
         MIR_SESSION_PEPPER: seed.pepper,
         COOKIE_SECURE: "false",
         DOCS_ENABLED: "false",
+        // The e2e backend must never reach Claude (s22: 重新產生 has to end in 501). load_dotenv does not
+        // replace a variable that is already set, so an empty value also beats a key in .env or the shell.
+        ANTHROPIC_API_KEY: "",
       },
     },
     {

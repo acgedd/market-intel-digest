@@ -80,6 +80,13 @@ def _reports() -> list[dict]:
         {"reader": "研發", "score": 1, "reason": "與研發關聯低"},
         {"reader": "業務", "score": 1, "reason": "沒有客戶案例"},
     ], ensure_ascii=False)
+    # report 1 is also listed for 研發 (score 2): the seeded 研發 newsletter (web/e2e/newsletter.spec.ts) is for it
+    readers_rd = json.dumps([
+        {"reader": "PM", "score": 3, "reason": "市場規模可用於產品規劃"},
+        {"reader": "主管", "score": 2, "reason": "了解市場成長"},
+        {"reader": "研發", "score": 2, "reason": "了解交換器市場的技術走向"},
+        {"reader": "業務", "score": 1, "reason": "沒有客戶案例"},
+    ], ensure_ascii=False)
     full = dict(extract_status="ok", filter_basis="full_text", summary_basis="full_text", summary_check="ok",
                 library="Public source", readers=readers,
                 key_points=json.dumps(["重點一", "重點二"], ensure_ascii=False))
@@ -101,7 +108,7 @@ def _reports() -> list[dict]:
              readers_en=json.dumps([{"reader": r, "reason": f"English reason for {r}."}
                                     for r in ("PM", "主管", "研發", "業務")], ensure_ascii=False),
              summary_en_check="ok", summary_en_prompt_version="summarize_en_v1",
-             summary_en_at=datetime(2026, 11, 30, 12, 0), **full),
+             summary_en_at=datetime(2026, 11, 30, 12, 0), **{**full, "readers": readers_rd}),
         dict(title="E2E 02 只有搜尋摘要的市場報告", keyword_id="MT-01", topic_ids="MT-01", relevance_level="高",
              category="Market Trend", primary_reader="主管", source_domain="paid-research.com",
              published_at=date(2026, 9, 15), extract_status="paywall", filter_basis="snippet_only",
@@ -163,6 +170,49 @@ def _reports() -> list[dict]:
     return out
 
 
+# For web/e2e/newsletter.spec.ts (checked by tests/test_e2e_seed.py). Reports 1 and 7 are adopted: 1 is in the 研發
+# newsletter, 7 (a near-duplicate of 1) shows in the 未放入 list. Reports 4, 10 and 14 are left undecided because
+# curate.spec.ts and curation-detail.spec.ts adopt them and put them back afterwards.
+ADOPTED_IDS = (1, 7)
+NEWSLETTER_RD_IDS = [1]
+NEWSLETTER_RD_MARKDOWN = """# 研發（R&D）電子報（2026-11-30）
+
+給誰：研發（R&D）
+
+## 本期重點
+
+- 工業乙太網路交換器市場持續成長。
+
+## 推薦報告
+
+### E2E 01 工業交換器市場規模報告
+
+發布單位：example-research.com｜發布日期：2026-10-01
+
+**為什麼要看：**了解交換器市場的技術走向。
+
+全球工業乙太網路交換器市場規模達 12.5 億美元。
+
+<b>x</b>
+
+[原文連結](https://example-research.com/e2e/1)
+"""
+
+
+def _seed_newsletter(session: Session) -> None:
+    """Adopt reports 1 and 7 and save one 研發 newsletter written for report 1 (same ids as the plan gives, so it is not stale)."""
+    at = BASE_TIME + timedelta(days=9)
+    for rid in ADOPTED_IDS:
+        session.add(db.ReportCuration(report_id=rid, decision="adopted", decided_by=TEST_USER, decided_at=at,
+                                      updated_at=at))
+    session.add(db.NewsletterDraft(
+        reader="研發", report_ids=list(NEWSLETTER_RD_IDS), ai_markdown=NEWSLETTER_RD_MARKDOWN,
+        markdown=NEWSLETTER_RD_MARKDOWN, check="ok", check_note=None, prompt_version="newsletter_rd_v1",
+        cost_usd=0.0, generated_at=at, generated_by=TEST_USER, updated_at=at.replace(microsecond=123000),
+        updated_by=TEST_USER))
+    session.commit()
+
+
 def create() -> dict:
     base = _temp_base()
     _remove_stale(base)
@@ -175,6 +225,7 @@ def create() -> dict:
         for row in _reports():
             session.add(db.Report(**row))
         session.commit()
+        _seed_newsletter(session)
     run_id = db.new_run_id()
     db.log_activity("search_query", run_id=run_id, keyword_id="MT-08", source="tavily", result_count=5,
                     kept_count=3, reason="E2E 測試資料", engine=engine)

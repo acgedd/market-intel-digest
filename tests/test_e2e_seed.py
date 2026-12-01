@@ -28,3 +28,30 @@ def test_report_14_has_a_number_that_is_not_in_its_text():
 def test_evidence_reports_do_not_change_the_list_counts():
     """reports.spec.ts counts the 高 and 中 reports."""
     assert {r["relevance_level"] for r in _reports() if r["id"] in (13, 14)} == {"低"}
+
+
+def test_newsletter_seed_matches_the_plan(tmp_path):
+    """The seeded 研發 newsletter is not stale; report 7 is adopted but left out as a near-duplicate;
+    reports that other specs adopt and reset (4, 10, 14) stay undecided."""
+    from sqlalchemy.orm import Session
+
+    from mir.curation import adopted_report_ids
+    from mir.newsletter import plan_newsletters, reader_state
+    from mir.settings import load_newsletter_settings
+    from tests.e2e_seed import NEWSLETTER_RD_MARKDOWN, _seed_newsletter
+
+    engine = db.init_db(db.get_engine(f"sqlite:///{(tmp_path / 'seed.db').as_posix()}"))
+    with Session(engine) as session:
+        for row in _reports():
+            session.add(db.Report(**row))
+        session.commit()
+        _seed_newsletter(session)
+        assert sorted(adopted_report_ids(session)) == [1, 7]
+        plan = plan_newsletters(session, load_newsletter_settings())
+        assert plan.by_reader["研發"] == [1]
+        assert [(e.report_id, e.reason) for e in plan.excluded] == [(7, "近似重複（和 #1 重複）")]
+        draft = reader_state(session, "研發", plan)["draft"]
+        assert draft["stale"] is False and draft["edited"] is False and draft["check"] == "ok"
+        assert draft["updated_at"].endswith(".123Z")
+    assert "<b>x</b>" in NEWSLETTER_RD_MARKDOWN and "(https://" in NEWSLETTER_RD_MARKDOWN
+    engine.dispose()
