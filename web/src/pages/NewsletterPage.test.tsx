@@ -96,6 +96,7 @@ function setup(
   return installFetch(routes);
 }
 
+const GENERATE_PATH = /^\/api\/newsletter\/(sales|rd|pm|ceo)\/generate$/;
 const puts = (calls: FakeCall[]) => calls.filter((c) => c.method === "PUT");
 const tab = (name: string | RegExp) => screen.findByRole("tab", { name });
 
@@ -250,6 +251,7 @@ describe("NewsletterPage", () => {
     expect(alert).toHaveTextContent("這份已在別處更新，請重新整理後再改");
     expect(screen.getByLabelText("編輯內容")).toHaveValue("我的修改");
     expect(screen.getByRole("button", { name: "儲存修改" })).toBeEnabled();
+    expect(screen.getByRole("tab", { name: /業務/ })).toHaveTextContent("已修改");
   });
 
   it("downloads HTML and Markdown with the right names; the HTML is escaped", async () => {
@@ -365,6 +367,134 @@ describe("NewsletterPage", () => {
     renderApp("/newsletter");
     expect(await screen.findByRole("alert")).toHaveTextContent("壞了");
     expect(screen.getByRole("button", { name: "重試" })).toBeInTheDocument();
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const savedSales = () =>
+  json(200, {
+    reader: reader("sales", draft("sales", { markdown: "新的", edited: true, updated_at: "2026-12-01T02:00:00.000Z" })),
+  });
+
+describe("NewsletterPage protection against lost edits", () => {
+  it("generate-all makes every reader still queued read-only with Save disabled", async () => {
+    const hold = deferred<Response>();
+    const calls = setup(state({ sales: draft("sales"), rd: draft("rd") }), {}, (key) =>
+      key === "sales" ? hold.promise : json(200, { reader: reader(key, draft(key)), warnings: [] }),
+    );
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "產生四份電子報" }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    await userEvent.click(screen.getByRole("tab", { name: /研發（R&D）/ }));
+    const box = screen.getByLabelText("編輯內容") as HTMLTextAreaElement;
+    expect(box).toHaveAttribute("readonly");
+    await userEvent.type(box, "abc");
+    expect(box).toHaveValue(md("rd"));
+    expect(screen.getByRole("button", { name: "儲存修改" })).toBeDisabled();
+    hold.resolve(json(200, { reader: reader("sales", draft("sales")), warnings: [] }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByText("完成").length).toBe(4));
+    // the run is over: typing works again
+    await waitFor(() => expect(screen.getByLabelText("編輯內容")).not.toHaveAttribute("readonly"));
+  });
+
+  it("a reader outside the run stays editable and what was typed there survives the run", async () => {
+    const hold = deferred<Response>();
+    const calls = setup(state({ sales: draft("sales"), rd: draft("rd") }), {}, (key) =>
+      hold.promise.then(() => json(200, { reader: reader(key, draft(key)), warnings: [] })),
+    );
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "重新產生這份" })); // sales only
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    await userEvent.click(screen.getByRole("tab", { name: /研發（R&D）/ }));
+    const box = screen.getByLabelText("編輯內容");
+    expect(box).not.toHaveAttribute("readonly");
+    fireEvent.change(box, { target: { value: "研發的修改" } });
+    hold.resolve(json(200, {}));
+    await waitFor(() => expect(screen.getAllByText("完成").length).toBe(1));
+    expect(screen.getByLabelText("編輯內容")).toHaveValue("研發的修改");
+    expect(screen.getByRole("tab", { name: /研發（R&D）/ })).toHaveTextContent("已修改");
+    expect(screen.getByRole("button", { name: "儲存修改" })).toBeEnabled();
+  });
+
+  it("while a save is on its way the same reader cannot be regenerated, and generate-all is off", async () => {
+    const hold = deferred<Response>();
+    setup(state({ sales: draft("sales") }), { "PUT /api/newsletter/sales": () => hold.promise });
+    renderApp("/newsletter");
+    fireEvent.change(await screen.findByLabelText("編輯內容"), { target: { value: "新的" } });
+    await userEvent.click(screen.getByRole("button", { name: "儲存修改" }));
+    expect(screen.getByRole("button", { name: "重新產生這份" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "產生四份電子報" })).toBeDisabled();
+    hold.resolve(savedSales());
+    await waitFor(() => expect(screen.getByRole("button", { name: "重新產生這份" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "產生四份電子報" })).toBeEnabled();
+  });
+
+  it("the confirm button is off while a save is in flight, and the bar goes away once a run starts", async () => {
+    const hold = deferred<Response>();
+    const calls = setup(state({ sales: draft("sales"), rd: draft("rd", { edited: true }) }), {
+      "PUT /api/newsletter/sales": () => hold.promise,
+    });
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "產生四份電子報" }));
+    expect(screen.getByText(/重新產生會蓋掉你的修改/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("編輯內容"), { target: { value: "新的" } });
+    await userEvent.click(screen.getByRole("button", { name: "儲存修改" }));
+    expect(screen.getByRole("button", { name: "確定重新產生" })).toBeDisabled();
+    hold.resolve(savedSales());
+    await waitFor(() => expect(screen.getByRole("button", { name: "確定重新產生" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "確定重新產生" }));
+    await waitFor(() => expect(screen.queryByText(/重新產生會蓋掉你的修改/)).toBeNull());
+    await waitFor(() => expect(puts(calls).filter((c) => GENERATE_PATH.test(c.url.pathname))).toHaveLength(4));
+  });
+
+  it("shows generate warnings on screen under that reader", async () => {
+    setup(state(), {}, (key) =>
+      json(200, { reader: reader(key, draft(key)), warnings: key === "rd" ? ["第 2 篇數字已改寫"] : [] }),
+    );
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "產生四份電子報" }));
+    const w = await screen.findByTestId("gen-warning");
+    expect(w).toHaveTextContent("第 2 篇數字已改寫");
+    expect(w.closest("li")).toHaveTextContent("研發");
+  });
+});
+
+describe("NewsletterPage tabs and links", () => {
+  it("arrow keys move between tabs; only the active tab is focusable and controls the panel", async () => {
+    setup(state({ sales: draft("sales"), rd: draft("rd") }));
+    renderApp("/newsletter");
+    const sales = await tab(/業務/);
+    const rd = screen.getByRole("tab", { name: /研發（R&D）/ });
+    expect(sales).toHaveAttribute("tabindex", "0");
+    expect(rd).toHaveAttribute("tabindex", "-1");
+    expect(sales).toHaveAttribute("aria-controls", "panel-sales");
+    expect(rd).not.toHaveAttribute("aria-controls");
+    sales.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(rd).toHaveAttribute("aria-selected", "true");
+    expect(rd).toHaveFocus();
+    expect(rd).toHaveAttribute("aria-controls", "panel-rd");
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(sales).toHaveAttribute("aria-selected", "true");
+    expect(sales).toHaveFocus();
+    await userEvent.keyboard("{ArrowLeft}"); // wraps to the last
+    expect(screen.getByRole("tab", { name: /高階主管/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("report links inside the page open in a new tab so unsaved edits stay", async () => {
+    setup(state({}, [{ id: 7, title: "重複的報告", reason: "近似重複（和 #6 重複）", reader: null }]));
+    renderApp("/newsletter");
+    for (const name of ["報告 sales", "重複的報告"]) {
+      const link = await screen.findByRole("link", { name });
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
   });
 });
 

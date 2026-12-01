@@ -29,7 +29,7 @@ type LoadState =
   | { status: "ok"; data: NewsletterState }
   | { status: "error"; message: string };
 
-type GenState = { status: "idle" } | { status: "working" } | { status: "ok" } | { status: "error"; message: string };
+type GenState = { status: "idle" } | { status: "working" } | { status: "ok"; warnings: string[] } | { status: "error"; message: string };
 type SaveStatus = { status: "idle" } | { status: "saving" } | { status: "saved" } | { status: "error"; message: string };
 type CopyNotice = { kind: "ok" | "error"; text: string } | null;
 type Confirm = null | "all" | NewsletterReaderKey;
@@ -72,6 +72,9 @@ export default function NewsletterPage() {
   const [saves, setSaves] = useState<Partial<Record<NewsletterReaderKey, SaveStatus>>>({});
   const [copies, setCopies] = useState<Partial<Record<NewsletterReaderKey, CopyNotice>>>({});
   const [confirm, setConfirm] = useState<Confirm>(null);
+  /** Readers in the current generate run that have not finished: read-only, so nothing typed there can be overwritten. */
+  const [queued, setQueued] = useState<Partial<Record<NewsletterReaderKey, true>>>({});
+  const tabRefs = useRef<Partial<Record<NewsletterReaderKey, HTMLButtonElement | null>>>({});
   const [mobileView, setMobileView] = useState<"edit" | "preview">("edit");
   const generating = useRef(false);
 
@@ -117,6 +120,7 @@ export default function NewsletterPage() {
       if (generating.current) return;
       generating.current = true;
       setConfirm(null);
+      setQueued(Object.fromEntries(keys.map((k) => [k, true])));
       try {
         for (const key of keys) {
           setGen((g) => ({ ...g, [key]: { status: "working" } }));
@@ -126,30 +130,36 @@ export default function NewsletterPage() {
               GENERATE_TIMEOUT_MS,
               "newsletter-generate",
             );
-            for (const w of res.warnings) console.warn("[newsletter]", key, w);
+            const warnings = res.warnings ?? [];
+            for (const w of warnings) console.warn("[newsletter]", key, w);
             replaceReader(res.reader);
             setEdits(({ [key]: _dropped, ...rest }) => rest);
             setSaves((s) => ({ ...s, [key]: { status: "idle" } }));
             setCopies((c) => ({ ...c, [key]: null }));
-            setGen((g) => ({ ...g, [key]: { status: "ok" } }));
+            setGen((g) => ({ ...g, [key]: { status: "ok", warnings } }));
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
             const message = messageOf(err);
             console.error("[newsletter] generate failed", key, message);
             setGen((g) => ({ ...g, [key]: { status: "error", message } }));
+          } finally {
+            setQueued(({ [key]: _done, ...rest }) => rest);
           }
         }
       } finally {
+        setQueued({});
         generating.current = false;
       }
     },
     [replaceReader],
   );
 
-  const anyWorking = Object.values(gen).some((g) => g?.status === "working");
+  const running = Object.keys(queued).length > 0;
+  const anySaving = Object.values(saves).some((v) => v?.status === "saving");
 
   /** Ask first (inside the page) when regenerating would throw away the client's changes. */
   const requestGenerate = (target: "all" | NewsletterReaderKey) => {
+    if (generating.current) return;
     const affected = target === "all" ? readers : readers.filter((r) => r.key === target);
     const overwrites = affected.some((r) => r.draft?.edited || isDirty(r, edits));
     if (overwrites) {
@@ -249,7 +259,7 @@ export default function NewsletterPage() {
         <button
           type="button"
           onClick={() => requestGenerate("all")}
-          disabled={anyWorking}
+          disabled={running || anySaving}
           className="rounded-md bg-sky-700 px-3 py-1.5 text-sm text-white hover:bg-sky-800 disabled:cursor-wait disabled:opacity-60"
         >
           產生四份電子報
@@ -257,8 +267,9 @@ export default function NewsletterPage() {
         <span className="text-xs text-slate-500">期別：{data.issue_date}</span>
       </div>
 
-      {confirm !== null && (
+      {confirm !== null && !running && (
         <ConfirmBar
+          disabled={anySaving}
           onConfirm={() => void runGenerate(confirm === "all" ? data.readers.map((r) => r.key) : [confirm])}
           onCancel={() => setConfirm(null)}
         />
@@ -278,6 +289,12 @@ export default function NewsletterPage() {
             return (
               <li key={r.key} className="text-slate-700" role={g.status === "working" ? "status" : undefined}>
                 {r.reader}：<span>{g.status === "working" ? "產生中…" : "完成"}</span>
+                {g.status === "ok" &&
+                  g.warnings.map((w, i) => (
+                    <p key={i} data-testid="gen-warning" className="ml-4 text-xs text-amber-800">
+                      注意：{w}
+                    </p>
+                  ))}
               </li>
             );
           })}
@@ -294,9 +311,26 @@ export default function NewsletterPage() {
               type="button"
               role="tab"
               id={`tab-${r.key}`}
+              ref={(el) => {
+                tabRefs.current[r.key] = el;
+              }}
               aria-selected={on}
-              aria-controls={`panel-${r.key}`}
+              aria-controls={on ? `panel-${r.key}` : undefined}
+              tabIndex={on ? 0 : -1}
               onClick={() => setActive(r.key)}
+              onKeyDown={(e) => {
+                const keys = data.readers.map((x) => x.key);
+                const i = keys.indexOf(r.key);
+                let next: number | null = null;
+                if (e.key === "ArrowRight") next = (i + 1) % keys.length;
+                else if (e.key === "ArrowLeft") next = (i - 1 + keys.length) % keys.length;
+                else if (e.key === "Home") next = 0;
+                else if (e.key === "End") next = keys.length - 1;
+                if (next === null) return;
+                e.preventDefault();
+                setActive(keys[next]);
+                tabRefs.current[keys[next]]?.focus();
+              }}
               className={`-mb-px rounded-t-md border px-3 py-2 text-sm ${
                 on ? "border-slate-200 border-b-white bg-white font-medium" : "border-transparent text-slate-600 hover:bg-slate-100"
               }`}
@@ -319,7 +353,8 @@ export default function NewsletterPage() {
           issueDate={data.issue_date}
           text={textOf(current, edits)}
           dirty={isDirty(current, edits)}
-          busy={anyWorking}
+          busy={running || saves[current.key]?.status === "saving"}
+          locked={queued[current.key] === true}
           working={gen[current.key]?.status === "working"}
           save={saves[current.key] ?? { status: "idle" }}
           copyNotice={copies[current.key] ?? null}
@@ -342,7 +377,7 @@ export default function NewsletterPage() {
           <ul data-testid="excluded-list" className="space-y-1 text-sm text-slate-700">
             {data.excluded.map((x, i) => (
               <li key={`${x.id}-${i}`} className="rounded-md border border-slate-200 bg-white px-3 py-2">
-                <Link to={`/reports/${x.id}`} className="text-blue-700 underline">
+                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
                   {x.title}
                 </Link>
                 <span className="ml-2 text-slate-600">
@@ -358,12 +393,12 @@ export default function NewsletterPage() {
   );
 }
 
-function ConfirmBar({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
+function ConfirmBar({ disabled, onConfirm, onCancel }: { disabled: boolean; onConfirm: () => void; onCancel: () => void }) {
   return (
     <div role="group" aria-label="確認重新產生" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
       <p>{OVERWRITE_WARNING}。要繼續嗎？</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" onClick={onConfirm} className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800">
+        <button type="button" onClick={onConfirm} disabled={disabled} className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50">
           確定重新產生
         </button>
         <button type="button" onClick={onCancel} className="rounded-md border border-slate-300 bg-white px-3 py-1 hover:bg-slate-50">
@@ -380,6 +415,8 @@ interface PanelProps {
   text: string;
   dirty: boolean;
   busy: boolean;
+  /** In a generate run that has not reached the end: no typing, no saving. */
+  locked: boolean;
   working: boolean;
   save: SaveStatus;
   copyNotice: CopyNotice;
@@ -409,7 +446,7 @@ function ReaderPanel(p: PanelProps) {
           <ol data-testid="planned-list" className="mt-1 list-decimal space-y-0.5 pl-5 text-sm">
             {r.planned.map((x) => (
               <li key={x.id}>
-                <Link to={`/reports/${x.id}`} className="text-blue-700 underline">
+                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
                   {x.title}
                 </Link>
                 <span className="ml-2 text-slate-500">（{x.score} 分）</span>
@@ -434,7 +471,7 @@ function ReaderPanel(p: PanelProps) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {r.draft && (
           <>
-            <button type="button" className={BUTTON} onClick={p.onSave} disabled={!p.dirty || p.save.status === "saving" || p.working}>
+            <button type="button" className={BUTTON} onClick={p.onSave} disabled={!p.dirty || p.save.status === "saving" || p.locked}>
               {p.save.status === "saving" ? "儲存中…" : "儲存修改"}
             </button>
             <button type="button" className={BUTTON} onClick={p.onCopy}>
@@ -497,7 +534,7 @@ function ReaderPanel(p: PanelProps) {
               <textarea
                 id={`edit-${r.key}`}
                 value={p.text}
-                readOnly={p.working}
+                readOnly={p.locked}
                 onChange={(e) => p.onChange(e.target.value)}
                 spellCheck={false}
                 className="h-[28rem] w-full rounded-md border border-slate-300 p-2 font-mono text-sm"
