@@ -1469,6 +1469,9 @@ def live_api(fake_home):
         shutil.rmtree(seed["dir"])                 # a leftover folder is a test failure, not silence
 
 
+SEEDED_DECISIONS = [(rid, "adopted") for rid in e2e_seed.ADOPTED_IDS]      # reports the e2e seed adopts (s22)
+
+
 def decisions(path: str) -> tuple[list, list]:
     """(decision now of every report that has one, the history of decisions in order)."""
     with closing(sqlite3.connect(f"{Path(path).as_uri()}?mode=ro", uri=True)) as con:
@@ -1491,7 +1494,8 @@ def test_doc_curation_acceptance_adopts_exports_and_undoes(live_api, fake_home):
     assert "採用與匯出驗收通過" in output, output
     assert live_api["password"] not in output
     now, history = decisions(live_api["db"])
-    assert now == [] and history == [(None, "adopted"), ("adopted", None)], (now, history)
+    # only what the seed adopted is left: the acceptance script undoes its own change
+    assert sorted(now) == SEEDED_DECISIONS and history == [(None, "adopted"), ("adopted", None)], (now, history)
     # login and logout send what a browser page sends too, so the same origin check can cover them
     writes = live_api["writes"]
     assert [path.rsplit("/", 1)[1] for _m, path, _o, _h in writes] == ["login", "decision", "decision", "logout"]
@@ -1504,7 +1508,8 @@ def test_doc_curation_acceptance_stops_on_a_wrong_password(live_api, fake_home):
     output = fake_home.run(ACCEPT_CURATION, text=acceptance_block(live_api["url"]),
                            typed=f"{live_api['username']}\nnot-the-password\n")
     assert "停止：登入失敗（401）" in output and "驗收通過" not in output, output
-    assert decisions(live_api["db"]) == ([], [])
+    now, history = decisions(live_api["db"])
+    assert sorted(now) == SEEDED_DECISIONS and history == []
 
 
 @needs_sh
