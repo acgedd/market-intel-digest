@@ -9,7 +9,15 @@
 - 前端：背景重抓 15 秒逾時、存檔與確認 30 秒逾時（舊版 Safari 不支援中止原因也會停）；存檔中按下一頁先重抓同一頁；回應遺失的存檔即使列已離開也會確認；重複的失敗提示換新編號並移到最後。
 - main 測試：pytest 1463、Vitest 314、build、e2e 19+1 skip。
 - 沒修（記在 ROADMAP「上線前加固」）：列已離開且存檔回應與確認都失敗時，清單不重抓；一個分頁測試用固定 60 ms 等待。
-- 下一步：`-CodeOnly` 部署包 → `verify_deploy_bundle.py --browser` → 問使用者後經 SSH 照第 11 節更新。
+- 部署包：`dist\mir-update.tar.gz`，419,571 bytes，sha256 `233b8290b46e83aadc0bc0888da70ceefd2fc4390f0d88f838879d31bd5cc44d`，commit `c86e3a7`，173 個檔案；`verify_deploy_bundle.py --browser` 389 項全過。（這次覆蓋了 `2333602` 那份更新包；伺服器上 `~/mir-old` 就是 `2333602` 版。）
+- **伺服器已更新到 `c86e3a7`（2026-12-01 20:43 台灣時間，使用者同意後 Claude 經 SSH 照第 11 節做）**：
+  - 上傳後伺服器 sha256 相同，包內沒有 `data/mir.db`。
+  - 11.2 停止後備份：`~/mir-db-backups/mir-20261201-124338.db`（integrity ok，reports 1029、activity_log 5124）。
+  - 11.3 換好了：`~/mir-old` 是 `2333602` 版；上一份 `~/mir-old`（`acd3478` 版）改名 `~/mir-old-20261201-124407`。`.env`、`mir.db*`、`auth.db` 搬回。
+  - 11.4 套件裝完；migrate「已經是最新」；啟動 PID 308。
+  - 檢查：公開網址 `/api/health` 200、`/login` 200、`/curate` 200、`/.env` 404、`/docs` 404、`/api/auth/me`、`/api/reports`、`/api/curation/reports`、`/api/curation/export` 401、未登入 `PUT /decision` 401；只有 1 個伺服器；`server.log` 沒有 error。
+- 下一步：使用者在 Mac Safari 試「挑選與歸類」（採用一篇、換分類、匯出 zip）；伺服器 AI key（第 14 節）還沒放。
+- 伺服器上要保留、使用者說可以才刪：`~/mir-old`、`~/mir-old-20261201-124407`、`~/mir-backup-20261129-035103*`、`~/mir-db-backups/`、`~/mir-update.tar.gz`、`~/mir-bundle.tar.gz`。
 
 ## 2026-11-30 s21 前端（完成，還沒部署）
 
