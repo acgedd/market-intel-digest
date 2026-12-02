@@ -83,6 +83,7 @@ config/
   filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
   summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照、加入的 14 家競爭者）
   quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
+  newsletter.toml         s22 電子報設定（四份 prompt 檔名、每份最多篇數、每 24 小時花費上限、本期重點點數、字數上限）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
   db.py                   SQLite：reports、activity_log；log_activity()
@@ -99,6 +100,7 @@ src/mir/
   review.py               產生 output/review_stage1.md（全部摘要與引用數字抽查）
   curation.py             s21：採用／不採用、人工分類（生效值 = 人工值，否則自動值；internal_only 一律 Internal Insight）、修改歷史；adopted_report_ids() 給 s22 用
   export.py               s21：匯出 zip（安全檔名、每篇 .md、metadata.csv；不含全文）
+  newsletter.py           s22：決定每份放哪幾篇（plan_newsletters）、組 Markdown（render_markdown，文字裡的 [ ] * < > 換全形）、Sonnet 產生與數字檢查（generate）、存修改（save_edit）
   topic_names.py          部署用主題名稱檔（只有主題 ID、中文名稱）
   api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT）
     config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
@@ -111,6 +113,7 @@ src/mir/
     routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送
     routes_curate.py      s21：PUT 決定、PUT 分類、單篇狀態與歷史、挑選清單、匯出 zip
     routes_english.py     PUT /api/reports/{id}/english：第一次呼叫 Sonnet 寫英文版並存起來，之後回傳已存的
+    routes_newsletter.py  s22：GET /api/newsletter、PUT /api/newsletter/{key}/generate、PUT /api/newsletter/{key}（key = sales、rd、pm、ceo）
     routes_web.py         正式模式（MIR_WEB_DIST）才掛：前端頁面與 /assets/（明確路由，不用 StaticFiles）
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
     cli.py                python -m mir api／hash-password／fake-activity／migrate
@@ -127,7 +130,7 @@ web/                      階段 2 前端（React、TypeScript、Vite、Tailwind
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
   src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
-  src/pages/              LoginPage、ActivityPage、ReportsPage、ReportDetailPage、CuratePage（s21 挑選與歸類、匯出）、NotOpenPage
+  src/pages/              LoginPage、ActivityPage、ReportsPage、ReportDetailPage、CuratePage（s21 挑選與歸類、匯出）、NewsletterPage（s22 電子報）、NotOpenPage
   src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurationPanel、ReportFilterBar、ExportButton 等
   src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
@@ -201,6 +204,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 篩選與摘要的單次花費上限放各自的 config（篩選 US$1、摘要 US$2）；超過就停止並記錄，等使用者決定。
 - 抽樣執行後還沒摘要的高、中報告 `summary_pending` 為真（待摘要）；之後補摘要用 `python -m mir.summarize`。
 - 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位，讀者優先用 `primary_reader`，其次是 2 分以上的讀者（`summarize.listed_readers`）。
+- 電子報（s22）：只用已採用、可用於電子報、摘要不是「需人工確認」的報告；每份最多 8 篇。放哪幾篇由程式決定，AI 只寫本期重點、為什麼要看、精簡摘要；標題、日期、連結、標示由程式填。沒放進去的每篇都列原因（`newsletter.Excluded`）。AI 寫的數字必須在該篇 `key_numbers` 裡，不通過重寫一次（第一次超過 150 秒就不重寫），仍不通過存起來標「需人工確認」。前端 Markdown 只支援 `newsletterMarkdown.ts` 那幾種格式，預覽用 React 元素畫，不用 `dangerouslySetInnerHTML`。
 - 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。

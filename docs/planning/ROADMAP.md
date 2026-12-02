@@ -1,7 +1,7 @@
 # 開發進度表
 
-最後更新時間：2026-11-30 晚上
-目前在做什麼：s21 前端完成並 merge（main `06d6862`，還沒部署到 Agent37）。伺服器跑 `2333602`（英文摘要），還沒放 AI key。下一步：使用者決定要不要部署 s21、要不要修 s21 剩下的 low；之後 s22 電子報。
+最後更新時間：2026-12-01 晚上
+目前在做什麼：s21 五個 low 修完並部署到 Agent37（`c86e3a7`），伺服器 AI key 已放好，使用者實測挑選與英文版都正常。本機 worktree 與已併入的分支已清。下一步：s22 電子報（先寫計畫給使用者確認）；伺服器舊版要不要刪等使用者決定。
 
 步驟內容依 `docs/planning/PROMPTS_ClaudeCode.html`；產品範圍依 `ROADMAP_市場情資自動化系統_v2.md`。
 
@@ -19,7 +19,7 @@
 | s19 | 最近的報告頁 | 完成 | Claude | `1eb69ae` | 已由 s17 完成（清單 `78f4663`、詳細 `1eb69ae`） |
 | s20 | 上傳頁 | 未開始 | 未指定 | | PDF、PowerPoint、Word 上傳，Confidential 一律拒絕 |
 | s21 | 挑選、歸類、匯出 | 完成 | s21-backend（後端）；s21-front-a、s21-front-b（前端，Sonnet） | `06d6862` | 後端 `a8c2710`；前端 C1 `6108017`、C2/C4 `b23fd49`、C5 `670cc3e`+`9f556e7`、C3/C6 `d695d33`+`c4cedd8`、收尾 `a23b9ac`+`06d6862`。每個檢查點 reviewer 審過（中間兩次 BLOCK 已修）；e2e 在 Chromium、WebKit 下載 zip 檢查資料夾結構通過。剩下的 low 見「上線前加固」（2026-12-01 修完）。2026-12-01 已部署到 Agent37（`c86e3a7`） |
-| s22 | 電子報 | 未開始 | 未指定 | | 四類讀者，只用採用的報告 |
+| s22 | 電子報 | 進行中 | 經理 Claude；worker s22-b1、s22-f1（Sonnet） | | 計畫 `docs/planning/s22_newsletter_plan.md`（使用者 2026-12-01 核准）。F1 完成（`8831d67`、`1d60e7f`，reviewer PASS，修 3 個 low；Vitest 340）。F2 完成（`c53f118`、`1c95c52`，reviewer 第一輪 FAIL 一個 medium（產生四份時其他分頁的修改會被蓋掉）、修後 PASS；Vitest 363）。B1 完成（`8ac775c`、`83c0998`，merge `032d81d`；reviewer 第一輪 FAIL 一個 medium（標題、AI 文字可插入 Markdown 連結，安全檢查也提出），修後 PASS；pytest 1511+1 skip）。B2 完成（`d5f084e`、`8f22f1b`，reviewer PASS，修 5 個 low：`</reports>` 防護、AI 漏寫不放舊摘要、未預期錯誤要記錄、產生期間別處修改不覆蓋、日期用台灣時間；pytest 1563+1 skip）。B3 完成（`c7215a2`、`21cae32`、`692189b`，reviewer PASS，修 2 個 low：太長改中文訊息；重寫時間上限 150 秒、重寫不重試，最壞 270 秒 < 前端 300 秒；pytest 1610+1 skip）。E1 完成（`4646e07`，reviewer PASS）。main `4646e07` 全部測試：pytest 1612、Vitest 363、build、e2e 27+1 skip。程式全部完成；剩實測（花錢，要先問使用者）與部署 |
 | s23 | 設定與排程 | 未開始 | 未指定 | | 設定頁、花費上限、cron、`--retry-failed` |
 | n2 | 全部主題實跑 | 未開始 | 未指定 | | 會花錢，跑前先估費用給使用者確認 |
 | s24 | PWA | 未開始 | 未指定 | | manifest、圖示、service worker |
