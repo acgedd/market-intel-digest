@@ -20,12 +20,16 @@ max_reports_per_reader = 8
 # Counted apart from the English versions of summaries (US$1 a day).
 max_cost_usd_per_day = 2.0
 
-# How many points the AI writes for 「本期重點」, and the longest 「為什麼要看」 and summary per report
-# (characters). Too long or too many: the AI rewrites once, then the newsletter is marked 需人工確認.
+# How many points the AI writes for 「本期重點」, and the length of 「為什麼要看」 and the summary per report
+# (characters). target = what the prompt asks the AI for. max = what the check allows: longer than max
+# (or too many points) makes the AI rewrite once, then the newsletter is marked 需人工確認.
+# Keep max above target: the AI aims at the target and sometimes goes a little over.
 highlights_min = 3
 highlights_max = 5
-why_max_chars = 80
-summary_max_chars = 150
+why_target_chars = 80
+summary_target_chars = 150
+why_max_chars = 100
+summary_max_chars = 220
 
 # Prompt file of each reader.
 [prompts]
