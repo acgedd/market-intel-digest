@@ -1,6 +1,33 @@
 # 目前進度
 
-最後更新：2026-12-02 晚上（s22 本機實測完成，字數改成目標與上限分開 `71f45a0`；還沒部署）
+最後更新：2026-12-02 晚上（「最近的報告」併入「挑選與歸類」`9f50526`，還沒部署）
+
+## 2026-12-02 「最近的報告」併入「挑選與歸類」（完成，未部署）
+
+- 使用者決定：兩頁重疊，「最近的報告」沒什麼用，合併。
+- 做法（worker merge-reports（Sonnet），reviewer 沒有 high／medium，`9f50526`）：
+  - 選單拿掉「最近的報告」。舊網址 `/reports?…` 自動轉到 `/curate?…`，篩選條件保留。
+  - 報告詳細頁網址 `/reports/:id` 不變，「回上一頁」一律回挑選頁（只接受 `/curate`、`/curate?…`）。
+  - 挑選頁每列補上摘要預覽、相關度。找到日期不顯示。
+  - 刪 `ReportsPage.tsx`。e2e 拆成 `report-detail.spec.ts`、`curate-filters.spec.ts`。
+  - 後端 `/api/reports` 清單路由保留（沒有前端呼叫）。
+- 和舊頁的差別：已採用的報告就算是近似重複也照樣顯示（s21 原本的行為，方便改回不採用）。
+- 測試：pytest 1617+1 skip、Vitest 359、build、e2e 31+1 skip。
+- 下一步：使用者說要時，打 `-CodeOnly` 包部署（不需要 migrate）。
+- 小事沒做（reviewer low）：
+  - `ReportFilterBar` 的 `curate` 參數現在一律是 true，可以清掉。
+  - e2e 沒有「未採用的近似重複預設隱藏」的資料。
+
+## 2026-12-02 s22 部署到 Agent37（完成）
+
+- 使用者說「開始部屬 不用問我了 沒人再用」，Claude 經 SSH 照第 11 節做（指令直接從部署文件抽出來執行）。
+- 部署包：`dist\mir-update.tar.gz`，sha256 `e07260ca…e767b`，commit `1ee844d`，193 個檔案；`verify_deploy_bundle.py --browser` 389 項全過。上傳後伺服器 sha256 相同，包內沒有 `data/mir.db`。伺服器上一份更新包改名 `~/mir-update-c86e3a7.tar.gz`。
+- 11.2 停止後備份：`~/mir-db-backups/mir-20261202-121806.db`（integrity ok，reports 1029、activity_log 5136）。
+- 11.3 換好了：`~/mir-old` 是 `c86e3a7` 版；上一份 `~/mir-old`（`2333602` 版）改名 `~/mir-old-20261202-121816`。`.env`（600，有 1 行 `ANTHROPIC_API_KEY`，內容沒看）、`mir.db*`、`auth.db` 搬回。
+- 11.4 套件裝完；migrate 新增 `newsletter_drafts`，升級前備份 `~/mir/data/mir.before-migrate-20261202-121855.db`；啟動 PID 519。伺服器 `config/newsletter.toml` 有新的 `*_target_chars`。
+- 檢查：公開網址 `/api/health`、`/login`、`/newsletter`、`/curate` 200；`/.env`、`/docs`、`/api/newsletter/` 404；`/api/auth/me`、`/api/reports`、`/api/newsletter`、未登入 `PUT /api/newsletter/sales/generate` 401；只有 1 個伺服器；`server.log` 沒有 error。
+- 伺服器上要保留、使用者說可以才刪：`~/mir-old`、`~/mir-old-20261201-124407`、`~/mir-old-20261202-121816`、`~/mir-backup-20261129-035103*`、`~/mir-db-backups/`、`~/mir-update-c86e3a7.tar.gz`、`~/mir-update.tar.gz`、`~/mir-bundle.tar.gz`（磁碟用 22%）。
+- 下一步：使用者在 Mac Safari 試一次電子報：採用幾篇 → 產生四份（伺服器 key，約 US$0.3）→ 修改、儲存 → 複製貼到郵件 → 下載 HTML／Markdown。
 
 ## 2026-12-02 s22 本機實測（完成）
 
