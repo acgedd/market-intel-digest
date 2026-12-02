@@ -26,7 +26,7 @@ def test_report_14_has_a_number_that_is_not_in_its_text():
 
 
 def test_evidence_reports_do_not_change_the_list_counts():
-    """reports.spec.ts counts the 高 and 中 reports."""
+    """curate-filters.spec.ts and report-detail.spec.ts count the 高 and 中 reports."""
     assert {r["relevance_level"] for r in _reports() if r["id"] in (13, 14)} == {"低"}
 
 

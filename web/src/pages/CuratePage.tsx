@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import { Badges } from "../components/Badges";
+import { Badges, RelevanceTag } from "../components/Badges";
 import { CurationControls } from "../components/CurationControls";
 import { ExportButton } from "../components/ExportButton";
 import { Pager } from "../components/Pager";
@@ -488,6 +488,7 @@ function CurateRow({
           {item.title || `（沒有標題）#${item.id}`}
         </Link>
         <p className="mt-1 text-xs text-slate-600">{meta.join(" · ") || "—"}</p>
+        {item.summary_preview && <p className="mt-1 text-xs text-slate-600">{item.summary_preview}</p>}
         {item.warnings.map((w, i) => (
           <p key={`${i}-${w}`} className="mt-1 text-xs text-orange-700">
             {w}
@@ -495,6 +496,9 @@ function CurateRow({
         ))}
       </td>
       <td className="px-3 py-2">
+        <div className="mb-1">
+          <RelevanceTag level={item.relevance_level} />
+        </div>
         <Badges badges={curationBadges(item)} />
       </td>
       <td className="whitespace-nowrap px-3 py-2" data-testid="reader-scores">

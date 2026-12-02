@@ -1,5 +1,5 @@
 /**
- * Filters of the 挑選與歸類 page (/curate): the 「最近的報告」 filters (reportFilters.ts, unchanged)
+ * Filters of the 挑選與歸類 page (/curate): the base filters (reportFilters.ts, unchanged; the old 「最近的報告」 page used only these)
  * plus `decision` and `library`. URL and API query reuse the base functions, so the shared
  * parts cannot drift apart. Values that do not look right are ignored.
  */

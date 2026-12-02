@@ -16,17 +16,12 @@ type DetailState =
   | { status: "missing" }
   | { status: "error"; message: string };
 
-/** Where "back" goes: the report list or the 挑選與歸類 list the user came from (with its filters), else /reports. */
+/** Where "back" goes: the 挑選與歸類 list the user came from (with its filters), else /curate. */
 export function backTarget(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
-  if (typeof from !== "string" || from.startsWith("//")) return "/reports";
-  if (from === "/reports" || from.startsWith("/reports?") || from.startsWith("/reports/")) return from;
+  if (typeof from !== "string" || from.startsWith("//")) return "/curate";
   if (from === "/curate" || from.startsWith("/curate?")) return from;
-  return "/reports";
-}
-
-function backLabel(target: string): string {
-  return target === "/curate" || target.startsWith("/curate?") ? "← 回到挑選與歸類" : "← 回到報告清單";
+  return "/curate";
 }
 
 export default function ReportDetailPage() {
@@ -58,14 +53,14 @@ export default function ReportDetailPage() {
   return (
     <section className="max-w-5xl">
       <Link to={back} className="text-sm text-sky-700 underline">
-        {backLabel(back)}
+        ← 回到挑選與歸類
       </Link>
       <div className="mt-3">
         {state.status === "loading" && <LoadingBlock rows={4} label="報告載入中…" />}
         {state.status === "missing" && (
           <EmptyState title={`找不到這篇報告（#${id}）`}>
-            <Link to="/reports" className="text-sky-700 underline">
-              回到報告清單
+            <Link to="/curate" className="text-sky-700 underline">
+              回到挑選與歸類
             </Link>
           </EmptyState>
         )}

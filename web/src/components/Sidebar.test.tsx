@@ -21,17 +21,17 @@ function renderAt(path: string) {
 }
 
 describe("Sidebar", () => {
-  it("lists exactly the six menu items in order, without 匯出", () => {
-    expect(NAV_ITEMS.map((i) => i.label)).toEqual(["即時動態", "最近的報告", "上傳", "挑選與歸類", "電子報", "設定"]);
+  it("lists exactly the five menu items in order, without 匯出", () => {
+    expect(NAV_ITEMS.map((i) => i.label)).toEqual(["即時動態", "上傳", "挑選與歸類", "電子報", "設定"]);
   });
 
   it("open items are links; not-open items are not links and do nothing when clicked", async () => {
     renderAt("/activity");
     expect(screen.getByRole("link", { name: "即時動態" })).toHaveAttribute("href", "/activity");
-    expect(screen.getByRole("link", { name: "最近的報告" })).toHaveAttribute("href", "/reports");
+    expect(screen.queryByRole("link", { name: "最近的報告" })).toBeNull();
     expect(screen.getByRole("link", { name: "挑選與歸類" })).toHaveAttribute("href", "/curate");
     expect(screen.getByRole("link", { name: "電子報" })).toHaveAttribute("href", "/newsletter");
-    expect(screen.getAllByRole("link")).toHaveLength(4);
+    expect(screen.getAllByRole("link")).toHaveLength(3);
     for (const label of ["上傳", "設定"]) {
       expect(screen.queryByRole("link", { name: new RegExp(label) })).toBeNull();
     }

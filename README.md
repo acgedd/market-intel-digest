@@ -82,7 +82,7 @@ py -3.14 -m venv .venv
 
 ## 前端儀表板（階段 2，s17）
 
-React、TypeScript、Vite、Tailwind CSS，放在 `web/`。目前有登入、即時動態、最近的報告、報告詳細；上傳、挑選與歸類、電子報、設定在選單上顯示「尚未開放」。計畫與決定：`docs/planning/stage2_frontend_plan.md`。需要 Node.js 24 以上。
+React、TypeScript、Vite、Tailwind CSS，放在 `web/`。目前有登入、即時動態、挑選與歸類（含報告清單、採用與分類、匯出）、報告詳細、電子報；上傳、設定在選單上顯示「尚未開放」。計畫與決定：`docs/planning/stage2_frontend_plan.md`。需要 Node.js 24 以上。
 
 ```powershell
 cd web

@@ -51,7 +51,7 @@ describe("parseCurateFilters", () => {
     expect(parseCurateFilters(sp("library=public source")).library).toBeNull();
   });
 
-  it("the ordinary part is parsed exactly like 「最近的報告」", () => {
+  it("the ordinary part is parsed exactly like the base parseFilters", () => {
     const q = "topic=CP-02&source=example.com&reader=PM&from=2026-01-01&summarized=no&page=4&relevance=any";
     const { decision, library, ...rest } = parseCurateFilters(sp(q));
     expect(decision).toBeNull();
@@ -107,17 +107,17 @@ describe("curate URL and API query", () => {
   });
 });
 
-describe("「最近的報告」is not touched", () => {
-  it("the plain functions ignore decision and library, so the old page can never send them", () => {
+describe("the base reportFilters.ts functions are not touched", () => {
+  it("the plain functions ignore decision and library, so they can never leak into a base-only URL or API query", () => {
     const f = { ...DEFAULT_CURATE_FILTERS, decision: "adopted" as const, library: "Internal Insight" as const };
-    // the old URL and API query are built from the fields they know (reportFilters.ts does not read the extras)
+    // the base URL and API query are built from the fields they know (reportFilters.ts does not read the extras)
     expect(toSearchParams(f).has("decision")).toBe(false);
     expect(toSearchParams(f).has("library")).toBe(false);
     expect(new URLSearchParams(toApiQuery(f)).has("decision")).toBe(false);
     expect(new URLSearchParams(toApiQuery(f)).has("library")).toBe(false);
   });
 
-  it("parseFilters of an /reports URL with decision or library gives the old shape only", () => {
+  it("parseFilters of a URL with decision or library gives the base shape only", () => {
     const f = parseFilters(sp("decision=adopted&library=Public+source"));
     expect(f).toEqual(DEFAULT_FILTERS);
     expect("decision" in f).toBe(false);

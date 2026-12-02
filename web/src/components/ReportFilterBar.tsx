@@ -23,14 +23,14 @@ interface Props {
   onClear: () => void;
   /**
    * The 挑選與歸類 page: also show 決定 and 文件庫 (the page keeps them in `filters.decision` and
-   * `filters.library`). Left out, the bar is exactly the one of 「最近的報告」.
+   * `filters.library`). Left out, the bar has only the base filters of reportFilters.ts.
    */
   curate?: boolean;
   /** Label of the category filter (the curation page calls it 子資料夾). */
   categoryLabel?: string;
 }
 
-/** The filter bar shared by 「最近的報告」 and 「挑選與歸類」. */
+/** The filter bar of 「挑選與歸類」 (`curate`); without `curate` it shows only the base filters. */
 export function ReportFilterBar({
   filters,
   options,
