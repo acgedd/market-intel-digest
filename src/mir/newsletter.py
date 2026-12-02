@@ -471,7 +471,8 @@ def build_prompt(reader: str, planned: list[Report], plan: Plan, settings: Newsl
         reports="\n\n".join(_report_block(r, reader, plan.scores[(reader, r.id)]) for r in planned),
         title_list=_id_list([r.id for r in planned]),
         highlights_min=str(settings.highlights_min), highlights_max=str(settings.highlights_max),
-        why_max=str(settings.why_max_chars), summary_max=str(settings.summary_max_chars),
+        # the prompt gets the target; check_output uses the (wider) max
+        why_max=str(settings.why_target_chars), summary_max=str(settings.summary_target_chars),
         banned="、".join(f"「{p}」" for p in banned))
 
 

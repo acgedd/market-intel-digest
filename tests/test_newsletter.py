@@ -359,7 +359,8 @@ def test_config_file_loads():
     assert s.max_reports_per_reader == 8
     assert (s.highlights_min, s.highlights_max) == (3, 5)
     assert s.max_cost_usd_per_day == 2.0 and s.effort == "medium" and s.max_output_tokens == 16000
-    assert (s.why_max_chars, s.summary_max_chars) == (80, 150)
+    assert (s.why_target_chars, s.summary_target_chars) == (80, 150)
+    assert (s.why_max_chars, s.summary_max_chars) == (100, 220)
     assert s.input_prompt == "newsletter_v1_input" and s.retry_prompt == "newsletter_v1_retry"
 
 
@@ -380,7 +381,10 @@ def test_bad_config_names_key(tmp_path):
     ("effort = \"medium\"", "effort = \"max\"", "effort"),
     ("highlights_min = 3", "highlights_min = 9", "highlights_min"),
     ("max_cost_usd_per_day = 2.0", "max_cost_usd_per_day = 0", "max_cost_usd_per_day"),
-    ("why_max_chars = 80", "why_max_chars = 0", "why_max_chars"),
+    ("why_max_chars = 100", "why_max_chars = 0", "why_max_chars"),
+    ("summary_max_chars = 220", "summary_max_chars = 0", "summary_max_chars"),
+    ("why_target_chars = 80", "why_target_chars = 0", "why_target_chars"),
+    ("summary_target_chars = 150", "summary_target_chars = 0", "summary_target_chars"),
     ("\"PM\" = \"newsletter_pm_v1\"", "", "PM"),
     ("\"PM\" = \"newsletter_pm_v1\"", "\"PM\" = \"../x\"", "PM"),
     ("input_prompt = \"newsletter_v1_input\"", "input_prompt = \"a b\"", "input_prompt"),
@@ -393,6 +397,20 @@ def test_bad_config_values(tmp_path, old, new, key):
     with pytest.raises(SettingsError) as err:
         load_newsletter_settings(path)
     assert key in str(err.value)
+
+
+@pytest.mark.parametrize("old,new,keys", [
+    ("why_target_chars = 80", "why_target_chars = 120", ("why_target_chars", "why_max_chars")),
+    ("summary_target_chars = 150", "summary_target_chars = 300", ("summary_target_chars", "summary_max_chars")),
+])
+def test_target_above_max_is_rejected(tmp_path, old, new, keys):
+    path = tmp_path / "newsletter.toml"
+    text = good_config()
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(SettingsError) as err:
+        load_newsletter_settings(path)
+    assert "newsletter.toml" in str(err.value) and all(k in str(err.value) for k in keys)
 
 
 def test_missing_config_file(tmp_path):
@@ -762,13 +780,21 @@ def test_highlight_number_checked_against_all_reports(engine):
 def test_highlight_count_and_lengths_and_banned_phrases(engine):
     add(engine, 1)
     phrase = BANNED[0]
-    bad = answer(highlights=["只有一點"], whys={1: f"{phrase}，所以要看。" + "字" * 80}, summary="摘" * 151)
+    bad = answer(highlights=["只有一點"], whys={1: f"{phrase}，所以要看。" + "字" * 100}, summary="摘" * 221)
     generate(engine, "rd", FakeClient(bad, bad))
     note = draft(engine).check_note
     assert "本期重點要 3–5 點，回答 1 點" in note
-    assert "#1 為什麼要看超過 80 字" in note
-    assert "#1 摘要超過 150 字" in note
+    assert "#1 為什麼要看超過 100 字" in note
+    assert "#1 摘要超過 220 字" in note
     assert f"#1 為什麼要看用了禁用說法「{phrase}」" in note
+
+
+def test_length_between_target_and_max_is_ok(engine):
+    add(engine, 1)
+    why, summary = "字" * 90, "摘" * 200            # above the targets (80 / 150), within the limits (100 / 220)
+    client = FakeClient(answer(why=why, summary=summary))
+    generate(engine, "rd", client)
+    assert draft(engine).check == "ok" and len(client.calls) == 1
 
 
 def test_banned_phrase_in_why_is_a_problem(engine):
@@ -942,6 +968,7 @@ def test_prompt_has_reports_scores_reasons_and_limits(engine):
     assert "研發 的理由" in prompt and "要點甲" in prompt and "12.5%" in prompt and "grew 12.5%" in prompt
     assert "$" not in prompt
     assert "不超過 80 個字" in prompt and "不超過 150 個字" in prompt and "3 到 5 點" in prompt
+    assert "100 個字" not in prompt and "220 個字" not in prompt      # the prompt gets the target, not the max
     assert BANNED[0] in prompt and "1、2" in prompt
 
 

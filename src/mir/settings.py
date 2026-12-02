@@ -365,7 +365,9 @@ class NewsletterSettings:
     max_cost_usd_per_day: float      # all newsletters together, over the last 24 hours
     highlights_min: int
     highlights_max: int
-    why_max_chars: int
+    why_target_chars: int            # length the prompt asks the AI for
+    summary_target_chars: int
+    why_max_chars: int               # length the check allows before a rewrite / 需人工確認
     summary_max_chars: int
 
 
@@ -406,6 +408,11 @@ def load_newsletter_settings(path: str | Path = NEWSLETTER_SETTINGS_PATH) -> New
     highlights_max = _at_least(data, "highlights_max", 1, path)
     if highlights_min > highlights_max:
         raise SettingsError(f"{path.name}：highlights_min 不能大於 highlights_max")
+    lengths = {key: _at_least(data, key, 1, path) for key in (
+        "why_target_chars", "summary_target_chars", "why_max_chars", "summary_max_chars")}
+    for name in ("why", "summary"):
+        if lengths[f"{name}_target_chars"] > lengths[f"{name}_max_chars"]:
+            raise SettingsError(f"{path.name}：{name}_target_chars 不能大於 {name}_max_chars")
     return NewsletterSettings(
         prompts=prompts,
         input_prompt=_file_name(data.get("input_prompt"), "input_prompt", path),
@@ -416,6 +423,8 @@ def load_newsletter_settings(path: str | Path = NEWSLETTER_SETTINGS_PATH) -> New
         max_cost_usd_per_day=_positive(data, "max_cost_usd_per_day", path),
         highlights_min=highlights_min,
         highlights_max=highlights_max,
-        why_max_chars=_at_least(data, "why_max_chars", 1, path),
-        summary_max_chars=_at_least(data, "summary_max_chars", 1, path),
+        why_target_chars=lengths["why_target_chars"],
+        summary_target_chars=lengths["summary_target_chars"],
+        why_max_chars=lengths["why_max_chars"],
+        summary_max_chars=lengths["summary_max_chars"],
     )

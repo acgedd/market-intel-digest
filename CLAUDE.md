@@ -83,7 +83,7 @@ config/
   filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
   summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照、加入的 14 家競爭者）
   quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
-  newsletter.toml         s22 電子報設定（四份 prompt 檔名、每份最多篇數、每 24 小時花費上限、本期重點點數、字數上限）
+  newsletter.toml         s22 電子報設定（四份 prompt 檔名、每份最多篇數、每 24 小時花費上限、本期重點點數、目標字數（給 AI）與字數上限（檢查用））
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
   db.py                   SQLite：reports、activity_log；log_activity()
