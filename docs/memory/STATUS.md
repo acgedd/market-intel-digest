@@ -1,6 +1,27 @@
 # 目前進度
 
-最後更新：2026-12-01 晚上（s21 五個 low 修完，main `c06d270`，部署進行中）
+最後更新：2026-12-01 晚上（s21 已部署到 Agent37 `c86e3a7`，使用者實測通過；本機 worktree 已清）
+
+## 2026-12-01～02 s22 電子報（程式完成，還沒實測、還沒部署）
+
+- 計畫：`docs/planning/s22_newsletter_plan.md`（使用者 2026-12-01 核准；4 個決定見 DECISIONS）。經理 Claude；worker 全用 Sonnet；每個 task 唯讀 reviewer。
+- main 到 `4646e07`（還沒 push）：F1 `8831d67`、`1d60e7f`；F2 `c53f118`、`1c95c52`；B1 `8ac775c`、`83c0998`（merge `032d81d`）；B2 `d5f084e`、`8f22f1b`；B3 `c7215a2`、`21cae32`、`692189b`；E1 `4646e07`。
+- 審查：F2 第一輪 FAIL（產生四份時其他分頁的修改會被蓋掉）修後 PASS；B1 第一輪 FAIL（網頁標題、AI 文字可插入 Markdown 連結，自動安全檢查也提出）修後 PASS；其餘 PASS，low 大多已修。
+- 功能：選單「電子報」`/newsletter`；程式決定每份放哪幾篇（最多 8 篇），AI 只寫重點、為什麼要看、精簡摘要；數字只准用該篇 `key_numbers`，不通過重寫一次，仍不通過標「需人工確認」；修改存伺服器（衝突 409）；帶格式複製、下載 HTML／Markdown；「未放入」清單列原因。新表 `newsletter_drafts`（伺服器更新時 11.4 的 migrate 會建）。新設定 `config/newsletter.toml`（每 24 小時 US$2）。
+- 測試（main `4646e07`）：pytest 1612、Vitest 363、build、e2e 27+1 skip。commit 內容掃描：沒有 key 字樣、沒有 .env／.db／data／output。
+- e2e 後端環境變數強制 `ANTHROPIC_API_KEY=""`，e2e 永遠不會呼叫 Claude。
+- 沒做（low，不影響使用）：左側選單換頁不提醒沒存的修改（只有關閉／重新整理會提醒）；e2e 沒測 HTML 下載（單元測試有）；一個「產生失敗後分頁恢復可編輯」的測試斷言。
+- 下一步（等使用者決定）：
+  1. 本機實測：資料庫複本採用約 10 篇，產生四份，約 US$0.3–0.5（用本機 `.env` 的 key）；對照完成標準：四份角度明顯不同、只出現採用的報告、數字檢查通過；結果放 `docs/evidence/`。
+  2. commit 文件、push。
+  3. 部署到 Agent37（`-CodeOnly` 包 → `verify_deploy_bundle.py --browser` → 第 11 節；連線前先問）。
+  4. 清掉這次的 worktree（`.claude/worktrees/` 底下 s22 的 6 個）。
+
+## 2026-12-01 本機清理
+
+- 使用者同意後清掉 10 個 worktree：`.claude/worktrees/` 底下 6 個（含被鎖住的 `agent-a0c162a4b54aa6b12`）、`../mir-deploy`、`../mir-review`、`../mir-s21`、`../mir-s21-int`。刪之前確認：每個都已併入 main、沒有未 commit 的修改；被忽略的檔只有 `.claude/settings.local.json`。
+- 也刪了 19 個已併入 main 的本機分支（`git branch -d`）。現在只剩 `main`，GitHub 上的分支沒動。
+- 還在等使用者決定：s22 電子報計畫；伺服器舊版要不要刪（見下方清單）。
 
 ## 2026-12-01 s21 五個 low 修正
 
