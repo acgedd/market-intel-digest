@@ -144,7 +144,7 @@ PUT /api/newsletter/{key}           body {"markdown": str, "updated_at": str} �
   - `render_markdown(reader: str, issue_date: date, highlights: list[str], items: list[tuple[Report, str, str]]) -> str`（items 是 (報告, why, summary)，照分配順序）
   - `reader_state(session, reader: str, plan: Plan) -> dict`（ReaderState JSON；Task B3 用）
 
-設定值：`max_reports_per_reader = 8`、`max_cost_usd_per_day = 2.0`、`effort = "medium"`、`max_output_tokens = 16000`、`highlights_min = 3`、`highlights_max = 5`、`why_max_chars = 80`、`summary_max_chars = 150`；prompts `業務 = "newsletter_sales_v1"`、`研發 = "newsletter_rd_v1"`、`PM = "newsletter_pm_v1"`、`主管 = "newsletter_ceo_v1"`。
+設定值：`max_reports_per_reader = 8`、`max_cost_usd_per_day = 2.0`、`effort = "medium"`、`max_output_tokens = 16000`、`highlights_min = 3`、`highlights_max = 5`、`why_max_chars = 80`、`summary_max_chars = 150`（2026-12-02 實測後改為：給 AI 的目標 `why_target_chars = 80`、`summary_target_chars = 150`，檢查上限 `why_max_chars = 100`、`summary_max_chars = 220`，見 DECISIONS）；prompts `業務 = "newsletter_sales_v1"`、`研發 = "newsletter_rd_v1"`、`PM = "newsletter_pm_v1"`、`主管 = "newsletter_ceo_v1"`。
 
 排序規則（每位讀者）：分數 3 且 `primary_reader == reader` → 分數 3 → 分數 2（含 None）；同級依 `published_at` 新到舊（None 排最後），再依 id 小到大。取前 `max_reports_per_reader` 篇。
 

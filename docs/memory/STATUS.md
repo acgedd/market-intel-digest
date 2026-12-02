@@ -1,8 +1,17 @@
 # 目前進度
 
-最後更新：2026-12-01 晚上（s21 已部署到 Agent37 `c86e3a7`，使用者實測通過；本機 worktree 已清）
+最後更新：2026-12-02 晚上（s22 本機實測完成，字數改成目標與上限分開 `71f45a0`；還沒部署）
 
-## 2026-12-01～02 s22 電子報（程式完成，還沒實測、還沒部署）
+## 2026-12-02 s22 本機實測（完成）
+
+- 證據：`docs/evidence/s22_newsletter_live/README.md`（三次結果與四份電子報）。`mir.db` 複本（暫存資料夾），採用 10 篇，四份各 5–8 篇。三次共 8+8+7 次 AI 呼叫，花費 US$0.8564（使用者每次都同意）。
+- 完成標準：四份角度明顯不同（通過）；只出現採用的報告（通過）；數字檢查有效（第 3 次重寫時 AI 加了 2 個關鍵數據裡沒有的數字，被擋下標「需人工確認」）。
+- 字數：第 1 次（上限 80／150）四份都只因稍微超字被標紅；放寬到 100／220 後 AI 跟著寫長。使用者決定「目標和上限分開」：AI 指示寫 why 80、摘要 150，檢查上限 100、220（`71f45a0`，worker Sonnet，reviewer PASS，pytest 1617 passed 1 skipped）。第 3 次業務、主管通過；研發、PM 因 #113（數字密集的 SBOM 報告）摘要超過 220 字和上面 2 個數字被標「需人工確認」。
+- reviewer low（沒改）：retry prompt 寫「上限內」，實際給的是目標（比上限嚴，不影響）；伺服器的 `config/newsletter.toml` 要跟程式一起更新，否則啟動時報缺 `why_target_chars`（部署包本來就含 config）。
+- worktree 與審查員都已關掉；本機只剩 `main`。
+- 下一步（等使用者決定）：commit 實測證據與文件、push；部署到 Agent37（`-CodeOnly` 包 → `verify_deploy_bundle.py --browser` → 第 11 節；連線前先問）。
+
+## 2026-12-01～02 s22 電子報（程式完成；2026-12-02 已實測，見上一節）
 
 - 計畫：`docs/planning/s22_newsletter_plan.md`（使用者 2026-12-01 核准；4 個決定見 DECISIONS）。經理 Claude；worker 全用 Sonnet；每個 task 唯讀 reviewer。
 - main 到 `4646e07`（還沒 push）：F1 `8831d67`、`1d60e7f`；F2 `c53f118`、`1c95c52`；B1 `8ac775c`、`83c0998`（merge `032d81d`）；B2 `d5f084e`、`8f22f1b`；B3 `c7215a2`、`21cae32`、`692189b`；E1 `4646e07`。
@@ -11,11 +20,7 @@
 - 測試（main `4646e07`）：pytest 1612、Vitest 363、build、e2e 27+1 skip。commit 內容掃描：沒有 key 字樣、沒有 .env／.db／data／output。
 - e2e 後端環境變數強制 `ANTHROPIC_API_KEY=""`，e2e 永遠不會呼叫 Claude。
 - 沒做（low，不影響使用）：左側選單換頁不提醒沒存的修改（只有關閉／重新整理會提醒）；e2e 沒測 HTML 下載（單元測試有）；一個「產生失敗後分頁恢復可編輯」的測試斷言。
-- 下一步（等使用者決定）：
-  1. 本機實測：資料庫複本採用約 10 篇，產生四份，約 US$0.3–0.5（用本機 `.env` 的 key）；對照完成標準：四份角度明顯不同、只出現採用的報告、數字檢查通過；結果放 `docs/evidence/`。
-  2. commit 文件、push。
-  3. 部署到 Agent37（`-CodeOnly` 包 → `verify_deploy_bundle.py --browser` → 第 11 節；連線前先問）。
-  4. 清掉這次的 worktree（`.claude/worktrees/` 底下 s22 的 6 個）。
+- 2026-12-02：文件已 commit 並 push（`f348166`）；6 個 worktree 和分支已清；本機實測完成（見上一節）。
 
 ## 2026-12-01 本機清理
 
