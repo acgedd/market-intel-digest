@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Route, Routes, useLocation } from "react-router";
 import Layout from "./components/Layout";
 import RequireAuth from "./components/RequireAuth";
 import { AuthProvider } from "./lib/auth";
@@ -10,7 +10,12 @@ import NewsletterPage from "./pages/NewsletterPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import NotOpenPage from "./pages/NotOpenPage";
 import ReportDetailPage from "./pages/ReportDetailPage";
-import ReportsPage from "./pages/ReportsPage";
+
+/** The old report list page is gone: /reports goes to /curate and keeps the filters in the address. */
+function ReportsRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: "/curate", search }} replace />;
+}
 
 export default function App() {
   return (
@@ -26,7 +31,7 @@ export default function App() {
         >
           <Route index element={<Navigate to="/activity" replace />} />
           <Route path="activity" element={<ActivityPage />} />
-          <Route path="reports" element={<ReportsPage />} />
+          <Route path="reports" element={<ReportsRedirect />} />
           <Route path="curate" element={<CuratePage />} />
           <Route path="newsletter" element={<NewsletterPage />} />
           <Route path="reports/:id" element={<ReportDetailPage />} />

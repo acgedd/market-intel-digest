@@ -59,6 +59,35 @@ describe("CuratePage (list)", () => {
     expect(await screen.findByRole("option", { name: "MT-08 工業交換器市場" })).toBeInTheDocument();
   });
 
+  it("a row shows the summary preview and the relevance tag", async () => {
+    setup(() =>
+      json(200, curationPage([curationItem(1, { title: "第一篇", summary_preview: "這是摘要開頭", relevance_level: "高" })])),
+    );
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    expect(within(row).getByText("這是摘要開頭")).toBeInTheDocument();
+    expect(within(row).getByText("高")).toBeInTheDocument();
+  });
+
+  it("a row with no summary shows no empty preview and an unfiltered report is tagged 未篩選", async () => {
+    setup(() => json(200, curationPage([curationItem(1, { summary_preview: null, relevance_level: null })])));
+    renderApp("/curate");
+    const row = await screen.findByTestId("curate-row");
+    expect(within(row).getByText("未篩選")).toBeInTheDocument();
+    expect(within(row).queryByText("摘要開頭")).toBeNull();
+  });
+
+  it("the old /reports address goes to /curate and keeps the filters", async () => {
+    const calls = setup(() => json(200, curationPage([curationItem(1)])));
+    renderApp("/reports?relevance=低");
+    await screen.findAllByTestId("curate-row");
+    expect(screen.getByTestId("where")).toHaveTextContent("/curate?relevance=");
+    expect(screen.getByTestId("where")).not.toHaveTextContent("/reports");
+    expect(listCalls(calls)[0].url.searchParams.getAll("relevance")).toEqual(["低"]);
+    expect(screen.getByLabelText("相關度：低")).toBeChecked();
+    expect(screen.getByLabelText("相關度：高")).not.toBeChecked();
+  });
+
   it("the sidebar has the menu item and it is open", async () => {
     setup(() => json(200, curationPage([curationItem(1)])));
     renderApp("/curate");
@@ -610,7 +639,8 @@ describe("CuratePage (saving in the rows)", () => {
     const notice = await screen.findByTestId("app-notice");
     expect(notice).toHaveTextContent("報告 #20 儲存失敗：系統忙碌");
     // the notice is app-wide: it is still there on another page of the app
-    await userEvent.click(screen.getByRole("link", { name: "最近的報告" }));
+    await userEvent.click(screen.getByRole("link", { name: "電子報" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/newsletter");
     expect(screen.getByTestId("app-notice")).toBeInTheDocument();
   });
 });

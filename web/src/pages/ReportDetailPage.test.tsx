@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ME, installFetch, json, type FakeHandler } from "../test/fakeFetch";
 import { renderApp } from "../test/renderApp";
-import { OPTIONS, curation, detail, listItem, page } from "../test/samples";
+import { OPTIONS, curation, curationItem, curationPage, detail } from "../test/samples";
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -22,7 +22,7 @@ function setup(handler: FakeHandler) {
     ...CURATION_ROUTES,
     "GET /api/auth/me": () => json(200, ME),
     "GET /api/reports/filters": () => json(200, OPTIONS),
-    "GET /api/reports": () => json(200, page([listItem(1, { title: "第一篇" })])),
+    "GET /api/curation/reports": () => json(200, curationPage([curationItem(1, { title: "第一篇" })])),
     "GET /api/reports/1": handler,
     "GET /api/reports/2": handler,
   });
@@ -138,6 +138,7 @@ describe("ReportDetailPage", () => {
     setup(() => json(404, { detail: "找不到這篇報告" }));
     renderApp("/reports/2");
     expect(await screen.findByTestId("empty")).toHaveTextContent("找不到這篇報告（#2）");
+    expect(screen.getByRole("link", { name: "回到挑選與歸類" })).toHaveAttribute("href", "/curate");
   });
 
   it("a bad id is not sent to the API", async () => {
@@ -157,13 +158,13 @@ describe("ReportDetailPage", () => {
     expect(await screen.findByTestId("number-evidence")).toBeInTheDocument();
   });
 
-  it("back link returns to the filtered list", async () => {
+  it("back link returns to the filtered curate list", async () => {
     setup(() => json(200, detail(1)));
-    renderApp("/reports?category=Competitors");
+    renderApp("/curate?category=Competitors");
     await userEvent.click(await screen.findByRole("link", { name: "第一篇" }));
     await screen.findByTestId("number-evidence");
-    await userEvent.click(screen.getByRole("link", { name: "← 回到報告清單" }));
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/reports?category=Competitors"));
+    await userEvent.click(screen.getByRole("link", { name: "← 回到挑選與歸類" }));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/curate?category=Competitors"));
   });
 });
 
@@ -240,15 +241,15 @@ describe("ReportDetailPage English version", () => {
 });
 
 describe("ReportDetailPage language switch and back link", () => {
-  it("switching language keeps the way back to the filtered list", async () => {
+  it("switching language keeps the way back to the filtered curate list", async () => {
     setup(() => json(200, detail(1)));
-    renderApp("/reports?category=Competitors");
+    renderApp("/curate?category=Competitors");
     await userEvent.click(await screen.findByRole("link", { name: "第一篇" }));
     await screen.findByTestId("number-evidence");
     await userEvent.click(screen.getByRole("button", { name: "English" }));
     await userEvent.click(screen.getByRole("button", { name: "中文" }));
-    await userEvent.click(screen.getByRole("link", { name: "← 回到報告清單" }));
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/reports?category=Competitors"));
+    await userEvent.click(screen.getByRole("link", { name: "← 回到挑選與歸類" }));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/curate?category=Competitors"));
   });
 });
 

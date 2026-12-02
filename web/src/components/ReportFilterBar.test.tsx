@@ -24,7 +24,7 @@ function renderBar(props: Partial<Parameters<typeof ReportFilterBar>[0]> = {}) {
   return { onChange, onClear, rerender: (extra: Partial<Parameters<typeof ReportFilterBar>[0]>) => rerender(element(extra)) };
 }
 
-describe("ReportFilterBar (ordinary, as on 「最近的報告」)", () => {
+describe("ReportFilterBar (ordinary, without curate)", () => {
   it("has no 決定 or 文件庫 filter, and the category filter is called 類別", () => {
     renderBar();
     expect(screen.queryByLabelText("決定")).toBeNull();

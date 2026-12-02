@@ -31,7 +31,7 @@ function setup(activity: FakeHandler) {
     "GET /api/activity": activity,
     "GET /api/reports/filters": () =>
       json(200, { topics: [], sources: [], categories: [], readers: [], relevance_levels: [], warning: null }),
-    "GET /api/reports": () => json(200, { items: [], page: 1, page_size: 20, total: 0 }),
+    "GET /api/curation/reports": () => json(200, { items: [], page: 1, page_size: 20, total: 0, adopted_total: 0 }),
   });
 }
 
@@ -150,7 +150,7 @@ describe("ActivityPage", () => {
     renderApp("/activity");
     await waitFor(() => expect(rowsOf()).toHaveLength(1));
     const es = FakeEventSource.last();
-    await userEvent.click(screen.getByRole("link", { name: "最近的報告" }));
+    await userEvent.click(screen.getByRole("link", { name: "挑選與歸類" }));
     await waitFor(() => expect(es.closed).toBe(true));
   });
 });
