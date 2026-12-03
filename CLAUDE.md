@@ -20,6 +20,7 @@
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
 - 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
+- s23 設定與排程計畫（使用者 2026-12-03 的 5 個決定；最後有完成紀錄）：`docs/planning/s23_schedule_plan.md`
 - 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
@@ -83,11 +84,12 @@ config/
   filter.toml             篩選設定（送 AI 的長度上限、單次花費上限、prompt 版本）
   summarize.toml          摘要設定（輸入上限、effort、花費上限、SharePoint 子資料夾對照、加入的 14 家競爭者）
   quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
+  schedule.toml           s23 排程預設（時區、預設關閉、每週一 03:00、每月 AI 上限 US$10、每次搜尋與花費上限、預設主題 P1、擷取重試次數）；設定頁存的值蓋過它
   newsletter.toml         s22 電子報設定（四份 prompt 檔名、每份最多篇數、每 24 小時花費上限、本期重點點數、目標字數（給 AI）與字數上限（檢查用））
 src/mir/
-  keywords.py             讀關鍵字清單 Excel（含查詢組合規則）
-  db.py                   SQLite：reports、activity_log；log_activity()
-  llm.py                  唯一呼叫 Claude 的地方：call_haiku()、call_sonnet()
+  keywords.py             讀關鍵字清單 Excel（含查詢組合規則）；s23：轉成 keywords.json（write_keyword_json）與讀回；load_pipeline_keywords() 有 MIR_KEYWORDS 就讀 JSON，否則讀 Excel
+  db.py                   SQLite：reports、activity_log、s21／s22／s23 的表（app_settings、scheduled_runs 等）；log_activity()
+  llm.py                  唯一呼叫 Claude 的地方：call_haiku()、call_sonnet()；每次呼叫前檢查每月 AI 花費上限（超過丟 MonthlyBudgetExceeded）
   prompts/                prompt 檔（*.md）與 load_prompt()
   settings.py             讀 config/*.toml
   search.py               Tavily 搜尋、網址正規化去重、標記排除網域的舊資料
@@ -102,7 +104,11 @@ src/mir/
   export.py               s21：匯出 zip（安全檔名、每篇 .md、metadata.csv；不含全文）
   newsletter.py           s22：決定每份放哪幾篇（plan_newsletters）、組 Markdown（render_markdown，文字裡的 [ ] * < > 換全形）、Sonnet 產生與數字檢查（generate）、存修改（save_edit）
   topic_names.py          部署用主題名稱檔（只有主題 ID、中文名稱）
-  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT）
+  app_settings.py         s23：設定表 app_settings 的讀寫（排程、上限、主題開關）；effective_topics() 決定這次蒐集哪些主題
+  budget.py               s23：本月 AI 花費（只算 source 是 claude- 開頭的紀錄）與每月上限；llm.py 每次呼叫前檢查
+  scheduler.py            s23：時間點計算、SchedulerLoop 背景執行緒、start_run、reap_stale、spawn_scheduled_run
+  scheduled_run.py        s23：python -m mir scheduled-run --row N（排程或立即執行開的子程序；整條流程加重試）
+  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT、s22 電子報的兩個 PUT、s23 設定的兩個 PUT（PUT /api/settings、PUT /api/settings/run-now））
     config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
     database.py           開報告資料庫（MIR_DB_PATH），檢查結構（缺 s21 的表要先 migrate）、拒絕 data/backups/；寫入專用 engine
     passwords.py          內建 scrypt 密碼雜湊
@@ -113,24 +119,25 @@ src/mir/
     routes_activity.py    動態紀錄清單、執行清單、SSE 即時推送
     routes_curate.py      s21：PUT 決定、PUT 分類、單篇狀態與歷史、挑選清單、匯出 zip
     routes_english.py     PUT /api/reports/{id}/english：第一次呼叫 Sonnet 寫英文版並存起來，之後回傳已存的
+    routes_settings.py    s23：GET /api/settings、PUT /api/settings（設定與主題開關）、PUT /api/settings/run-now（立即執行一次）
     routes_newsletter.py  s22：GET /api/newsletter、PUT /api/newsletter/{key}/generate、PUT /api/newsletter/{key}（key = sales、rd、pm、ceo）
     routes_web.py         正式模式（MIR_WEB_DIST）才掛：前端頁面與 /assets/（明確路由，不用 StaticFiles）
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
     cli.py                python -m mir api／hash-password／fake-activity／migrate
 tests/                    自動測試（用假資料與假 client）
-  e2e_seed.py             前端端到端測試用：暫存測試資料庫、隨機帳號（拒絕正式 mir.db 與 data/）
-deploy/                   伺服器用：run.sh、post-restart.sh、.env.server.example（LF 換行）
+  e2e_seed.py             前端端到端測試用：暫存測試資料庫、小型 keywords.json（三個假主題）、隨機帳號（拒絕正式 mir.db 與 data/）
+deploy/                   伺服器用：run.sh、post-restart.sh、.env.server.example（LF 換行；s23 加 MIR_KEYWORDS、MIR_SCHEDULER=false）
 scripts/
   make_deploy_bundle.ps1  產生部署包（-DbPath 首次上線，-CodeOnly 更新；-KeywordsPath 產生主題名稱檔）
   verify_deploy_bundle.py 用假資料驗證部署包（解壓、全新 venv、8100 埠實跑、key 掃描）
-  set_server_ai_key.py    使用者自己跑：把伺服器專用的 Anthropic key 經 SSH stdin 寫進伺服器 ~/mir/.env（不顯示、不存檔）
-  bundle_tools.py         打包與驗證共用（排除清單、掃描規則）
+  set_server_ai_key.py    使用者自己跑：把伺服器專用的 Anthropic key 經 SSH stdin 寫進伺服器 ~/mir/.env（不顯示、不存檔）；--name TAVILY_API_KEY 放搜尋 key
+  bundle_tools.py         打包與驗證共用（排除清單、掃描規則；keywords-json 把 Excel 轉成包裡的 data/keywords.json，不含備註、不含停用主題）
 web/                      階段 2 前端（React、TypeScript、Vite、Tailwind；node_modules、dist 不進 Git）
   package.json            套件全部鎖確切版本，搭配 package-lock.json；安裝一律 npm ci
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
   src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
-  src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、NotOpenPage
+  src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、SettingsPage（s23 設定：排程、上限、主題、立即執行一次、最近執行）、BudgetBanner（超過每月上限的紅字，設定頁與即時動態頁共用）、NotOpenPage
   src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurationPanel、ReportFilterBar、ExportButton 等
   src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
@@ -174,7 +181,9 @@ $env:PYTHONPATH="src"                                        # 執行模組前�
 $env:MIR_DB_PATH="$env:TEMP\mir-dev.db"                # API 開發用資料庫複本（從 data/backups/ 複製）
 .\.venv\Scripts\python.exe -m mir api                  # 後端 API：http://127.0.0.1:8000（/docs 要登入）
 .\.venv\Scripts\python.exe -m mir.api fake-activity    # 開發用：每秒寫一筆假動態紀錄到 MIR_DB_PATH（拒絕正式 mir.db）
-.\.venv\Scripts\python.exe -m mir.api migrate          # 升級 MIR_DB_PATH（沒設就是 mir.db）加 s21 的表；先自動備份，已是最新就不動
+.\.venv\Scripts\python.exe -m mir.api migrate          # 升級 MIR_DB_PATH（沒設就是 mir.db）加 s21、s22、s23 的表；先自動備份，已是最新就不動
+.\.venv\Scripts\python.exe -m mir scheduled-run --row N  # 內部用：排程器或「立即執行一次」開的子程序（整條流程，會花錢）；不要手動跑
+$env:MIR_SCHEDULER="true"                              # 本機測排程（只在這個視窗；會花真錢，先用資料庫複本，見 deploy_agent37.md 15.10）；設定頁在網站選單「設定」
 .\scripts\make_deploy_bundle.ps1 -DbPath <資料庫> -KeywordsPath <關鍵字 Excel>  # 首次上線部署包（資料庫用 backup API 複製，不改原檔）
 .\scripts\make_deploy_bundle.ps1 -CodeOnly -KeywordsPath <關鍵字 Excel>         # 更新用部署包（沒有資料庫）
 .\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py --browser  # 用假資料驗證部署包（8100 埠；工作區要先 commit 乾淨）
@@ -206,6 +215,9 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 電子報只能用 `quality.newsletter_eligible()` 為真的報告（高或中、已摘要、非近似重複、非內容不足），數字只用 `key_numbers` 欄位，讀者優先用 `primary_reader`，其次是 2 分以上的讀者（`summarize.listed_readers`）。
 - 電子報（s22）：只用已採用、可用於電子報、摘要不是「需人工確認」的報告；每份最多 8 篇。放哪幾篇由程式決定，AI 只寫本期重點、為什麼要看、精簡摘要；標題、日期、連結、標示由程式填。沒放進去的每篇都列原因（`newsletter.Excluded`）。AI 寫的數字必須在該篇 `key_numbers` 裡，不通過重寫一次（第一次超過 150 秒就不重寫），仍不通過存起來標「需人工確認」。前端 Markdown 只支援 `newsletterMarkdown.ts` 那幾種格式，預覽用 React 元素畫，不用 `dangerouslySetInnerHTML`。
 - 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
+- s23 每月 AI 花費上限在 `llm.py` 每次呼叫前檢查（`budget.py`）：台灣時間每月 1 日 00:00 起算，只加總 `activity_log.source` 是 `claude-` 開頭的紀錄（步驟合計列不算，避免重複）；每月上限填 0 = 停止所有 AI 呼叫；超過回 `MonthlyBudgetExceeded`，英文版與電子報回 429。
+- s23 排程器只在 API 程序裡、`MIR_SCHEDULER=true` 才啟動（預設 false；e2e 與測試不開）。`scheduled_runs.status`：running、ok、error、interrupted（重開或程序被殺；running 超過 12 小時也當作已死）、skipped（那個時間點因前一次在跑、少 key、超過每月上限沒執行；時間點作廢，之後不補跑）。每次上限（花費、搜尋）停下來算 ok 並附註「達到每次上限，剩下的下次繼續」；達到每月上限算 error。設定剛打開或改時間時只跑之後才到的時間點；睡醒只補最近一個。
+- s23「立即執行一次」要同時有：`MIR_SCHEDULER=true`、Tavily key、AI key、本月沒超過上限，否則 501／429；已有一次在跑回 409。排程主題只存和預設（優先級 P1）不同的開關。獨立的命令列（filter、summarize、quality、search、review）仍讀 Excel，只有 pipeline 與排程用 `MIR_KEYWORDS`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
 - API：新路由用 `app.add_api_route` 直接掛在 app 上（新版 FastAPI 的 include_router 會把路由藏起來，路由清單測試看不到）；資料路由一律加 `Depends(require_session)`。不加 StaticFiles、不開 CORS、不回傳 `extracted_text`。
