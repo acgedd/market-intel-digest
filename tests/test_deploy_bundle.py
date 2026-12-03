@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -353,6 +354,14 @@ def database_bytes(*values: str, page_size: int = 4096) -> bytes:
         return con.serialize()
 
 
+def good_keywords_json() -> bytes:
+    """A small, valid data/keywords.json (made from the keyword tests' synthetic workbook content)."""
+    from mir.keywords import keyword_config_to_dict
+    from tests.test_keywords_json import small_config
+
+    return (json.dumps(keyword_config_to_dict(small_config()), ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def good_entries() -> dict[str, tuple[bytes, int]]:
     names = ["requirements.txt", "README.md", ".env.example", ".env.server.example", ".gitignore",
              "src/mir/api/routes_web.py", "web/dist/index.html", "web/dist/assets/index-a1.js",
@@ -360,6 +369,7 @@ def good_entries() -> dict[str, tuple[bytes, int]]:
     entries = {name: (b"x\n", 0o644) for name in names}
     entries["data/mir.db"] = (database_bytes("plain report text"), 0o644)
     entries["data/topic_names.json"] = (b'[{"id": "MT-08", "name_zh": "name"}]\n', 0o644)
+    entries["data/keywords.json"] = (good_keywords_json(), 0o644)
     for name in SHELL_FILES:
         entries[name] = (b"#!/bin/sh\necho ok\n", 0o755)
     return entries
@@ -595,7 +605,8 @@ def test_scan_tree_looks_at_every_unpacked_file(tmp_path):
 
 @pytest.mark.parametrize("missing", ["run.sh", "post-restart.sh", ".env.server.example", "requirements.txt",
                                      "README.md", ".env.example", "web/dist/index.html", "data/mir.db",
-                                     "data/topic_names.json", "web/dist/assets/index-a1.js"])
+                                     "data/topic_names.json", "data/keywords.json",
+                                     "web/dist/assets/index-a1.js"])
 def test_check_requires_the_needed_files(missing, tmp_path):
     entries = good_entries()
     del entries[missing]
@@ -614,7 +625,7 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
               "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS",
-              "MIR_WEB_DIST", "MIR_TOPIC_NAMES", "MIR_DEBUG_LOGIN_IP")
+              "MIR_WEB_DIST", "MIR_TOPIC_NAMES", "MIR_KEYWORDS", "MIR_SCHEDULER", "MIR_DEBUG_LOGIN_IP")
 
 
 def env_example() -> dict[str, str]:
@@ -631,6 +642,7 @@ SERVER_PATHS = {                              # "~" = home of the account that r
     "MIR_AUTH_DB_PATH": "~/mir/data/auth.db",
     "MIR_WEB_DIST": "~/mir/web/dist",
     "MIR_TOPIC_NAMES": "~/mir/data/topic_names.json",
+    "MIR_KEYWORDS": "~/mir/data/keywords.json",
 }
 
 
@@ -640,6 +652,7 @@ def test_server_env_example_has_only_server_settings():
     assert values.pop("COOKIE_SECURE") == "true"
     assert values.pop("DOCS_ENABLED") == "false"
     assert values.pop("MIR_DEBUG_LOGIN_IP") == "false"
+    assert values.pop("MIR_SCHEDULER") == "false"          # the user turns it on after the Tavily key is in
     assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
     assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and MIR_ALLOWED_ORIGINS
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
