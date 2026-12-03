@@ -148,6 +148,31 @@ def test_max_retries_argument_sets_give_up_point(engine):
     assert r.extract_retries == 1 and r.extract_gave_up is True
 
 
+def test_cli_explains_every_requested_id_that_was_not_selected(engine, monkeypatch, capsys):
+    gave_up = failed(engine, "https://a.com/1", "timeout after 20s", retries=3, gave_up=True)
+    cannot = failed(engine, "https://a.com/2", "HTTP 404")
+    done = add(engine, "https://a.com/3", extract_status="ok")
+    later = failed(engine, "https://a.com/4", "timeout after 20s")
+    ids = [gave_up, cannot, done, later, 9999]
+    lines = extract.explain_unselected(engine, ids, [later], retry_failed=True)
+    text = "\n".join(lines)
+    assert len(lines) == 4
+    assert f"#{gave_up} gave up after 3 retries" in text
+    assert f"#{cannot} failure not retryable: HTTP 404" in text
+    assert f"#{done} already extracted" in text
+    assert "#9999 report not found" in text
+    assert f"#{later}" not in text
+    # without --retry-failed a failed report says how to retry
+    assert "--retry-failed" in extract.explain_unselected(engine, [later], [], retry_failed=False)[0]
+
+    # end to end through main(): the line is printed
+    monkeypatch.setattr(extract, "get_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(extract, "init_db", lambda e=None: engine)
+    assert extract.main(["--ids", str(gave_up), "--retry-failed"]) == 0
+    out = capsys.readouterr().out
+    assert f"#{gave_up} gave up after 3 retries" in out and "處理 0 篇" in out
+
+
 # ---------- pinned DNS ----------
 
 class LocalServer:
@@ -322,9 +347,16 @@ class FakeConn:
         pass
 
 
-def fake_resource():
+def fake_resource(hard=-1, fail=None):
     calls = []
-    return SimpleNamespace(RLIMIT_AS=9, setrlimit=lambda which, limits: calls.append((which, limits))), calls
+
+    def setrlimit(which, limits):
+        if fail:
+            raise fail
+        calls.append((which, limits))
+
+    return SimpleNamespace(RLIMIT_AS=9, RLIM_INFINITY=-1, setrlimit=setrlimit,
+                           getrlimit=lambda which: (hard, hard)), calls
 
 
 def test_pdf_memory_limit_set_on_posix(monkeypatch):
@@ -336,6 +368,24 @@ def test_pdf_memory_limit_set_on_posix(monkeypatch):
                         300, 50 * 1024 * 1024, 1024 * 1024 * 1024)
     assert calls == [(9, (1024 * 1024 * 1024, 1024 * 1024 * 1024))]
     assert conn.sent[0][0] == "ok"
+
+
+def test_pdf_memory_limit_never_above_current_hard_limit(monkeypatch):
+    res, calls = fake_resource(hard=512 * 1024 * 1024)
+    monkeypatch.setitem(sys.modules, "resource", res)
+    monkeypatch.setattr(extract, "os", SimpleNamespace(name="posix"))
+    extract._apply_memory_limit(1024 * 1024 * 1024)
+    assert calls == [(9, (512 * 1024 * 1024, 512 * 1024 * 1024))]
+
+
+def test_pdf_still_parsed_when_memory_limit_cannot_be_set(monkeypatch):
+    res, calls = fake_resource(fail=ValueError("current limit exceeds maximum limit"))
+    monkeypatch.setitem(sys.modules, "resource", res)
+    monkeypatch.setattr(extract, "os", SimpleNamespace(name="posix"))
+    conn = FakeConn()
+    extract._pdf_worker(conn, make_pdf("Industrial switch market grows " * 4), "https://a.com/r.pdf",
+                        300, 50 * 1024 * 1024, 1024 * 1024 * 1024)
+    assert calls == [] and conn.sent[0][0] == "ok"
 
 
 def test_pdf_memory_limit_not_set_on_windows(monkeypatch):
