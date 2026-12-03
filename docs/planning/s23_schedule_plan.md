@@ -382,3 +382,38 @@ ActivityPage：載入時呼叫 GET `/api/settings`，`budget.exceeded` 時頁面
 1. 自動測試：pytest、Vitest、build、e2e 依序全過；`WRITE_ROUTES` 測試過；`verify_deploy_bundle.py --browser`（假資料，不連外）通過且包內有 `data/keywords.json`；commit 前掃描 `.env`、`*.db`、`sk-ant-`、`tvly-`。
 2. 使用者醒來後確認：C1–C14 的建議。
 3. 之後要先問使用者才做：本機用 1 個主題實測一次（少量 Tavily、約 US$0.05）；部署到 Agent37；放 Tavily key；設定 cron-job.org；伺服器上實測。
+
+---
+
+## 完成紀錄（2026-12-04）
+
+程式全部做完，全程用假 client、假 Tavily、假 spawn：沒有呼叫 Claude 或 Tavily、沒有連 Agent37、沒有 push。
+
+### 做了什麼
+
+| 任務 | 內容 | merge |
+|---|---|---|
+| K1 | 關鍵字 JSON（`keywords.json`，不含備註與停用主題）、`load_pipeline_keywords()`、打包時產生並檢查、`set_server_ai_key.py --name TAVILY_API_KEY`、`.env.server.example` 加 `MIR_KEYWORDS`、`MIR_SCHEDULER` | `56eb3ca` |
+| S1 | `app_settings`、`scheduled_runs` 表、`config/schedule.toml`、每月 AI 花費上限（`budget.py`，`llm.py` 每次呼叫前檢查；英文版與電子報回 429） | `4f2cd7f` |
+| R1 | 擷取重試規則（只重試逾時、連線錯誤、5xx，最多 3 次）、連線時固定 IP（DNS rebinding）、PDF 子程序記憶體上限 | `ddb828f` |
+| P1 | 排程器（`scheduler.py` 背景執行緒、時間點計算、啟動時清掉中斷的、跳過的時間點作廢）、`python -m mir scheduled-run` | `6580689` |
+| F1 | 設定頁（排程、上限、主題、立即執行一次、最近執行）、超過上限的紅字（設定頁與即時動態頁） | `5f3f250` |
+| A1 | `GET /api/settings`、`PUT /api/settings`（`updated_at` 過期回 409）、`PUT /api/settings/run-now` | `26f0d4e` |
+| E1 | 設定頁端到端測試（Chromium、WebKit）、e2e 用的假 `keywords.json`、部署文件第 15 節、CLAUDE.md、DECISIONS、ROADMAP；修 A1 審查剩下的 2 個 low：損壞設定的訊息改成「設定資料損壞，請聯絡維護人員（重新儲存設定可取代）」，`settings_damaged` 動態紀錄只在訊息和上次不同時才記（不是每次 GET 都記） | 本次 commit |
+
+E1 的 e2e 設定：後端用 `MIR_KEYWORDS` 指到暫存的假關鍵字檔（三個主題：兩個 P1、一個 P2）、`TAVILY_API_KEY` 與 `ANTHROPIC_API_KEY` 設成空字串、`MIR_SCHEDULER=false`，所以「立即執行一次」一定停用、API 回 501，永遠不會開始真的蒐集。測試完會把設定頁存過的值還原。
+
+### 測試結果（main 加 E1，一個跑完再跑下一個）
+
+- pytest：1932 passed、1 skipped
+- Vitest：407 passed
+- build：通過
+- e2e：41 passed、1 skipped（Chromium、WebKit 各跑一次設定頁的 5 個測試）
+
+### 還沒做（要先問使用者）
+
+1. 使用者確認 C1–C14 與經理選擇（`docs/memory/DECISIONS.md` 2026-12-04 的「待使用者確認」各行）。
+2. 本機用 1 個主題實測一次（少量 Tavily、約 US$0.05；步驟在 `deploy_agent37.md` 15.10）。
+3. 部署到 Agent37（15.1 到 15.4）、放 Tavily key（15.3）、設定 cron-job.org（15.5）、在伺服器上用小設定實測（15.7）。
+4. 未知：Agent37 沙盒睡著時，已經在跑的蒐集程序是被暫停還是被殺掉；第一次蒐集時看設定頁「最近執行」有沒有「已中斷」（部署時確認）。
+5. 沒有做：`verify_deploy_bundle.py --browser` 這次沒有重跑（打包與驗證的測試在 pytest 裡通過，K1 時已確認包內有 `data/keywords.json`）；部署前要再跑一次。
