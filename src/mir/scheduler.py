@@ -78,6 +78,17 @@ def latest_slot(settings: RunSettings, now: datetime, tz: str = TZ) -> datetime 
     return slot.astimezone(UTC).replace(tzinfo=None)
 
 
+def next_slot(settings: RunSettings, now: datetime, tz: str = TZ) -> datetime | None:
+    """The first weekly time after `now` (UTC without a time zone); None when the schedule is off."""
+    last = latest_slot(settings, now, tz)
+    if last is None:
+        return None
+    zone = ZoneInfo(tz)
+    day = last.replace(tzinfo=UTC).astimezone(zone).date() + timedelta(days=7)
+    slot = datetime.combine(day, time(settings.hour, settings.minute), tzinfo=zone)
+    return slot.astimezone(UTC).replace(tzinfo=None)
+
+
 def due_slot(session: Session, settings: RunSettings, now: datetime, *, tz: str = TZ,
              floor: datetime | None = None) -> datetime | None:
     """The slot to run now, or None.
@@ -207,11 +218,12 @@ def start_run(write_engine: Engine, *, trigger: str, slot: datetime | None, by: 
     that writes the row."""
     now = _naive_utc(now)
     with write_session(write_engine) as session:
-        if session.scalar(select(ScheduledRun.id).where(ScheduledRun.status == RUNNING).limit(1)) is not None:
-            raise RunBusy("已經有一次蒐集在執行")
+        # a slot that is already used is reported first: it is not waiting for the lock, it is finished
         if trigger == "schedule" and slot is not None and session.scalar(select(ScheduledRun.id).where(
                 ScheduledRun.trigger == "schedule", ScheduledRun.slot == slot).limit(1)) is not None:
             raise SlotTaken(f"slot {slot.isoformat()}Z 已經有一筆紀錄")
+        if session.scalar(select(ScheduledRun.id).where(ScheduledRun.status == RUNNING).limit(1)) is not None:
+            raise RunBusy("已經有一次蒐集在執行")
         row = ScheduledRun(trigger=trigger, slot=slot, status=RUNNING, started_at=now, requested_by=by)
         session.add(row)
         session.flush()
@@ -324,10 +336,14 @@ class SchedulerLoop:
 
     def _skip(self, slot: datetime, why: str, now: datetime) -> None:
         """Use the slot up for good: a `skipped` row (survives a restart), plus an activity_log row.
+        The row is added only when the slot has none yet (checked in the same write transaction).
         The in-memory set only covers the case that the row cannot be written (that failure is logged)."""
         message = f"slot {slot.isoformat()}Z 沒有執行：{why}"
         try:
             with write_session(self.write_engine) as session:
+                if session.scalar(select(ScheduledRun.id).where(
+                        ScheduledRun.trigger == "schedule", ScheduledRun.slot == slot).limit(1)) is not None:
+                    return                 # the slot already has a row (a run, or an earlier skip): nothing to add
                 session.add(ScheduledRun(trigger="schedule", slot=slot, status=SKIPPED, started_at=now,
                                          finished_at=now, message=message))
         except Exception as exc:
