@@ -1,17 +1,19 @@
-"""Put the Anthropic API key for the English summaries into the Agent37 server's .env.
+"""Put an API key (Anthropic by default, or Tavily for the scheduled search) into the Agent37 server's .env.
 
 Run it yourself, in your own PowerShell, from the project root (never inside Claude Code):
 
     .\\.venv\\Scripts\\python.exe scripts\\set_server_ai_key.py
+    .\\.venv\\Scripts\\python.exe scripts\\set_server_ai_key.py --name TAVILY_API_KEY
 
 - The key is typed (or pasted) without being shown, checked for the right shape, and sent over SSH
   stdin inside a small program that the server runs with python3. It is never shown, never written
   to a file on this computer, and never appears on a command line (so not in any process list).
-- On the server it replaces the ANTHROPIC_API_KEY line of ~/mir/.env (or adds one), keeps the file
+- On the server it replaces the line of ~/mir/.env that has the key's name (or adds one), keeps the file
   readable by its owner only (600) and prints only the line's name, never the value.
-- Use a key made only for the server, in an Anthropic workspace with a monthly spend limit.
+- Use a key made only for the server (for Anthropic, in a workspace with a monthly spend limit).
 - Afterwards restart the server program (deploy_agent37.md 1.4) so a changed key is used.
 
+    --name N   which key: ANTHROPIC_API_KEY (default) or TAVILY_API_KEY.
     --remove   take the key off the server (the English button then says the key is missing).
 """
 
@@ -28,15 +30,21 @@ from pathlib import Path
 HOST = "root@8i5z93vsk3.agent37.app"
 SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
 KEY_PREFIX = "sk-" + "ant-"                  # built at run time: no key-like text in this file
-KEY_SHAPE = re.compile(re.escape(KEY_PREFIX) + r"[A-Za-z0-9_\-]{20,300}")
+TAVILY_PREFIX = "tv" + "ly-"                 # also built at run time (the bundle key scan reads this file)
+KEY_PREFIXES = {"ANTHROPIC_API_KEY": KEY_PREFIX, "TAVILY_API_KEY": TAVILY_PREFIX}
+DEFAULT_NAME = "ANTHROPIC_API_KEY"
+KEY_SHAPES = {name: re.compile(re.escape(prefix) + r"[A-Za-z0-9_\-]{20,300}")
+              for name, prefix in KEY_PREFIXES.items()}
+KEY_SHAPE = KEY_SHAPES[DEFAULT_NAME]
 
-# Runs on the server as user node (python3 reads it from stdin). __VALUE__ is replaced by the
-# key's repr (or None to remove the line). Prints only names and counts, never the value.
+# Runs on the server as user node (python3 reads it from stdin). __NAME__ and __VALUE__ are replaced by
+# the repr of the key's name and of the key (or None to remove the line). Prints only names and counts,
+# never the value.
 REMOTE_PROGRAM = r'''
 import os, re, sys
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
-NAME = "ANTHROPIC_API_KEY"
+NAME = __NAME__
 VALUE = __VALUE__
 path = os.path.expanduser("~/mir/.env")
 if not os.path.isfile(path):
@@ -63,17 +71,22 @@ else:
 '''
 
 
-def remote_program(key: str | None) -> str:
-    return REMOTE_PROGRAM.replace("__VALUE__", repr(key), 1)
+def remote_program(key: str | None, name: str = DEFAULT_NAME) -> str:
+    if name not in KEY_PREFIXES:
+        raise ValueError(f"不認得的 key 名稱：{name}")
+    return REMOTE_PROGRAM.replace("__NAME__", repr(name), 1).replace("__VALUE__", repr(key), 1)
 
 
 def masked(text: str) -> str:
-    """Whatever comes back from the server is printed only with key-like text masked."""
-    return re.sub(re.escape(KEY_PREFIX) + r"[A-Za-z0-9_\-]+", "***", text or "")
+    """Whatever comes back from the server is printed only with key-like text masked (both kinds of key)."""
+    text = text or ""
+    for prefix in KEY_PREFIXES.values():
+        text = re.sub(re.escape(prefix) + r"[A-Za-z0-9_\-]+", "***", text)
+    return text
 
 
-def valid_key(key: str) -> bool:
-    return KEY_SHAPE.fullmatch(key) is not None
+def valid_key(key: str, name: str = DEFAULT_NAME) -> bool:
+    return KEY_SHAPES[name].fullmatch(key) is not None
 
 
 def agent37_key(env_file: Path) -> str:
@@ -95,7 +108,9 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
          env_file: Path = Path(".env")) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="Put the Anthropic API key into the server's .env.")
+    parser = argparse.ArgumentParser(description="Put an API key into the server's .env.")
+    parser.add_argument("--name", choices=sorted(KEY_PREFIXES), default=DEFAULT_NAME,
+                        help="which key (default ANTHROPIC_API_KEY)")
     parser.add_argument("--remove", action="store_true", help="take the key off the server")
     args = parser.parse_args(argv)
     if not env_file.exists():
@@ -107,13 +122,15 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
         return 1
     key = None
     if not args.remove:
-        key = ask("貼上伺服器專用的 Anthropic API key（畫面不會顯示），按 Enter：").strip()
-        if not valid_key(key):
-            print(f"格式不對：應該是 {KEY_PREFIX} 開頭、中間沒有空白。沒有送出任何東西。", file=sys.stderr)
+        kind = "Tavily" if args.name == "TAVILY_API_KEY" else "Anthropic"
+        key = ask(f"貼上伺服器專用的 {kind} API key（畫面不會顯示），按 Enter：").strip()
+        if not valid_key(key, args.name):
+            print(f"格式不對：應該是 {KEY_PREFIXES[args.name]} 開頭、中間沒有空白。沒有送出任何東西。",
+                  file=sys.stderr)
             return 1
     print("送到伺服器中……")
     try:
-        result = send(remote_program(key), tunnel_key, run=run)
+        result = send(remote_program(key, args.name), tunnel_key, run=run)
     except subprocess.TimeoutExpired:
         print("等伺服器超過 120 秒，沒有回應。伺服器可能在睡覺或連線中斷：等一下再跑一次"
               "（再跑一次是安全的，舊的那行會被取代）。", file=sys.stderr)
@@ -124,7 +141,10 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
     if result.returncode != 0:
         print("失敗：" + masked(result.stderr or "").strip()[-500:], file=sys.stderr)
         return 1
-    print("完成。第一次放 key 不用重新啟動；換 key 或拿掉 key 時，照 deploy_agent37.md 14.3 重新啟動伺服器程式。")
+    if args.name == "TAVILY_API_KEY":
+        print("完成。請照 deploy_agent37.md 14.3 重新啟動伺服器程式，讓排程與設定頁讀到新的 Tavily key。")
+    else:
+        print("完成。第一次放 key 不用重新啟動；換 key 或拿掉 key 時，照 deploy_agent37.md 14.3 重新啟動伺服器程式。")
     return 0
 
 

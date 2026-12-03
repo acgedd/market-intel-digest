@@ -5,8 +5,9 @@
 .DESCRIPTION
   Contents: every file tracked by git at HEAD except the list in $ExcludeFromBundle below, the files
   of deploy/ again at the bundle root (run.sh, post-restart.sh, .env.server.example), a freshly
-  built web/dist/, data/topic_names.json (topic ID and Chinese name, taken from the keyword
-  workbook, which itself never goes in) and, for the first launch only, a copy of one report
+  built web/dist/, data/topic_names.json (topic ID and Chinese name) and data/keywords.json (enabled
+  topics, product line anchors, exclusion and query rules; no notes, no disabled topics), both taken
+  from the keyword workbook, which itself never goes in, and, for the first launch only, a copy of one report
   database as data/mir.db (SQLite backup API; the copy, never the original, is upgraded with
   "python -m mir.api migrate"; then PRAGMA integrity_check = ok).
   .env, login databases, other databases, uploads/, output/ and data/backups/ never go in; the
@@ -22,7 +23,7 @@
   on the server. Use this for every update. Cannot be combined with -DbPath.
 
 .PARAMETER KeywordsPath
-  The keyword workbook the topic names are read from. Required, no default. Only read.
+  The keyword workbook the topic names and data/keywords.json are made from. Required, no default. Only read.
 
 .PARAMETER OutPath
   Where to write the bundle. Default (dist/ is not in git): dist\mir-bundle.tar.gz, or
@@ -122,15 +123,18 @@ try {
 
     # The data files come first: a wrong database or workbook fails before the slow build.
     if ($CodeOnly) {
-        Write-Host "[1/4] 只換程式：不放任何資料庫；做主題名稱檔"
+        Write-Host "[1/4] 只換程式：不放任何資料庫；做主題名稱檔和關鍵字 JSON"
     }
     else {
-        Write-Host "[1/4] 複製資料庫（SQLite backup API）、升級複本、做 integrity_check，再做主題名稱檔：$DbPath"
+        Write-Host "[1/4] 複製資料庫（SQLite backup API）、升級複本、做 integrity_check，再做主題名稱檔和關鍵字 JSON：$DbPath"
         # --migrate upgrades a temporary copy only; -DbPath is never upgraded.
         Invoke-Tool '複製並升級資料庫' $PythonExe @($tools, 'copy-db', $DbPath, (Join-Path $staging 'files\data\mir.db'), '--migrate')
     }
     Invoke-Tool '主題名稱檔' $PythonExe @($tools, 'topic-names', $KeywordsPath,
         (Join-Path $staging 'files\data\topic_names.json'))
+    # The scheduled run on the server needs the keywords themselves (no notes, no disabled topics).
+    Invoke-Tool '關鍵字 JSON' $PythonExe @($tools, 'keywords-json', $KeywordsPath,
+        (Join-Path $staging 'files\data\keywords.json'))
 
     Write-Host "[2/4] 建置前端（npm ci、npm run build）"
     Push-Location -LiteralPath $web

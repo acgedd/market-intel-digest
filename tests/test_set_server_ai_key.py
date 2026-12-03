@@ -14,11 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import set_server_ai_key as tool  # noqa: E402
 
 FAKE_KEY = tool.KEY_PREFIX + "test" + "x" * 40          # built at run time, never a real key
+FAKE_TAVILY = "tv" + "ly-" + "test" + "y" * 40          # built at run time as well
+TAVILY = "TAVILY_API_KEY"
 
 
-def run_remote(home: Path, key: str | None) -> subprocess.CompletedProcess:
+def run_remote(home: Path, key: str | None, name: str = "ANTHROPIC_API_KEY") -> subprocess.CompletedProcess:
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
-    return subprocess.run([sys.executable, "-"], input=tool.remote_program(key), capture_output=True,
+    return subprocess.run([sys.executable, "-"], input=tool.remote_program(key, name), capture_output=True,
                           text=True, encoding="utf-8", env=env, timeout=60)
 
 
@@ -128,3 +130,76 @@ def test_server_output_is_masked_and_a_timeout_is_explained(tmp_path, capsys):
         raise subprocess.TimeoutExpired(cmd, 120)
     assert tool.main([], ask=lambda _p: FAKE_KEY, run=slow, env_file=local_env(tmp_path)) == 1
     assert "120 秒" in capsys.readouterr().err
+
+
+# ---------- --name TAVILY_API_KEY (s23: the scheduled search runs on the server) ----------
+
+def test_set_key_tavily_name(home):
+    """The remote program replaces the TAVILY_API_KEY line only; the Anthropic line stays as it was."""
+    (home / "mir" / ".env").write_text(f"A=1\nANTHROPIC_API_KEY=keep\n{TAVILY}=old\n", encoding="utf-8")
+    r = run_remote(home, FAKE_TAVILY, TAVILY)
+    assert r.returncode == 0, r.stderr
+    assert env_lines(home) == ["A=1", "ANTHROPIC_API_KEY=keep", f"{TAVILY}={FAKE_TAVILY}"]
+    assert FAKE_TAVILY not in r.stdout and f"已寫入 {TAVILY}" in r.stdout
+    removed = run_remote(home, None, TAVILY)
+    assert removed.returncode == 0 and f"已移除 {TAVILY}" in removed.stdout
+    assert env_lines(home) == ["A=1", "ANTHROPIC_API_KEY=keep"]
+
+
+def test_the_default_name_is_still_the_anthropic_key(tmp_path):
+    sent = []
+
+    def fake_run(cmd, **kw):
+        sent.append(kw["input"])
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+    assert tool.main([], ask=lambda _p: FAKE_KEY, run=fake_run, env_file=local_env(tmp_path)) == 0
+    assert "NAME = 'ANTHROPIC_API_KEY'" in sent[0] and repr(FAKE_KEY) in sent[0]
+
+
+def test_main_with_the_tavily_name_sends_the_tavily_program_and_never_prints_the_key(tmp_path, capsys):
+    sent = []
+
+    def fake_run(cmd, **kw):
+        sent.append((cmd, kw))
+        return SimpleNamespace(returncode=0, stdout=f"已寫入 {TAVILY}（內容不顯示）", stderr="")
+    assert tool.main(["--name", TAVILY], ask=lambda _p: FAKE_TAVILY + " ", run=fake_run,
+                     env_file=local_env(tmp_path)) == 0
+    cmd, kw = sent[0]
+    assert FAKE_TAVILY not in " ".join(cmd)
+    assert f"NAME = '{TAVILY}'" in kw["input"] and repr(FAKE_TAVILY) in kw["input"]
+    out = capsys.readouterr()
+    assert FAKE_TAVILY not in out.out + out.err and "重新啟動" in out.out
+
+
+@pytest.mark.parametrize("name, wrong", [(TAVILY, FAKE_KEY), ("ANTHROPIC_API_KEY", FAKE_TAVILY),
+                                         (TAVILY, "tv" + "ly-short"), (TAVILY, "not a key")])
+def test_a_key_of_the_wrong_shape_for_the_name_is_not_sent(name, wrong, tmp_path, capsys):
+    sent = []
+    code = tool.main(["--name", name], ask=lambda _p: wrong, run=lambda *a, **k: sent.append(1),
+                     env_file=local_env(tmp_path))
+    assert code == 1 and sent == [] and "沒有送出任何東西" in capsys.readouterr().err
+    assert not tool.valid_key(wrong, name)
+
+
+def test_remove_with_a_name_sends_none_for_that_name(tmp_path):
+    sent = []
+
+    def fake_run(cmd, **kw):
+        sent.append(kw["input"])
+        return SimpleNamespace(returncode=0, stdout="已移除", stderr="")
+    assert tool.main(["--remove", "--name", TAVILY], ask=lambda _p: pytest.fail("no key is asked for"),
+                     run=fake_run, env_file=local_env(tmp_path)) == 0
+    assert f"NAME = '{TAVILY}'" in sent[0] and "VALUE = None" in sent[0]
+
+
+def test_an_unknown_name_is_refused(tmp_path):
+    with pytest.raises(SystemExit):                                   # argparse refuses it
+        tool.main(["--name", "OTHER_KEY"], ask=lambda _p: FAKE_KEY, run=lambda *a, **k: pytest.fail("sent"),
+                  env_file=local_env(tmp_path))
+    with pytest.raises(ValueError):
+        tool.remote_program(FAKE_KEY, "OTHER_KEY")
+
+
+def test_server_output_masks_the_tavily_key_too():
+    assert tool.masked(f"echo {FAKE_TAVILY} and {FAKE_KEY}") == "echo *** and ***"
+    assert FAKE_TAVILY not in tool.masked(FAKE_TAVILY)

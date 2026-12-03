@@ -13,6 +13,10 @@
                                                           (the server's backup before an update)
   python scripts/bundle_tools.py topic-names WORKBOOK OUT write the topic name file (ID and Chinese name of each
                                                           enabled topic; nothing else leaves the workbook)
+  python scripts/bundle_tools.py keywords-json WORKBOOK OUT
+                                                          write data/keywords.json for the scheduled run:
+                                                          enabled topics, product line anchors, exclusion
+                                                          and query rules; no notes, no disabled topics
   python scripts/bundle_tools.py pack OUT --archive A.tar [--archive B.tar] --folder DIR
                                                           write OUT (tar.gz): the entries of the git
                                                           archives plus the files of DIR
@@ -26,8 +30,9 @@ every table of data/mir.db:
   (a) a key-shaped string (a key prefix followed by 8 or more key characters) always fails;
   (b) the bare prefix is allowed only on the two lines of src/mir/db.py that mask keys in the log.
 
-Standard library only, except topic-names, which reads the workbook with mir.keywords (openpyxl), and
-copy-db --migrate, which needs the project's packages (it runs the API's migrate command).
+Standard library only, except topic-names and keywords-json, which read the workbook with mir.keywords
+(openpyxl), check, which parses data/keywords.json with mir.keywords, and copy-db --migrate, which needs
+the project's packages (it runs the API's migrate command).
 Exit code 1 on any problem. Found text is never printed, only where it is.
 """
 
@@ -53,11 +58,12 @@ from mir import topic_names  # noqa: E402
 
 DB_IN_BUNDLE = "data/mir.db"                  # only in the first-launch bundle, never in an update bundle
 TOPICS_IN_BUNDLE = "data/topic_names.json"
-DATA_FILES = (DB_IN_BUNDLE, TOPICS_IN_BUNDLE)
+KEYWORDS_IN_BUNDLE = "data/keywords.json"
+DATA_FILES = (DB_IN_BUNDLE, TOPICS_IN_BUNDLE, KEYWORDS_IN_BUNDLE)
 REQUIRED_TABLES = ("reports", "activity_log")
 SHELL_FILES = ("run.sh", "post-restart.sh")
 REQUIRED_FILES = (*SHELL_FILES, ".env.server.example", ".env.example", "README.md", "requirements.txt",
-                  "src/mir/api/routes_web.py", "web/dist/index.html", TOPICS_IN_BUNDLE)
+                  "src/mir/api/routes_web.py", "web/dist/index.html", TOPICS_IN_BUNDLE, KEYWORDS_IN_BUNDLE)
 REQUIRED_PATTERNS = (r"web/dist/assets/[^/]+\.js", r"web/dist/assets/[^/]+\.css")
 ALLOWED_ENV_NAMES = (".env.example", ".env.server.example")
 FORBIDDEN_FOLDERS = ("uploads", "output", "node_modules", ".venv", ".git", "__pycache__", "Confidential")
@@ -208,6 +214,22 @@ def make_topic_names(workbook: Path, out: Path) -> int:
     return len(config.topics)
 
 
+def make_keywords_json(workbook: Path, out: Path) -> int:
+    """data/keywords.json for the server: enabled topics, product line anchors, exclusion rules and query
+    rules. Notes are left out and disabled topics never get in. Returns the number of topics."""
+    from mir.keywords import load_keyword_config, write_keyword_json
+
+    workbook = Path(workbook)
+    if not workbook.is_file():
+        raise BundleError(f"找不到關鍵字清單：{workbook}")
+    try:
+        config = load_keyword_config(workbook)
+        write_keyword_json(config, out)
+    except Exception as exc:                          # openpyxl raises many types for a broken file
+        raise BundleError(f"關鍵字 JSON 做不出來（{workbook.name}）：{type(exc).__name__}: {exc}") from exc
+    return len(config.topics)
+
+
 # ---------- packing ----------
 # The Windows tar cannot do this: it uses the Windows code page, so the Chinese file names in the git
 # archive are skipped and it crashes (access violation) while writing. tarfile keeps them as UTF-8.
@@ -340,6 +362,18 @@ def _database_problems(data: bytes) -> list[str]:
 
 # ---------- bundle check ----------
 
+def _keywords_problems(data: bytes) -> list[str]:
+    """data/keywords.json must load, and must carry no note: the notes stay in the workbook."""
+    from mir.keywords import KeywordFileError, parse_keyword_json
+
+    try:
+        config = parse_keyword_json(data)
+    except KeywordFileError as exc:
+        return [f"{KEYWORDS_IN_BUNDLE}：{exc}"]
+    noted = [t.id for t in config.topics if t.note]
+    return [f"{KEYWORDS_IN_BUNDLE}：備註不能進打包檔（有備註的主題：{len(noted)} 個）"] if noted else []
+
+
 @dataclass
 class Report:
     files: int = 0
@@ -398,6 +432,8 @@ def check_bundle(bundle: Path, *, code_only: bool = False) -> Report:
                     topic_names.parse_topic_names(data)
                 except topic_names.TopicNamesError as exc:
                     report.problems.append(f"{name}：{exc}")
+            if name == KEYWORDS_IN_BUNDLE:
+                report.problems += _keywords_problems(data)
             if name.endswith(".sh"):
                 if member.mode & 0o777 != 0o755:
                     report.problems.append(f"{name}：權限要是 755，現在是 {member.mode & 0o777:o}")
@@ -431,6 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     names = sub.add_parser("topic-names")
     names.add_argument("workbook")
     names.add_argument("out")
+    words = sub.add_parser("keywords-json")
+    words.add_argument("workbook")
+    words.add_argument("out")
     packer = sub.add_parser("pack")
     packer.add_argument("out")
     packer.add_argument("--archive", action="append", required=True)
@@ -453,6 +492,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "topic-names":
             count = make_topic_names(Path(args.workbook), Path(args.out))
             print(f"主題名稱檔完成：{count} 個主題，每個只有 ID 和中文名稱")
+            return 0
+        if args.command == "keywords-json":
+            count = make_keywords_json(Path(args.workbook), Path(args.out))
+            print(f"關鍵字 JSON 完成：{count} 個啟用主題，加產品線、排除與查詢規則；沒有備註、沒有停用的主題")
             return 0
         if args.command == "pack":
             count = pack(Path(args.out), [Path(a) for a in args.archive], Path(args.folder))
