@@ -55,7 +55,7 @@ from sqlalchemy.orm import Session
 from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK,
                     STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
-from mir.llm import LLMError, LLMResult, call_sonnet
+from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import SummarizeSettings, load_summarize_settings
 
@@ -66,6 +66,7 @@ STEP_RUN = "summarize_run"         # one row per run
 SNIPPET_LABEL = "【僅依搜尋摘要】"
 SNIPPET_BASIS_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
 DATE_UNKNOWN_NOTE = "日期不明"
+MONTHLY_NO_REWRITE_NOTE = "已達本月 AI 花費上限，沒有重寫"
 EVENT_ID_PREFIX = "EV"
 EVENT_CATEGORY = "Industry Event"
 READERS = ("業務", "研發", "PM", "主管")
@@ -793,7 +794,8 @@ class SummaryRow:
 class SummarizeSummary:
     run_id: str
     rows: list[SummaryRow] = field(default_factory=list)
-    stopped_for_budget: bool = False
+    stopped_for_budget: bool = False       # the per-run cap or the monthly AI cap stopped the run
+    monthly_budget_stop: bool = False      # ... and it was the monthly cap (stopped_for_budget is set too)
 
     @property
     def cost_usd(self) -> float:
@@ -997,16 +999,28 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                 echo(f"  [重寫] #{r.id} 數字檢查沒過：{'；'.join(row.problems)}")
                 retry = prompt + "\n\n" + load_prompt(f"{version}_retry",
                                                       problems="\n".join(f"- {p}" for p in row.problems))
-                result = _call(retry, system, settings, r, summary.run_id, client, engine)
-                row.add(result)
                 try:
+                    result = _call(retry, system, settings, r, summary.run_id, client, engine)
+                    row.add(result)
                     if result.truncated:
                         raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
                     row.output, row.problems = review(parse_output(result.text, model), source)
+                except MonthlyBudgetExceeded:   # the first call used up the monthly cap: keep its answer
+                    row.problems = row.problems + [MONTHLY_NO_REWRITE_NOTE]
                 except OutputError as exc:   # keep the first answer, flag it for a person
                     row.problems = row.problems + [f"重寫失敗：{exc}"]
             if is_v3:
                 fix_reasons(row, prompt, r)
+        except MonthlyBudgetExceeded as exc:
+            # not a problem with this report: stop here, once, and leave the rest waiting (no summary_error)
+            summary.rows.pop()
+            summary.stopped_for_budget = summary.monthly_budget_stop = True
+            remaining = len(reports) - len(summary.rows)
+            log_activity(STEP_RUN, run_id=summary.run_id,
+                         reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未摘要",
+                         error=str(exc), engine=engine)
+            echo(f"  {exc}。尚有 {remaining} 篇未摘要。")
+            break
         except (LLMError, OutputError) as exc:
             row.error = str(exc)
             _save_error(engine, r.id, row.error)
@@ -1107,7 +1121,9 @@ def print_summaries(s: SummarizeSummary) -> None:
     print(f"\nrun_id：{s.run_id}")
     print(f"本次：{len(s.rows)} 篇｜通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}")
     print(f"本次花費：US${s.cost_usd:.4f}｜快取節省：US${s.cache_savings_usd:.4f}")
-    if s.stopped_for_budget:
+    if s.monthly_budget_stop:
+        print("已達本月 AI 花費上限，停止。到設定頁調整上限或等下個月。")
+    elif s.stopped_for_budget:
         print("已達單次花費上限，停止。要繼續請確認後再執行。")
 
 

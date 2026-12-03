@@ -167,7 +167,9 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         c = res.counts
         r.count, r.failed, r.cost_usd = len(res.rows), c["error"], res.cost_usd
         r.detail = f"高 {c['高']}、中 {c['中']}、低 {c['低']}、無關 {c['無關']}、錯誤 {c['error']}"
-        if res.stopped_for_budget:
+        if res.monthly_budget_stop:
+            r.error = "達到本月 AI 花費上限，停止"
+        elif res.stopped_for_budget:
             r.error = "達到篩選單次花費上限，停止"
         elif max_cost is not None and res.cost_usd >= max_cost:
             r.error = f"達到總花費上限 US${max_cost:g}，停止"
@@ -204,7 +206,9 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.detail = f"通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}"
         if sampled:
             r.detail += f"；待摘要 {s.pending} 篇"
-        if res.stopped_for_budget:
+        if res.monthly_budget_stop:
+            r.error = "達到本月 AI 花費上限，停止"
+        elif res.stopped_for_budget:
             r.error = f"達到摘要花費上限 US${budget:g}，停止"
 
     def quality(r: StepResult) -> None:
