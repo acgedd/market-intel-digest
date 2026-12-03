@@ -161,6 +161,35 @@ def test_bad_stored_value_is_reported(engine):
         load(engine)
 
 
+@pytest.mark.parametrize("field, value", [
+    ("weekday", 7), ("weekday", -1), ("hour", 24), ("minute", 60), ("minute", -1),
+    ("monthly_ai_budget_usd", -0.01), ("monthly_ai_budget_usd", 1000.01),
+    ("max_searches_per_run", 0), ("max_searches_per_run", 1001),
+    ("max_cost_usd_per_run", 0.09), ("max_cost_usd_per_run", 50.5),
+    ("hour", True), ("hour", 3.5), ("monthly_ai_budget_usd", "10"), ("max_searches_per_run", 10.0),
+    ("enabled", 1),
+])
+def test_save_rejects_out_of_range_values(engine, field, value):
+    with pytest.raises(ValueError, match=field):
+        save(engine, replace(load(engine), **{field: value}), T1)
+    with Session(engine) as session:
+        assert session.get(db.AppSetting, "run") is None            # nothing was written
+
+
+@pytest.mark.parametrize("field, value", [
+    ("weekday", 6), ("hour", 23), ("minute", 59), ("monthly_ai_budget_usd", 0), ("monthly_ai_budget_usd", 1000),
+    ("max_searches_per_run", 1), ("max_searches_per_run", 1000), ("max_cost_usd_per_run", 0.1),
+    ("max_cost_usd_per_run", 50),
+])
+def test_save_accepts_the_range_edges(engine, field, value):
+    assert getattr(save(engine, replace(load(engine), **{field: value}), T1), field) == value
+
+
+def test_save_rejects_a_bad_topic_map(engine):
+    with pytest.raises(ValueError, match="topic_enabled"):
+        save(engine, replace(load(engine), topic_enabled={"MT-01": "yes"}), T1)
+
+
 # ---------- topics ----------
 
 def test_effective_topics_defaults_and_overrides():

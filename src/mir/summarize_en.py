@@ -249,9 +249,13 @@ def over_budget(engine, settings: EnglishSettings, now: datetime) -> OverBudget 
                       "請明天再試（上限在 config/summarize.toml 的 [english]）")
 
 
-def monthly_over_budget(engine, now: datetime) -> OverBudget | None:
-    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached."""
-    status = budget_status(engine, now)
+def monthly_over_budget(engine, now: datetime) -> EnglishError | None:
+    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached
+    (OverBudget, 429), or the saved limit is damaged (EnglishError, 502)."""
+    try:
+        status = budget_status(engine, now)
+    except ValueError as exc:
+        return EnglishError(f"無法確認本月 AI 花費上限：{exc}")
     return OverBudget(exceeded_message(status)) if status["exceeded"] else None
 
 
