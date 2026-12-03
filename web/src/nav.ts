@@ -10,7 +10,7 @@ export const NAV_ITEMS: NavItem[] = [
   { path: "/upload", label: "上傳", open: false },
   { path: "/curate", label: "挑選與歸類", open: true },
   { path: "/newsletter", label: "電子報", open: true },
-  { path: "/settings", label: "設定", open: false },
+  { path: "/settings", label: "設定", open: true },
 ];
 
 export const NOT_OPEN_ITEMS = NAV_ITEMS.filter((item) => !item.open);

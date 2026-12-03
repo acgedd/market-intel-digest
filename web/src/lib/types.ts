@@ -275,3 +275,71 @@ export interface NewsletterGenerateResult {
 export interface NewsletterSaveResult {
   reader: ReaderState;
 }
+
+/** GET /api/settings (and the body of a successful PUT /api/settings). */
+export interface SettingsSchedule {
+  enabled: boolean;
+  /** 0 = Monday ... 6 = Sunday */
+  weekday: number;
+  hour: number;
+  minute: number;
+  timezone: string;
+}
+
+export interface SettingsLimits {
+  monthly_ai_budget_usd: number;
+  max_searches_per_run: number;
+  max_cost_usd_per_run: number;
+}
+
+export interface SettingsTopic {
+  id: string;
+  name_zh: string;
+  priority: string;
+  enabled: boolean;
+}
+
+export interface SettingsBudget {
+  month_spent_usd: number;
+  monthly_limit_usd: number;
+  exceeded: boolean;
+}
+
+export interface SettingsRun {
+  id: number;
+  trigger: string;
+  status: string;
+  run_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  message: string | null;
+}
+
+export interface SettingsState {
+  schedule: SettingsSchedule;
+  limits: SettingsLimits;
+  topics: SettingsTopic[];
+  topics_error: string | null;
+  budget: SettingsBudget;
+  scheduler_active: boolean;
+  has_search_key: boolean;
+  has_ai_key: boolean;
+  next_run_at: string | null;
+  running: boolean;
+  runs: SettingsRun[];
+  /** Sent back on save; null while nothing has been saved yet. */
+  updated_at: string | null;
+}
+
+/** PUT /api/settings body (schedule without timezone). */
+export interface SettingsSaveBody {
+  schedule: { enabled: boolean; weekday: number; hour: number; minute: number };
+  limits: SettingsLimits;
+  topics: Record<string, boolean>;
+  updated_at: string | null;
+}
+
+/** PUT /api/settings/run-now: 202. */
+export interface SettingsRunNowResult {
+  run: SettingsRun;
+}
