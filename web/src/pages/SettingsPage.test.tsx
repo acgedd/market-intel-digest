@@ -557,6 +557,8 @@ describe("SettingsPage races and guards", () => {
 
   it("shows Taipei time even when the machine zone is different", async () => {
     const before = process.env.TZ;
+    // Node keeps the last zone after `delete process.env.TZ`, so remember the real one and set it back
+    const machineZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     process.env.TZ = "America/Los_Angeles";
     try {
       // proves the machine zone really differs: 19:00Z is 11:00 in Los Angeles, 03:00 in Taipei
@@ -572,8 +574,7 @@ describe("SettingsPage races and guards", () => {
       expect(await screen.findByTestId("next-run")).toHaveTextContent("下次執行：2026-12-07 03:00（台灣時間）");
       expect(screen.getByTestId("runs-table")).toHaveTextContent("2026-12-07 03:00");
     } finally {
-      if (before === undefined) delete process.env.TZ;
-      else process.env.TZ = before;
+      process.env.TZ = before ?? machineZone;
     }
   });
 });
