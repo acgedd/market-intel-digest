@@ -148,6 +148,8 @@ class Report(Base):
     extract_status: Mapped[str | None] = mapped_column(String(16), index=True)
     extract_error: Mapped[str | None] = mapped_column(Text)          # reason when not "ok"
     extracted_at: Mapped[datetime | None] = mapped_column(DateTime)  # UTC, when attempted
+    extract_retries: Mapped[int | None] = mapped_column(Integer)     # s23: retries made after the first failure
+    extract_gave_up: Mapped[bool | None] = mapped_column(Boolean)    # s23: true = permanent failure, no more retries
 
     date_status: Mapped[str | None] = mapped_column(String(16))      # ok / unknown / too_old
 

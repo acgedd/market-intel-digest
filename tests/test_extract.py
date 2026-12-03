@@ -434,11 +434,18 @@ def test_run_stores_results_and_logs_every_report(engine):
 
 
 def test_run_skips_already_extracted_unless_retry(engine):
-    rid = add(engine, "https://news.com/a", extract_status="failed")
+    rid = add(engine, "https://news.com/a", extract_status="failed", extract_error="timeout after 20s")
     site = Site({"https://news.com/a": html()})
     assert run_extract(engine=engine, fetcher=fetcher_for(site), today=TODAY).total == 0
     s = run_extract(engine=engine, fetcher=fetcher_for(site), today=TODAY, retry_failed=True)
     assert s.counts["ok"] == 1 and get(engine, rid).extract_error is None
+
+
+def test_retry_failed_skips_failures_that_would_fail_again(engine):
+    add(engine, "https://news.com/a", extract_status="failed", extract_error="HTTP 404")
+    site = Site({"https://news.com/a": html()})
+    s = run_extract(engine=engine, fetcher=fetcher_for(site), today=TODAY, retry_failed=True)
+    assert s.total == 0 and site.requests == []
 
 
 def test_run_keeps_search_date_when_page_has_none(engine):
