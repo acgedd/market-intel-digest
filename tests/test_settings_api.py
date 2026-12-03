@@ -533,8 +533,43 @@ def damage(client) -> None:
 def test_get_with_a_damaged_row_is_500_with_a_clear_message(client):
     damage(client)
     r = client.get(URL)
-    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請重新儲存設定"}
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"}
     assert SECRET_TEXT not in r.text
+
+
+def test_damaged_row_is_logged_once_per_distinct_message(client):
+    damage(client)
+    for _ in range(3):
+        assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 1              # not one row per page load
+    with Session(client.app.state.engine) as session, session.begin():  # a different damage is a new message
+        row = session.get(AppSetting, "run")
+        row.value = {"hour": "other", "weekday": 1}
+    assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 2
+    assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 2
+
+
+def test_negative_monthly_limit_is_logged_once_not_per_page_load(client):
+    """The settings row loads fine but the budget check raises: the memo must not be cleared in between."""
+    with Session(client.app.state.engine) as session, session.begin():
+        session.add(AppSetting(key="run", value={"monthly_ai_budget_usd": -1},
+                               updated_at=datetime(2026, 12, 1, 0, 0), updated_by="x"))
+    for _ in range(3):
+        assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 1
+
+
+def test_damaged_again_after_a_repair_is_logged_again(client):
+    damage(client)
+    assert client.get(URL).status_code == 500
+    assert put(client, body_from(get_defaults_body(), updated_at=None)).status_code == 200
+    assert client.get(URL).status_code == 200                           # readable: the memo is cleared
+    with Session(client.app.state.engine) as session, session.begin():
+        session.get(AppSetting, "run").value = {"hour": "late", "weekday": SECRET_TEXT}
+    assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 2
 
 
 def test_put_replaces_a_damaged_row_and_says_so(client):
@@ -557,7 +592,7 @@ def get_defaults_body() -> dict:
 def test_run_now_with_a_damaged_row_is_500_with_the_same_message(live):
     damage(live)
     r = run_now(live)
-    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請重新儲存設定"}
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"}
     assert live.app.state.spawn.calls == []
 
 

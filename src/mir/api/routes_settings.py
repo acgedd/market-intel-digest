@@ -44,7 +44,7 @@ STALE = "設定已被其他人修改，請重新載入"
 NO_SCHEDULER = "伺服器沒有開啟排程（MIR_SCHEDULER）"
 NO_SEARCH_KEY = "伺服器沒有設定 Tavily key"
 NO_AI_KEY = "伺服器沒有設定 AI key（ANTHROPIC_API_KEY）"
-DAMAGED = "設定資料損壞，請重新儲存設定"
+DAMAGED = "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"
 ALREADY_RUNNING = "已經有一次蒐集在執行"
 TOPICS_UNREADABLE = "讀不到關鍵字清單，無法確認主題 ID，這次沒有儲存"
 MAX_LISTED_IDS = 5
@@ -118,11 +118,14 @@ def _damaged(app: FastAPI, exc: BaseException) -> HTTPException:
     """The saved settings cannot be read: 500 with a plain message (never the content); the cause is logged."""
     message = redact(f"{type(exc).__name__}: {exc}")
     print(f"[api] 設定資料損壞：{message}", file=sys.stderr)
-    try:
-        log_activity("settings_damaged", reason="app_settings 讀不了；儲存設定會取代它", error=message,
-                     engine=app.state.engine)
-    except Exception:                      # log_activity already printed why
-        pass
+    # the page reads the settings on every load: one activity row per distinct problem, not one per request
+    if getattr(app.state, "damaged_logged", None) != message:
+        try:
+            log_activity("settings_damaged", reason="app_settings 讀不了；儲存設定會取代它", error=message,
+                         engine=app.state.engine)
+            app.state.damaged_logged = message
+        except Exception:                  # log_activity already printed why; try again on the next request
+            pass
     return HTTPException(status_code=500, detail=DAMAGED)
 
 
@@ -135,9 +138,13 @@ def _load_or_damaged(app: FastAPI, session: Session, defaults: ScheduleSettings)
 
 def _budget(app: FastAPI, now: datetime) -> dict:
     try:
-        return budget_status(app.state.engine, now)
+        status = budget_status(app.state.engine, now)
     except ValueError as exc:               # a saved monthly limit that is not a number
         raise _damaged(app, exc) from None
+    # The settings load comes first and the budget check last, so passing here means both are readable:
+    # only now is a later damage logged anew (clearing earlier would log again on every page load).
+    app.state.damaged_logged = None
+    return status
 
 
 def _run_item(row: ScheduledRun) -> dict:

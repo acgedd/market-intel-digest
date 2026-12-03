@@ -30,6 +30,7 @@ if (!process.env.MIR_E2E_SEED) {
 const seed = JSON.parse(process.env.MIR_E2E_SEED) as {
   db: string;
   auth_db: string;
+  keywords: string;
   username: string;
   password_hash: string;
   pepper: string;
@@ -76,6 +77,12 @@ export default defineConfig({
         // The e2e backend must never reach Claude (s22: 重新產生 has to end in 501). load_dotenv does not
         // replace a variable that is already set, so an empty value also beats a key in .env or the shell.
         ANTHROPIC_API_KEY: "",
+        // s23: the same for Tavily. MIR_SCHEDULER is false on purpose (a value from the shell or .env must not win):
+        // the e2e server has no scheduler, so 立即執行一次 can never start a collection. MIR_KEYWORDS gives the
+        // settings page its three made-up topics.
+        TAVILY_API_KEY: "",
+        MIR_SCHEDULER: "false",
+        MIR_KEYWORDS: seed.keywords,
       },
     },
     {
