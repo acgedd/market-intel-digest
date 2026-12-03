@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,6 +28,8 @@ from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
 from mir.db import log_activity, redact
+from mir.scheduler import SchedulerLoop, reap_stale, spawn_scheduled_run
+from mir.settings import load_schedule_settings
 
 INTERNAL_ERROR = "伺服器內部錯誤，已記錄。請稍後再試"
 BUSY = "系統忙碌，請稍後再試"
@@ -93,6 +97,23 @@ def log_api_error(app: FastAPI, where: str, exc: BaseException, *, engine: Engin
         print(f"[api] {where} 的錯誤寫不進動態紀錄，只留在這份日誌", file=sys.stderr)
 
 
+def _setup_scheduler(app: FastAPI, settings: ApiSettings, engine: Engine) -> None:
+    """Collection runs (s23). `app.state.spawn(row_id) -> pid` starts the child process; the settings route
+    and tests may replace it. A run a former server left `running` is marked `interrupted` at every start
+    (also with the scheduler off), so it can never hold the lock for ever. The weekly loop exists only with
+    MIR_SCHEDULER=true and runs while the app runs (lifespan)."""
+    db_path = Path(engine.url.database).resolve()
+    app.state.spawn = lambda row_id: spawn_scheduled_run(row_id, db_path, settings.keywords_path)
+    try:
+        reap_stale(app.state.write_engine)
+    except Exception as exc:                    # never silent, but a busy database must not stop the server
+        log_api_error(app, "start-up reap_stale", exc)
+    app.state.scheduler = None
+    if settings.scheduler_enabled:
+        app.state.scheduler = SchedulerLoop(engine, app.state.write_engine, load_schedule_settings(),
+                                            lambda row_id: app.state.spawn(row_id))
+
+
 def create_app(settings: ApiSettings, *, engine: Engine | None = None,
                clock: Callable[[], float] = time.time,
                sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> FastAPI:
@@ -100,8 +121,19 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     check_auth_settings(settings)          # no account configured: refuse to start
     if engine is None:
         engine, _ = open_report_db(settings)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        loop = _app.state.scheduler
+        if loop is not None:
+            loop.start()
+        try:
+            yield
+        finally:
+            if loop is not None:
+                await run_in_threadpool(loop.stop)
+
     app = FastAPI(title="MIR 市場情資 API", version="0.1.0",
-                  docs_url=None, redoc_url=None, openapi_url=None)
+                  docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine
     # login events go to activity_log with a short lock wait, so a long pipeline write never stalls login
@@ -110,6 +142,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.clock = clock
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
+    _setup_scheduler(app, settings, engine)
     app.add_middleware(NoSlashRedirect, pages=settings.web_dist is not None)  # first: SecurityHeaders wraps it
     app.add_middleware(SecurityHeaders)
 

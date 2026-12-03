@@ -26,7 +26,7 @@ from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, ST
                     Report)
 from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
-from mir.keywords import KeywordConfig, load_keyword_config
+from mir.keywords import KeywordConfig, load_keyword_config, load_keyword_json
 from mir.quality import newsletter_eligible
 from mir.review import find_source_sentence, number_places, source_sentence, uncited_numbers
 from mir.settings import SHAREPOINT_SUBFOLDERS
@@ -381,14 +381,16 @@ def report_detail(report_id: BoundedId, request: Request) -> dict:
 
 
 def default_keyword_loader(path=None):
-    """Read the keyword workbook, re-reading only when the file changes."""
+    """Read the keyword workbook (or, for a .json path, the keywords.json of the server), re-reading only
+    when the file changes."""
     path = path or KEYWORDS_PATH
     cache: dict = {}
 
     def load() -> KeywordConfig:
         mtime = os.stat(path).st_mtime
         if cache.get("mtime") != mtime:
-            cache["config"], cache["mtime"] = load_keyword_config(path), mtime
+            load = load_keyword_json if str(path).lower().endswith(".json") else load_keyword_config
+            cache["config"], cache["mtime"] = load(path), mtime
         return cache["config"]
     return load
 

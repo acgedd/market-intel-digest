@@ -24,6 +24,11 @@ mode: without an account the API does not start.
                             filters then take the Chinese topic names from it and never read the keyword
                             workbook. Relative = from the project root. A missing or wrong file stops the API.
                             Default empty: names come from the keyword workbook in data/
+  MIR_KEYWORDS             keyword file for the scheduled search (data/keywords.json, made by the bundle script).
+                            "~" and relative paths work like MIR_TOPIC_NAMES. Not read at start: a wrong or
+                            missing file stops the scheduled run, with a message on the row. Empty = none
+  MIR_SCHEDULER             true = this server runs the weekly search by itself and lets the settings page
+                            start one. Default false
   MIR_ALLOWED_ORIGINS       extra origins allowed to log in, log out and save changes. Needed behind a
                             proxy that changes the Host header (X-Forwarded-Host is never read).
                             Default: none (the Origin header must match Host)
@@ -159,7 +164,8 @@ class ApiSettings:
     debug_login_ip: bool = False             # MIR_DEBUG_LOGIN_IP: log the IP a failed login is counted under
     db_path: Path | None = None              # None = DATABASE_URL in .env, else <project>/mir.db
     auth_db_path: Path = DEFAULT_AUTH_DB
-    keywords_path: Path | None = None        # None = the default keyword workbook in data/
+    keywords_path: Path | None = None        # MIR_KEYWORDS (keywords.json). None = the default keyword workbook in data/
+    scheduler_enabled: bool = False          # MIR_SCHEDULER: weekly schedule thread and "run now"
     web_dist: Path | None = None             # None = web mode off (no pages served)
     topic_names_path: Path | None = None     # None = topic names come from the keyword workbook
 
@@ -234,6 +240,8 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         auth_db_path=Path(raw_auth).expanduser().resolve() if raw_auth else DEFAULT_AUTH_DB,
         web_dist=parse_project_path(get("MIR_WEB_DIST")),
         topic_names_path=parse_project_path(get("MIR_TOPIC_NAMES")),
+        keywords_path=parse_project_path(get("MIR_KEYWORDS")),
+        scheduler_enabled=parse_bool(env, "MIR_SCHEDULER", False),
     )
     check_auth_settings(settings)
     if settings.web_dist is not None:
