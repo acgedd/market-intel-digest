@@ -18,7 +18,9 @@ Costs money (Claude, Tavily): only the server and the "run now" button start it.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import traceback
 from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
@@ -34,6 +36,38 @@ from mir.settings import load_schedule_settings
 
 RUNNING, OK, ERROR = "running", "ok", "error"
 MONTHLY_CAP_TEXT = "達到本月 AI 花費上限"
+LIMIT_NOTE = "達到每次上限，剩下的下次繼續"
+# a stop at one of the per-run limits is normal when there is a backlog: not an error (the monthly cap is)
+PER_RUN_LIMIT_ERRORS = ("達到篩選單次花費上限", "達到總花費上限", "達到摘要花費上限")
+SEARCH_LIMIT_DETAIL = "達到搜尋上限"
+
+
+class RedactingStream:
+    """Wraps stdout / stderr of the child: complete lines go through db.redact() before they reach
+    scheduled_runs.log, so a key that ends up in a message or a traceback is never written to the file.
+    A line is held back until it is complete (a key may arrive in pieces)."""
+
+    def __init__(self, raw):
+        self._raw, self._pending = raw, ""
+
+    def write(self, text: str) -> int:
+        self._pending += text
+        *lines, self._pending = self._pending.split("\n")
+        for line in lines:
+            self._raw.write((redact(line) or "") + "\n")
+        return len(text)
+
+    def flush(self) -> None:
+        self._raw.flush()
+
+    def close_all(self) -> None:
+        if self._pending:
+            self._raw.write(redact(self._pending) or "")
+            self._pending = ""
+        self._raw.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
 
 
 def _utcnow() -> datetime:
@@ -56,6 +90,19 @@ def _finish(engine, row_id: int, status: str, message: str, run_id: str | None) 
 
 def _mentions_monthly_cap(text: str) -> bool:
     return "MonthlyBudgetExceeded" in text or "本月 AI 花費" in text
+
+
+def _split_errors(summary) -> tuple[list[str], bool]:
+    """(real step errors, whether the run stopped at a per-run limit)."""
+    real, limited = [], False
+    for step in summary.steps:
+        if step.error and step.error.startswith(PER_RUN_LIMIT_ERRORS):
+            limited = True
+        elif step.error:
+            real.append(f"{step.name}：{step.error}")
+        if SEARCH_LIMIT_DETAIL in (step.detail or ""):
+            limited = True
+    return real, limited
 
 
 def _execute(engine, row_id: int, run_id: str, echo) -> tuple[str, str]:
@@ -81,11 +128,13 @@ def _execute(engine, row_id: int, run_id: str, echo) -> tuple[str, str]:
     retry = run_extract(engine=engine, retry_failed=True, max_retries=defaults.max_extract_retries,
                         run_id=run_id, echo=echo)
 
-    step_errors = [f"{step.name}：{step.error}" for step in summary.steps if step.error]
+    step_errors, limited = _split_errors(summary)
     parts = [f"新報告 {len(summary.new_report_ids)} 篇", f"搜尋 {summary.searches} 次",
              f"摘要 {len(summary.summarized_ids)} 篇", f"花費 US${summary.cost_usd:.2f}",
              f"流程失敗 {summary.failed}",
              f"重試擷取 {retry.total} 篇（仍失敗 {retry.counts[EXTRACT_FAILED]}）"]
+    if limited:
+        parts.append(LIMIT_NOTE)
     if step_errors:
         errors = "；".join(step_errors)
         if _mentions_monthly_cap(errors) and MONTHLY_CAP_TEXT not in errors:
@@ -96,11 +145,12 @@ def _execute(engine, row_id: int, run_id: str, echo) -> tuple[str, str]:
 
 def run_scheduled(row_id: int, *, engine=None, echo=print) -> int:
     engine = init_db(engine or get_engine())
-    with Session(engine) as session:
+    with Session(engine) as session, session.begin():
         row = session.get(ScheduledRun, row_id)
         if row is None or row.status != RUNNING:
             echo(f"第 {row_id} 筆排程紀錄不存在或不是執行中，不做事")
             return 2
+        row.pid = os.getpid()      # the server's own write after the spawn may fail: the row must still show who runs
     run_id = new_run_id()
     try:
         status, message = _execute(engine, row_id, run_id, echo)
@@ -123,7 +173,17 @@ def main(argv: list[str] | None = None) -> int:
                                      description="排程或「立即執行一次」的蒐集（會花錢；由伺服器啟動）")
     parser.add_argument("--row", type=int, required=True, help="scheduled_runs 的編號")
     args = parser.parse_args(argv)
-    return run_scheduled(args.row)
+    streams = [RedactingStream(sys.stdout), RedactingStream(sys.stderr)]
+    sys.stdout, sys.stderr = streams
+    try:
+        return run_scheduled(args.row)
+    except Exception:
+        # run_scheduled already wrote the error on the row; the traceback goes to the log with keys masked
+        print(traceback.format_exc(), file=sys.stderr)
+        return 1
+    finally:
+        for stream in streams:
+            stream.close_all()
 
 
 if __name__ == "__main__":
