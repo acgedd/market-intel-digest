@@ -9,7 +9,7 @@ process. The run is a child process so that stopping or restarting the API does 
 - A run that was interrupted (server restart, killed process) is marked `interrupted` by `reap_stale`,
   so the lock is never held forever.
 - A server that was asleep catches up only the most recent slot, never every missed week.
-- Nothing is skipped quietly: a slot that cannot start (a run is busy, the month's AI budget is used up)
+- Nothing is skipped quietly: a slot that cannot start (a run is busy, a key is missing, the month's AI budget is used up)
   writes an activity_log row `scheduler_skip` and a `scheduled_runs` row with status `skipped`, so the slot is
   used up for good (a restart days later does not run it late); any other failure writes `scheduler_error`.
 
@@ -27,13 +27,14 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from dotenv import load_dotenv
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from mir.api.database import write_session
 from mir.app_settings import RunSettings, load_run_settings
 from mir.budget import budget_status, exceeded_message
-from mir.db import PROJECT_ROOT, ScheduledRun, log_activity, redact
+from mir.db import PROJECT_ROOT, ActivityLog, ScheduledRun, log_activity, redact
 from mir.settings import ScheduleSettings
 
 TZ = "Asia/Taipei"
@@ -41,6 +42,8 @@ RUNNING, OK, ERROR, INTERRUPTED, SKIPPED = "running", "ok", "error", "interrupte
 LOG_NAME = "scheduled_runs.log"
 NO_PID_GRACE = timedelta(minutes=2)       # a row that never got a pid: the spawn itself must have failed
 MAX_RUN_AGE = timedelta(hours=12)         # a "running" row older than this is never a live run (pid reuse)
+KEY_NAMES = (("ANTHROPIC_API_KEY", "沒有 AI key（ANTHROPIC_API_KEY）"),
+             ("TAVILY_API_KEY", "沒有 Tavily key（TAVILY_API_KEY）"))
 INTERRUPTED_MESSAGE = "伺服器重開或程序中斷，這次蒐集沒有完成（interrupted）"
 
 
@@ -50,6 +53,13 @@ class RunBusy(Exception):
 
 class SlotTaken(Exception):
     """This time slot already has a scheduled run (or a skipped row)."""
+
+
+def key_present(name: str) -> bool:
+    """True when the environment variable (or <project>/.env, loaded as search.py and llm.py load it) is not
+    empty. The value itself is never returned or logged."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    return bool(os.environ.get(name, "").strip())
 
 
 def _naive_utc(moment: datetime) -> datetime:
@@ -75,6 +85,24 @@ def latest_slot(settings: RunSettings, now: datetime, tz: str = TZ) -> datetime 
     slot = datetime.combine(day, time(settings.hour, settings.minute), tzinfo=zone)
     if slot > local_now:
         slot = datetime.combine(day - timedelta(days=7), time(settings.hour, settings.minute), tzinfo=zone)
+    return slot.astimezone(UTC).replace(tzinfo=None)
+
+
+def next_slot(settings: RunSettings, now: datetime, tz: str = TZ, *, session: Session | None = None,
+              floor: datetime | None = None) -> datetime | None:
+    """What the schedule will do next (UTC without a time zone); None when the schedule is off.
+
+    With a `session`, the latest slot is returned while it is still due (it passes the `schedule_since` /
+    `floor` check and has no scheduled_runs row): the loop starts it at its next look. Otherwise it is the
+    first weekly time after `now`."""
+    last = latest_slot(settings, now, tz)
+    if last is None:
+        return None
+    if session is not None and due_slot(session, settings, now, tz=tz, floor=floor) is not None:
+        return last
+    zone = ZoneInfo(tz)
+    day = last.replace(tzinfo=UTC).astimezone(zone).date() + timedelta(days=7)
+    slot = datetime.combine(day, time(settings.hour, settings.minute), tzinfo=zone)
     return slot.astimezone(UTC).replace(tzinfo=None)
 
 
@@ -207,15 +235,18 @@ def start_run(write_engine: Engine, *, trigger: str, slot: datetime | None, by: 
     that writes the row."""
     now = _naive_utc(now)
     with write_session(write_engine) as session:
-        if session.scalar(select(ScheduledRun.id).where(ScheduledRun.status == RUNNING).limit(1)) is not None:
-            raise RunBusy("已經有一次蒐集在執行")
+        # a slot that is already used is reported first: it is not waiting for the lock, it is finished
         if trigger == "schedule" and slot is not None and session.scalar(select(ScheduledRun.id).where(
                 ScheduledRun.trigger == "schedule", ScheduledRun.slot == slot).limit(1)) is not None:
             raise SlotTaken(f"slot {slot.isoformat()}Z 已經有一筆紀錄")
+        if session.scalar(select(ScheduledRun.id).where(ScheduledRun.status == RUNNING).limit(1)) is not None:
+            raise RunBusy("已經有一次蒐集在執行")
         row = ScheduledRun(trigger=trigger, slot=slot, status=RUNNING, started_at=now, requested_by=by)
         session.add(row)
         session.flush()
         row_id = row.id
+        if trigger == "manual":          # the press of 立即執行一次 is on record together with the run row
+            session.add(ActivityLog(step="run_now", status="ok", reason=redact(f"run {row_id} | by {by}")))
     try:
         pid = spawn(row_id)
     except Exception as exc:
@@ -229,8 +260,8 @@ def start_run(write_engine: Engine, *, trigger: str, slot: datetime | None, by: 
     with write_session(write_engine) as session:
         row = session.get(ScheduledRun, row_id)
         row.pid = pid
-    log_activity("scheduled_run_start", reason=f"{trigger}" + (f" | slot {slot.isoformat()}Z" if slot else ""),
-                 engine=write_engine)
+    log_activity("scheduled_run_start", reason=f"{trigger}" + (f" | slot {slot.isoformat()}Z" if slot else "")
+                 + (f" | by {by}" if by else ""), engine=write_engine)
     return row
 
 
@@ -268,8 +299,9 @@ class SchedulerLoop:
 
     def __init__(self, engine: Engine, write_engine: Engine, defaults: ScheduleSettings,
                  spawn: Callable[[int], int], *, interval: float | None = None,
-                 alive: Callable[[int], bool] = pid_alive):
+                 alive: Callable[[int], bool] = pid_alive, has_key: Callable[[str], bool] | None = None):
         self.engine, self.write_engine, self.defaults = engine, write_engine, defaults
+        self.has_key = has_key or key_present
         self.spawn = spawn
         self.interval = float(interval if interval is not None else defaults.check_interval_seconds)
         self.alive = alive
@@ -324,10 +356,14 @@ class SchedulerLoop:
 
     def _skip(self, slot: datetime, why: str, now: datetime) -> None:
         """Use the slot up for good: a `skipped` row (survives a restart), plus an activity_log row.
+        The row is added only when the slot has none yet (checked in the same write transaction).
         The in-memory set only covers the case that the row cannot be written (that failure is logged)."""
         message = f"slot {slot.isoformat()}Z 沒有執行：{why}"
         try:
             with write_session(self.write_engine) as session:
+                if session.scalar(select(ScheduledRun.id).where(
+                        ScheduledRun.trigger == "schedule", ScheduledRun.slot == slot).limit(1)) is not None:
+                    return                 # the slot already has a row (a run, or an earlier skip): nothing to add
                 session.add(ScheduledRun(trigger="schedule", slot=slot, status=SKIPPED, started_at=now,
                                          finished_at=now, message=message))
         except Exception as exc:
@@ -343,6 +379,10 @@ class SchedulerLoop:
             settings = load_run_settings(session, self.defaults)
             slot = due_slot(session, settings, now, tz=self.defaults.timezone, floor=self.started_at)
         if slot is None or slot in self._skipped:
+            return None
+        missing = [text for name, text in KEY_NAMES if not self.has_key(name)]
+        if missing:                        # a run would only fail (or spend searches for nothing)
+            self._skip(slot, "、".join(missing), now)
             return None
         status = budget_status(self.engine, now)
         if status["exceeded"]:
