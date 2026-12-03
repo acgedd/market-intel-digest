@@ -296,7 +296,7 @@ class ScheduledRun(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trigger: Mapped[str] = mapped_column(String(16))                 # schedule / manual
     slot: Mapped[datetime | None] = mapped_column(DateTime, index=True)   # scheduled time (UTC); NULL for manual
-    status: Mapped[str] = mapped_column(String(16), index=True)      # running / ok / error / interrupted
+    status: Mapped[str] = mapped_column(String(16), index=True)      # running / ok / error / interrupted / skipped (slot not run: busy or monthly cap)
     run_id: Mapped[str | None] = mapped_column(String(32))           # the pipeline run_id used in activity_log
     pid: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
