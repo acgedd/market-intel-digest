@@ -551,6 +551,16 @@ def test_damaged_row_is_logged_once_per_distinct_message(client):
     assert len(activity(client, "settings_damaged")) == 2
 
 
+def test_negative_monthly_limit_is_logged_once_not_per_page_load(client):
+    """The settings row loads fine but the budget check raises: the memo must not be cleared in between."""
+    with Session(client.app.state.engine) as session, session.begin():
+        session.add(AppSetting(key="run", value={"monthly_ai_budget_usd": -1},
+                               updated_at=datetime(2026, 12, 1, 0, 0), updated_by="x"))
+    for _ in range(3):
+        assert client.get(URL).status_code == 500
+    assert len(activity(client, "settings_damaged")) == 1
+
+
 def test_damaged_again_after_a_repair_is_logged_again(client):
     damage(client)
     assert client.get(URL).status_code == 500

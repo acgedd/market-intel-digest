@@ -131,18 +131,20 @@ def _damaged(app: FastAPI, exc: BaseException) -> HTTPException:
 
 def _load_or_damaged(app: FastAPI, session: Session, defaults: ScheduleSettings) -> RunSettings:
     try:
-        settings = load_run_settings(session, defaults)
+        return load_run_settings(session, defaults)
     except ValueError as exc:
         raise _damaged(app, exc) from None
-    app.state.damaged_logged = None        # readable again: a later damage is logged anew
-    return settings
 
 
 def _budget(app: FastAPI, now: datetime) -> dict:
     try:
-        return budget_status(app.state.engine, now)
+        status = budget_status(app.state.engine, now)
     except ValueError as exc:               # a saved monthly limit that is not a number
         raise _damaged(app, exc) from None
+    # The settings load comes first and the budget check last, so passing here means both are readable:
+    # only now is a later damage logged anew (clearing earlier would log again on every page load).
+    app.state.damaged_logged = None
+    return status
 
 
 def _run_item(row: ScheduledRun) -> dict:
