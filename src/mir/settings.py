@@ -5,6 +5,7 @@
 - config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
 - config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping)
 - config/newsletter.toml -> NewsletterSettings (prompts per reader, reports per newsletter, cost cap)
+- config/schedule.toml -> ScheduleSettings (weekly schedule defaults, monthly AI budget, per-run limits)
 
 Report terms are not here: they come from the keyword workbook (查詢組合規則 > 報告型態).
 Invalid or missing settings raise SettingsError with the file and key name.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mir.db import PROJECT_ROOT
 
@@ -427,4 +429,74 @@ def load_newsletter_settings(path: str | Path = NEWSLETTER_SETTINGS_PATH) -> New
         summary_target_chars=lengths["summary_target_chars"],
         why_max_chars=lengths["why_max_chars"],
         summary_max_chars=lengths["summary_max_chars"],
+    )
+
+
+# ---------- schedule and monthly AI budget (s23) ----------
+
+SCHEDULE_SETTINGS_PATH = PROJECT_ROOT / "config" / "schedule.toml"
+PRIORITIES = ("P1", "P2", "P3")
+
+
+@dataclass(frozen=True)
+class ScheduleSettings:
+    timezone: str                       # schedule times are read in this zone, e.g. Asia/Taipei
+    enabled: bool                       # default for the settings page; the page can override it
+    weekday: int                        # 0 = Monday ... 6 = Sunday
+    hour: int
+    minute: int
+    monthly_ai_budget_usd: float        # all AI calls together, from the 1st of the month (Taiwan time)
+    max_searches_per_run: int           # Tavily searches in one scheduled run
+    max_cost_usd_per_run: float         # AI cost in one scheduled run
+    default_enabled_priorities: tuple[str, ...]   # topics of these priorities are on until the page says otherwise
+    max_extract_retries: int            # retries after the first failed fetch (retryable failures only)
+    check_interval_seconds: int         # how often the server looks at the clock
+
+
+def _bool(data: dict, key: str, path: Path) -> bool:
+    value = data.get(key)
+    if not isinstance(value, bool):
+        raise SettingsError(f"{path.name}：{key} 必須是 true 或 false")
+    return value
+
+
+def _in_range(data: dict, key: str, low: int, high: int, path: Path) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise SettingsError(f"{path.name}：{key} 必須是 {low} 到 {high} 的整數")
+    return value
+
+
+def _non_negative(data: dict, key: str, path: Path) -> float:
+    value = data.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        raise SettingsError(f"{path.name}：{key} 必須是 0 以上的數字")
+    return float(value)
+
+
+def load_schedule_settings(path: str | Path = SCHEDULE_SETTINGS_PATH) -> ScheduleSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    timezone = _text(data, "timezone", path)
+    try:
+        ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise SettingsError(f"{path.name}：timezone 的「{timezone}」不是時區名稱（例：Asia/Taipei）") from exc
+    priorities = _str_list(data, "default_enabled_priorities", path, allow_empty=True)
+    unknown = [p for p in priorities if p not in PRIORITIES]
+    if unknown:
+        raise SettingsError(f"{path.name}：default_enabled_priorities 裡的「{unknown[0]}」不是優先級"
+                            f"（{'、'.join(PRIORITIES)}）")
+    return ScheduleSettings(
+        timezone=timezone,
+        enabled=_bool(data, "enabled", path),
+        weekday=_in_range(data, "weekday", 0, 6, path),
+        hour=_in_range(data, "hour", 0, 23, path),
+        minute=_in_range(data, "minute", 0, 59, path),
+        monthly_ai_budget_usd=_non_negative(data, "monthly_ai_budget_usd", path),
+        max_searches_per_run=_at_least(data, "max_searches_per_run", 1, path),
+        max_cost_usd_per_run=_positive(data, "max_cost_usd_per_run", path),
+        default_enabled_priorities=priorities,
+        max_extract_retries=_int(data, "max_extract_retries", path),
+        check_interval_seconds=_at_least(data, "check_interval_seconds", 1, path),
     )

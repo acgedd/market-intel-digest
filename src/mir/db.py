@@ -271,6 +271,38 @@ class NewsletterDraft(Base):
     updated_by: Mapped[str | None] = mapped_column(String(200))
 
 
+# ---------- settings and schedule (s23) ----------
+
+RUN_SETTINGS_KEY = "run"      # the one app_settings row today
+
+
+class AppSetting(Base):
+    """Settings the settings page saves. Only one row today: key "run" (schedule, limits, topic switches).
+    No row = the defaults in config/schedule.toml."""
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)   # UTC, milliseconds (conflict check)
+    updated_by: Mapped[str | None] = mapped_column(String(200))
+
+
+class ScheduledRun(Base):
+    """One collection run started by the schedule or by the 立即執行一次 button."""
+    __tablename__ = "scheduled_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trigger: Mapped[str] = mapped_column(String(16))                 # schedule / manual
+    slot: Mapped[datetime | None] = mapped_column(DateTime, index=True)   # scheduled time (UTC); NULL for manual
+    status: Mapped[str] = mapped_column(String(16), index=True)      # running / ok / error / interrupted
+    run_id: Mapped[str | None] = mapped_column(String(32))           # the pipeline run_id used in activity_log
+    pid: Mapped[int | None] = mapped_column(Integer)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    message: Mapped[str | None] = mapped_column(Text)                # summary or the error
+    requested_by: Mapped[str | None] = mapped_column(String(200))
+
+
 # ---------- engine ----------
 
 _engines: dict[str, Engine] = {}
