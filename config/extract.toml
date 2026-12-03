@@ -49,3 +49,6 @@ pdf_parse_timeout_seconds = 60
 # Largest size (MB) one compressed part of a PDF may expand to.
 # Stops "decompression bombs" (small file that expands to gigabytes).
 pdf_max_decompressed_mb = 50
+# Memory limit (MB) for the PDF child process. Linux only (resource.setrlimit RLIMIT_AS);
+# ignored on Windows. A PDF that needs more is marked "failed" (PDF 超過記憶體上限).
+pdf_max_memory_mb = 1024
