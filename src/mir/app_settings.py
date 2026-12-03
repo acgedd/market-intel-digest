@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -94,8 +94,12 @@ def _check_int(name: str, value, low: int, high: int) -> None:
 
 
 def _check_number(name: str, value, low: float, high: float) -> None:
-    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
-            or not low <= value <= high):
+    try:
+        ok = (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+              and low <= value <= high)
+    except OverflowError:                        # an integer too large to be a float
+        ok = False
+    if not ok:
         raise ValueError(f"{name} 必須是 {low:g} 到 {high:g} 的數字")
 
 
@@ -115,7 +119,7 @@ def validate_run_settings(new: RunSettings) -> None:
 
 
 def save_run_settings(session: Session, new: RunSettings, *, by: str, now: datetime,
-                      defaults: ScheduleSettings | None = None) -> RunSettings:
+                      defaults: ScheduleSettings | None = None, damaged_ok: bool = False) -> RunSettings:
     """Save `new` in the caller's transaction and return what was saved.
 
     Raises ValueError (nothing written) when a value is out of range: weekday 0-6, hour 0-23, minute 0-59,
@@ -123,11 +127,22 @@ def save_run_settings(session: Session, new: RunSettings, *, by: str, now: datet
 
     `schedule_since` is not taken from `new`: it becomes `now` when the schedule goes from off to on or
     its weekday / hour / minute changes, and stays as it was otherwise (so switching the schedule on
-    never runs a time slot that has already passed). `updated_at` becomes `now`."""
+    never runs a time slot that has already passed). `updated_at` becomes `now`, but never the same as or
+    earlier than the stamp before (at least 1 ms later), so two saves can always be told apart.
+
+    A saved row that cannot be read raises ValueError, unless `damaged_ok`: then it is replaced as if
+    nothing had been saved (the caller says so in its log)."""
     validate_run_settings(new)
     defaults = defaults or load_schedule_settings()
-    before = load_run_settings(session, defaults)
+    try:
+        before = load_run_settings(session, defaults)
+    except ValueError:
+        if not damaged_ok:
+            raise
+        before = defaults_as_settings(defaults)
     moment = _naive_utc(now)
+    if before.updated_at is not None and moment <= before.updated_at:
+        moment = before.updated_at + timedelta(milliseconds=1)
     restarted = ((new.enabled and not before.enabled)
                  or (new.weekday, new.hour, new.minute) != (before.weekday, before.hour, before.minute))
     since = moment if restarted else before.schedule_since

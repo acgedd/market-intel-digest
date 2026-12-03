@@ -38,14 +38,16 @@ RUNNING, OK, ERROR = "running", "ok", "error"
 MONTHLY_CAP_TEXT = "達到本月 AI 花費上限"
 LIMIT_NOTE = "達到每次上限，剩下的下次繼續"
 # a stop at one of the per-run limits is normal when there is a backlog: not an error (the monthly cap is)
-PER_RUN_LIMIT_ERRORS = ("達到篩選單次花費上限", "達到總花費上限", "達到摘要花費上限")
+PER_RUN_LIMIT_ERRORS = ("達到篩選單次花費上限", "達到總花費上限", "達到摘要花費上限", "總花費上限 US$")
 SEARCH_LIMIT_DETAIL = "達到搜尋上限"
 
 
 class RedactingStream:
     """Wraps stdout / stderr of the child: complete lines go through db.redact() before they reach
     scheduled_runs.log, so a key that ends up in a message or a traceback is never written to the file.
-    A line is held back until it is complete (a key may arrive in pieces)."""
+    A line is held back until it is complete (a key may arrive in pieces).
+    Limits: bytes written straight to `.buffer` and the output of the PDF worker subprocess do not pass through
+    here, so they are not redacted."""
 
     def __init__(self, raw):
         self._raw, self._pending = raw, ""

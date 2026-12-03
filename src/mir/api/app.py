@@ -23,7 +23,7 @@ from sqlalchemy import Engine, create_engine
 from starlette.concurrency import run_in_threadpool
 
 from mir.api import (routes_activity, routes_auth, routes_curate, routes_english, routes_newsletter, routes_reports,
-                     routes_web)
+                     routes_settings, routes_web)
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
@@ -82,7 +82,8 @@ class NoSlashRedirect:
 def _validation_message(exc: RequestValidationError) -> str:
     parts = []
     for err in exc.errors():
-        where = ".".join(str(x) for x in err.get("loc", ()) if x not in ("query", "body", "path", "header"))
+        where = ".".join(str(x)[:32] for x in err.get("loc", ())      # a key the client sent is echoed cut
+                         if x not in ("query", "body", "path", "header"))
         parts.append(f"{where or '參數'}：{err.get('msg', '格式錯誤')}")
     return "參數錯誤：" + "；".join(parts)
 
@@ -179,6 +180,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     routes_curate.register(app)
     routes_english.register(app)
     routes_newsletter.register(app)
+    routes_settings.register(app)
     if settings.web_dist is not None:
         routes_web.register(app)           # production only: pages and assets on the same address
     return app
