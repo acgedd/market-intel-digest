@@ -35,9 +35,10 @@ from sqlalchemy.orm import Session, defer
 
 from mir.api.timefmt import iso_utc
 from mir.curation import adopted_report_ids
+from mir.budget import budget_status, exceeded_message
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
                     ActivityLog, NewsletterDraft, Report, log_activity, redact)
-from mir.llm import LLMError, LLMResult, call_sonnet, has_api_key
+from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
 from mir.settings import NEWSLETTER_SETTINGS_PATH, NewsletterSettings  # noqa: F401  (path re-exported for tests)
@@ -495,6 +496,16 @@ def over_budget(engine, settings: NewsletterSettings, now: datetime) -> OverBudg
                       "請明天再試（上限在 config/newsletter.toml）")
 
 
+def monthly_over_budget(engine, now: datetime) -> NewsletterError | None:
+    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached
+    (OverBudget, 429), or the saved limit is damaged (NewsletterError, 502)."""
+    try:
+        status = budget_status(engine, now)
+    except ValueError as exc:
+        return NewsletterError(f"無法確認本月 AI 花費上限：{exc}")
+    return OverBudget(exceeded_message(status)) if status["exceeded"] else None
+
+
 def _log_row(step: str, *, reason: str, cost_usd: float | None = None, kept: int = 1,
              error: str | None = None) -> ActivityLog:
     """An activity_log row to add inside a write transaction (same shape as db.log_activity)."""
@@ -600,7 +611,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
 
     if client is None and not has_api_key():
         _refuse(reader, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生電子報"))
-    refused = over_budget(engine, settings, clock())
+    refused = over_budget(engine, settings, clock()) or monthly_over_budget(engine, clock())
     if refused:
         _refuse(reader, by, write_engine, refused)
     if not _one_at_a_time.acquire(blocking=False):
@@ -641,6 +652,8 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
             problems = [NO_TIME_NOTE] + problems
         elif problems and over_budget(engine, settings, clock()):      # the first call reached the cap
             problems = problems + ["已達每日花費上限，沒有重寫"]
+        elif problems and monthly_over_budget(engine, clock()):      # the first call reached the monthly cap
+            problems = problems + ["已達本月 AI 花費上限，沒有重寫"]
         elif problems:       # one rewrite with the problems listed
             retry = prompt + "\n\n" + load_prompt(settings.retry_prompt,
                                                   problems="\n".join(f"- {p}" for p in problems))
@@ -649,6 +662,8 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
                 problems = check_output(out, planned, settings, banned)
             except (LLMError, OutputError) as exc:       # keep the first answer, flag it for a person
                 problems = problems + [f"重寫失敗：{exc}"]
+    except MonthlyBudgetExceeded as exc:     # the cap was reached before the first call went out
+        raise OverBudget(str(exc)) from exc
     except (LLMError, OutputError) as exc:
         raise NewsletterError(f"電子報產生失敗：{exc}") from exc
 

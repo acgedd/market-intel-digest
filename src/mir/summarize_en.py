@@ -33,9 +33,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from mir.budget import budget_status, exceeded_message
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED, ActivityLog, Report,
                     log_activity)
-from mir.llm import LLMError, LLMResult, call_sonnet, has_api_key
+from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import EnglishSettings
 from mir.summarize import (DATE_UNKNOWN_NOTE, READERS, OutputError, parse_output, report_input,
@@ -248,6 +249,16 @@ def over_budget(engine, settings: EnglishSettings, now: datetime) -> OverBudget 
                       "請明天再試（上限在 config/summarize.toml 的 [english]）")
 
 
+def monthly_over_budget(engine, now: datetime) -> EnglishError | None:
+    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached
+    (OverBudget, 429), or the saved limit is damaged (EnglishError, 502)."""
+    try:
+        status = budget_status(engine, now)
+    except ValueError as exc:
+        return EnglishError(f"無法確認本月 AI 花費上限：{exc}")
+    return OverBudget(exceeded_message(status)) if status["exceeded"] else None
+
+
 def _write(r, settings, max_input_chars, engine, write_engine, write_session, by, client, now):
     report_id = r.id
     if r.summary_en:                       # written while this request waited for the lock
@@ -260,7 +271,7 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
         _refuse(r, by, write_engine, NotReady("這篇的摘要資料不完整（沒有讀者或原文），不能產生英文版"))
     if client is None and not has_api_key():
         _refuse(r, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生英文版"))
-    refused = over_budget(engine, settings, now())
+    refused = over_budget(engine, settings, now()) or monthly_over_budget(engine, now())
     if refused:
         _refuse(r, by, write_engine, refused)
 
@@ -293,14 +304,19 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
         problems = check_english(out, source, readers)
         if problems and over_budget(engine, settings, now()):    # the first call reached the cap
             problems = problems + ["已達每日花費上限，沒有重寫"]
+        elif problems and monthly_over_budget(engine, now()):    # the first call reached the monthly cap
+            problems = problems + ["已達本月 AI 花費上限，沒有重寫"]
         elif problems:      # one rewrite with the problems listed
             retry = prompt + "\n\n" + load_prompt(f"{version}_retry",
                                                   problems="\n".join(f"- {p}" for p in problems))
             try:
                 out = ask(retry)
                 problems = check_english(out, source, readers)
-            except OutputError as exc:   # keep the first answer, flag it for a person
+            except (OutputError, MonthlyBudgetExceeded) as exc:   # keep the first answer, flag it for a person
                 problems = problems + [f"重寫失敗：{exc}"]
+    except MonthlyBudgetExceeded as exc:     # the cap was reached before the first call went out
+        log(error=str(exc))
+        raise OverBudget(str(exc)) from exc
     except (LLMError, OutputError) as exc:
         log(error=str(exc))
         raise EnglishError(f"英文版產生失敗：{exc}") from exc
