@@ -1,7 +1,8 @@
 """Test database for the front-end end-to-end tests (web/e2e). Not a test module, not an API.
 
   python tests/e2e_seed.py create                 new temp folder with a seeded report DB, an empty
-                                                  login DB and a random test account; prints one JSON line
+                                                  login DB, a small keywords.json and a random test account;
+                                                  prints one JSON line
   python tests/e2e_seed.py add-activity --db P    write one activity row (--error TEXT makes it an error row)
   python tests/e2e_seed.py cleanup --dir D        delete a folder made by `create`
 
@@ -30,6 +31,7 @@ from sqlalchemy.orm import Session  # noqa: E402
 
 from mir import db  # noqa: E402
 from mir.api.passwords import hash_password, new_pepper  # noqa: E402
+from mir.keywords import CATEGORY_TO_SCOPE, KeywordConfig, QueryRule, Topic, write_keyword_json  # noqa: E402
 
 PREFIX = "mir-e2e-"
 TEST_USER = "e2e-client"
@@ -213,6 +215,21 @@ def _seed_newsletter(session: Session) -> None:
     session.commit()
 
 
+# For web/e2e/settings.spec.ts: the keyword file of the server (data/keywords.json) with three made-up topics. Two P1
+# are on by default, the P2 is off. Written with the same function the deploy bundle uses (no workbook, no note).
+KEYWORD_TOPICS = (("E2E-01", "P1", "測試主題一"), ("E2E-02", "P1", "測試主題二"), ("E2E-03", "P2", "測試主題三"))
+
+
+def _write_keywords(path: Path) -> None:
+    _refuse_if_protected(path)
+    topics = [Topic(id=topic_id, category="Market Trend", subcategory="", topic_en=f"E2E topic {topic_id}",
+                    topic_zh=name, keywords_en=("industrial ethernet",), keywords_zh=(), priority=priority,
+                    product_lines=(), readers=(), note="")
+              for topic_id, priority, name in KEYWORD_TOPICS]
+    rules = [QueryRule(scope=scope, rule="(report|forecast)") for scope in CATEGORY_TO_SCOPE.values()]
+    write_keyword_json(KeywordConfig(topics=topics, product_lines=[], exclusions=[], query_rules=rules), path)
+
+
 def create() -> dict:
     base = _temp_base()
     _remove_stale(base)
@@ -220,6 +237,8 @@ def create() -> dict:
     report_db, auth_db = folder / "mir-e2e.db", folder / "auth-e2e.db"
     _refuse_if_protected(report_db)
     _refuse_if_protected(auth_db)
+    keywords = folder / "keywords-e2e.json"
+    _write_keywords(keywords)
     engine = db.init_db(db.get_engine(f"sqlite:///{report_db.as_posix()}"))
     with Session(engine) as session:
         for row in _reports():
@@ -235,7 +254,8 @@ def create() -> dict:
                     error="E2E 測試資料：HTTP 404", engine=engine)
     engine.dispose()
     password = secrets.token_urlsafe(18)
-    return {"dir": str(folder), "db": str(report_db), "auth_db": str(auth_db), "username": TEST_USER,
+    return {"dir": str(folder), "db": str(report_db), "auth_db": str(auth_db), "keywords": str(keywords),
+            "username": TEST_USER,
             "password": password, "password_hash": hash_password(password, n=2 ** 14), "pepper": new_pepper()}
 
 

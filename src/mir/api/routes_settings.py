@@ -44,7 +44,7 @@ STALE = "設定已被其他人修改，請重新載入"
 NO_SCHEDULER = "伺服器沒有開啟排程（MIR_SCHEDULER）"
 NO_SEARCH_KEY = "伺服器沒有設定 Tavily key"
 NO_AI_KEY = "伺服器沒有設定 AI key（ANTHROPIC_API_KEY）"
-DAMAGED = "設定資料損壞，請重新儲存設定"
+DAMAGED = "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"
 ALREADY_RUNNING = "已經有一次蒐集在執行"
 TOPICS_UNREADABLE = "讀不到關鍵字清單，無法確認主題 ID，這次沒有儲存"
 MAX_LISTED_IDS = 5
@@ -118,19 +118,24 @@ def _damaged(app: FastAPI, exc: BaseException) -> HTTPException:
     """The saved settings cannot be read: 500 with a plain message (never the content); the cause is logged."""
     message = redact(f"{type(exc).__name__}: {exc}")
     print(f"[api] 設定資料損壞：{message}", file=sys.stderr)
-    try:
-        log_activity("settings_damaged", reason="app_settings 讀不了；儲存設定會取代它", error=message,
-                     engine=app.state.engine)
-    except Exception:                      # log_activity already printed why
-        pass
+    # the page reads the settings on every load: one activity row per distinct problem, not one per request
+    if getattr(app.state, "damaged_logged", None) != message:
+        try:
+            log_activity("settings_damaged", reason="app_settings 讀不了；儲存設定會取代它", error=message,
+                         engine=app.state.engine)
+            app.state.damaged_logged = message
+        except Exception:                  # log_activity already printed why; try again on the next request
+            pass
     return HTTPException(status_code=500, detail=DAMAGED)
 
 
 def _load_or_damaged(app: FastAPI, session: Session, defaults: ScheduleSettings) -> RunSettings:
     try:
-        return load_run_settings(session, defaults)
+        settings = load_run_settings(session, defaults)
     except ValueError as exc:
         raise _damaged(app, exc) from None
+    app.state.damaged_logged = None        # readable again: a later damage is logged anew
+    return settings
 
 
 def _budget(app: FastAPI, now: datetime) -> dict:
