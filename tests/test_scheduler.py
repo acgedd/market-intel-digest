@@ -260,6 +260,7 @@ def test_skip_does_not_add_a_second_row_for_the_same_slot(engine, writer):
 # ---------- the loop ----------
 
 def make_loop(engine, writer, spawn=None, **kwargs):
+    kwargs.setdefault("has_key", lambda _name: True)
     return SchedulerLoop(engine, writer, DEFAULTS, spawn or FakeSpawn(), alive=lambda _pid: True, **kwargs)
 
 
@@ -358,6 +359,57 @@ def test_tick_skips_when_the_monthly_budget_is_used_up(engine, writer):
     assert spawn.calls == [] and [r.status for r in runs(engine)] == ["skipped"]
     skips = activity(engine, "scheduler_skip")
     assert len(skips) == 1 and "本月 AI 花費" in (skips[0].reason or "")
+
+
+@pytest.mark.parametrize("missing, text", [("ANTHROPIC_API_KEY", "沒有 AI key"), ("TAVILY_API_KEY", "沒有 Tavily key")])
+def test_tick_skips_a_due_slot_when_a_key_is_missing(engine, writer, missing, text):
+    save_settings(engine, monday_settings(), utc(2026, 11, 20, 0, 0))
+    spawn = FakeSpawn()
+    loop = make_loop(engine, writer, spawn, has_key=lambda name: name != missing)
+    assert loop.tick(utc(2026, 12, 6, 19, 1)) is None
+    assert loop.tick(utc(2026, 12, 6, 19, 2)) is None
+    assert spawn.calls == []
+    [row] = runs(engine)
+    assert row.status == "skipped" and row.slot == utc(2026, 12, 6, 19, 0) and text in row.message
+    skips = activity(engine, "scheduler_skip")
+    assert len(skips) == 1 and text in skips[0].reason
+
+
+def test_tick_runs_when_both_keys_are_there(engine, writer):
+    save_settings(engine, monday_settings(), utc(2026, 11, 20, 0, 0))
+    spawn = FakeSpawn()
+    assert make_loop(engine, writer, spawn).tick(utc(2026, 12, 6, 19, 1)) is not None
+    assert len(spawn.calls) == 1
+
+
+def test_a_manual_start_writes_its_activity_row_with_the_run_row(engine, writer):
+    row = start_run(writer, trigger="manual", slot=None, by="client", now=utc(2026, 12, 7, 1, 0), spawn=FakeSpawn())
+    [logged] = activity(engine, "run_now")
+    assert logged.status == "ok" and f"run {row.id}" in logged.reason and "client" in logged.reason
+    assert "client" in activity(engine, "scheduled_run_start")[0].reason
+    with Session(engine) as session, session.begin():
+        session.get(ScheduledRun, row.id).status = "ok"
+
+    def broken(_row_id):
+        raise OSError("cannot start")
+    with pytest.raises(OSError):
+        start_run(writer, trigger="manual", slot=None, by="client", now=utc(2026, 12, 7, 2, 0), spawn=broken)
+    assert len(activity(engine, "run_now")) == 2              # the press is on record even when the start failed
+    assert [r.status for r in runs(engine)] == ["ok", "error"]
+
+
+def test_next_slot_with_a_session_returns_a_slot_that_is_still_due(engine):
+    settings = monday_settings()
+    now = utc(2026, 12, 7, 19, 30)                   # Tue 03:30 Taipei; Monday's slot is Dec 6 19:00Z
+    with Session(engine) as session:
+        assert scheduler.next_slot(settings, now, session=session, floor=utc(2026, 12, 1)) == utc(2026, 12, 6, 19, 0)
+        assert scheduler.next_slot(settings, now, session=session, floor=utc(2026, 12, 7)) == utc(2026, 12, 13, 19, 0)
+    with Session(engine) as session, session.begin():
+        session.add(ScheduledRun(trigger="schedule", slot=utc(2026, 12, 6, 19, 0), status="ok",
+                                 started_at=utc(2026, 12, 6, 19, 0)))
+    with Session(engine) as session:                  # the slot has its row: the next one is the following week
+        assert scheduler.next_slot(settings, now, session=session, floor=utc(2026, 12, 1)) == utc(2026, 12, 13, 19, 0)
+        assert scheduler.next_slot(monday_settings(enabled=False), now, session=session) is None
 
 
 def test_tick_error_is_logged_and_the_loop_continues(engine, writer, monkeypatch):

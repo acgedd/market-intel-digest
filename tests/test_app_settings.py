@@ -6,7 +6,7 @@ Temporary SQLite only: no network, no cost.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.orm import Session
@@ -16,7 +16,8 @@ from mir.api import database
 from mir.api.cli import migrate_command
 from mir.api.config import ApiConfigError, ApiSettings
 from mir.api.database import open_report_db
-from mir.app_settings import RunSettings, effective_topics, load_run_settings, save_run_settings, topic_is_enabled
+from mir.app_settings import (RunSettings, defaults_as_settings, effective_topics, load_run_settings, save_run_settings,
+                              topic_is_enabled, validate_run_settings)
 from mir.keywords import KeywordConfig, Topic
 from mir.settings import SettingsError, load_schedule_settings
 from tests.test_curate_api import make_old_db, sqlite_url, table_names
@@ -241,3 +242,35 @@ def test_migrate_adds_s23_tables(tmp_path):
     assert migrate_command({"MIR_DB_PATH": str(path)}, out=lines.append) == 0, lines
     assert {"app_settings", "scheduled_runs"} <= table_names(path)
     open_report_db(ApiSettings(db_path=path))                # the API accepts it now
+
+
+# ---------- A1 review fixes ----------
+
+@pytest.mark.parametrize("field", ["monthly_ai_budget_usd", "max_cost_usd_per_run", "max_searches_per_run"])
+def test_a_huge_integer_is_a_value_error_not_an_overflow(field):
+    bad = replace(defaults_as_settings(DEFAULTS), **{field: 10 ** 400})
+    with pytest.raises(ValueError, match=field):
+        validate_run_settings(bad)
+
+
+def test_every_save_gets_a_later_stamp(engine):
+    base = defaults_as_settings(DEFAULTS)
+    first = save(engine, base, T1)
+    second = save(engine, replace(base, hour=5), T1)                 # the same clock reading
+    third = save(engine, replace(base, hour=6), T1 - timedelta(hours=1))      # a clock that went back
+    assert first.updated_at < second.updated_at < third.updated_at
+    assert second.updated_at - first.updated_at == timedelta(milliseconds=1)
+    assert load(engine).updated_at == third.updated_at
+
+
+def test_a_damaged_row_is_replaced_only_when_the_caller_says_so(engine):
+    with Session(engine) as session, session.begin():
+        session.add(db.AppSetting(key="run", value={"hour": "late"}, updated_at=T1.replace(tzinfo=None), updated_by="x"))
+    with pytest.raises(ValueError):
+        load(engine)
+    with pytest.raises(ValueError):
+        save(engine, defaults_as_settings(DEFAULTS), T2)
+    with Session(engine) as session, session.begin():
+        saved = save_run_settings(session, replace(defaults_as_settings(DEFAULTS), hour=4), by="client", now=T2,
+                                  defaults=DEFAULTS, damaged_ok=True)
+    assert saved.hour == 4 and load(engine).hour == 4

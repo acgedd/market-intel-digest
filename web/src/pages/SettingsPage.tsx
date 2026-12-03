@@ -293,13 +293,17 @@ export default function SettingsPage() {
     ? "這台伺服器沒有開啟排程功能，不能立即執行"
     : !data.has_search_key
       ? "伺服器沒有設定 Tavily key，不能立即執行"
-      : data.budget.exceeded
-        ? "本月 AI 花費已達上限，不能立即執行"
-        : null;
+      : !data.has_ai_key
+        ? "伺服器沒有設定 AI key，不能立即執行"
+        : data.budget.exceeded
+          ? "本月 AI 花費已達上限，不能立即執行"
+          : null;
 
-  const nextRun = data.schedule.enabled
-    ? `下次執行：${formatDateTime(data.next_run_at)}（台灣時間）`
-    : "排程關閉中（打開並儲存後才會自動執行）";
+  const nextRun = !data.schedule.enabled
+    ? "排程關閉中（打開並儲存後才會自動執行）"
+    : !data.scheduler_active
+      ? "排程沒有開啟（伺服器）：這台伺服器不會自動執行"
+      : `下次執行：${formatDateTime(data.next_run_at)}（台灣時間）`;
 
   return (
     <section className="max-w-4xl">
