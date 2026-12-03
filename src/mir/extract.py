@@ -415,10 +415,20 @@ def parse_pdf(body: bytes, url: str, *, max_pages: int | None = None,
 
 
 def _apply_memory_limit(max_bytes: int) -> None:
-    """Cap the address space of this (child) process. Linux/POSIX only; Windows has no setrlimit."""
-    if max_bytes and os.name == "posix":
+    """Cap the address space of this (child) process. Linux/POSIX only; Windows has no setrlimit.
+
+    The limit never goes above the current hard limit (setrlimit raises ValueError then). If the
+    limit cannot be set at all, the PDF is parsed without it: the parse timeout still protects us.
+    """
+    if not max_bytes or os.name != "posix":
+        return
+    try:
         import resource
-        resource.setrlimit(resource.RLIMIT_AS, (max_bytes, max_bytes))
+        _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        limit = max_bytes if hard == resource.RLIM_INFINITY else min(max_bytes, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    except (ValueError, OSError):
+        pass
 
 
 def _pdf_worker(conn, body: bytes, url: str, max_pages: int, max_stream_bytes: int,
@@ -640,6 +650,35 @@ def run_extract(*, engine=None, settings: ExtractSettings | None = None,
     return summary
 
 
+def explain_unselected(engine, ids: list[int], selected: list[int], *, retry_failed: bool,
+                       max_retries: int = 3) -> list[str]:
+    """One line per requested id that run_extract did not pick, with the reason (nothing silent)."""
+    lines = []
+    with Session(engine) as session:
+        for rid in ids:
+            if rid in selected:
+                continue
+            r = session.get(Report, rid)
+            if r is None:
+                why = "report not found"
+            elif r.status != "new":
+                why = f"report status is '{r.status}', not 'new'"
+            elif r.extract_status is None:
+                why = "not processed (cut off by --limit)"
+            elif r.extract_status != EXTRACT_FAILED:
+                why = f"already extracted (extract_status '{r.extract_status}')"
+            elif not retry_failed:
+                why = "failed earlier; add --retry-failed to try again"
+            elif r.extract_gave_up or (r.extract_retries or 0) >= max_retries:
+                why = f"gave up after {r.extract_retries or 0} retries: {r.extract_error}"
+            elif not is_retryable(r.extract_error):
+                why = f"failure not retryable: {r.extract_error}"
+            else:
+                why = "not processed (cut off by --limit)"
+            lines.append(f"  [略過] #{rid} {why}")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -656,6 +695,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"設定錯誤：{exc}（已寫入 activity_log）", file=sys.stderr)
         return 1
     c = s.counts
+    if ids:
+        for line in explain_unselected(init_db(get_engine()), ids, s.report_ids,
+                                       retry_failed=args.retry_failed):
+            print(line)
     print(f"\nrun_id：{s.run_id}")
     print(f"處理 {s.total} 篇：成功 {c[EXTRACT_OK]}、付費只留連結 {c[EXTRACT_RESTRICTED]}、"
           f"被禁止 {c[EXTRACT_BLOCKED]}、失敗 {c[EXTRACT_FAILED]}")
