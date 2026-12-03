@@ -51,6 +51,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests"), str(ROOT / "src")]
 import bundle_tools  # noqa: E402
 import e2e_seed  # noqa: E402
 from marker_workbook import make_marker_workbook  # noqa: E402
+from mir import keywords  # noqa: E402
 from mir.api import database as bundle_database  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8100
@@ -232,7 +233,7 @@ def build_bundle(out: Path, *arguments: str) -> None:
     done = run_bundle_script(out, *arguments)
     ok(done.returncode == 0 and out.is_file(), f"打包失敗：\n{done.stdout}\n{done.stderr}")
     for line in done.stdout.splitlines():
-        if "integrity_check" in line or line.startswith(("主題名稱檔完成", "完成")):
+        if "integrity_check" in line or line.startswith(("主題名稱檔完成", "關鍵字 JSON 完成", "完成")):
             say("  " + line)
 
 
@@ -264,7 +265,8 @@ def check_against_git(bundle: Path, names: list[str], code_only: bool) -> None:
     left_out = [n for n in tracked if any(matches(n, e) for e in excluded)]
     expected = set(tracked) - set(left_out)
     expected |= {n.removeprefix("deploy/") for n in tracked if n.startswith("deploy/")}
-    expected |= {"BUNDLE_INFO.txt", "data/topic_names.json"} | (set() if code_only else {"data/mir.db"})
+    expected |= {"BUNDLE_INFO.txt", "data/topic_names.json", "data/keywords.json"}
+    expected |= set() if code_only else {"data/mir.db"}
     dist = ROOT / "web" / "dist"
     expected |= {p.relative_to(ROOT).as_posix() for p in dist.rglob("*") if p.is_file()}
     ok(set(names) == expected, f"打包內容和 git ls-files 對不起來：{sorted(set(names) ^ expected)[:10]}")
@@ -298,11 +300,30 @@ def check_topic_names(unpacked: Path, names: list[str], seed: dict) -> None:
     ok(all(set(e) == {"id", "name_zh"} for e in entries), "主題名稱檔有多的欄位")
     ok({e["id"]: e["name_zh"] for e in entries} == VERIFY_TOPICS, f"主題名稱檔內容：{entries}")
     marker = seed["marker"].encode()
-    hits = [n for n in names if marker in (unpacked / n).read_bytes().upper()]
+    # data/keywords.json carries the keywords, categories and rules on purpose; the checks below cover it
+    hits = [n for n in names if n != "data/keywords.json" and marker in (unpacked / n).read_bytes().upper()]
     ok(hits == [], f"關鍵字清單的其他內容出現在打包檔：{hits}")
     ok(not any(n.lower().endswith(".xlsx") for n in names), "打包檔裡有 Excel")
     say(f"  data/topic_names.json：{len(entries)} 個主題，每個只有 id、name_zh；假 Excel 其他欄位的標記字串"
-        f"在解壓後 {len(names)} 個檔案裡出現 0 次；沒有任何 .xlsx")
+        f"在解壓後 {len(names) - 1} 個檔案（不含 data/keywords.json）裡出現 0 次；沒有任何 .xlsx")
+    check_keywords_json(unpacked, seed)
+
+
+def check_keywords_json(unpacked: Path, seed: dict) -> None:
+    """The scheduled run reads this file on the server: it must load, hold the enabled topics, and carry
+    neither the notes nor the disabled topic nor a column the loader does not know."""
+    path = unpacked / "data" / "keywords.json"
+    text = path.read_text(encoding="utf-8")
+    config = keywords.load_keyword_json(path)
+    ok({t.id: t.topic_zh for t in config.topics} == VERIFY_TOPICS, "keywords.json 的主題不對")
+    ok(all(t.note == "" for t in config.topics), "keywords.json 有備註")
+    marker = seed["marker"]
+    ok(f"{marker}-ID" not in text.upper() and "停用主題" not in text, "keywords.json 有停用的主題")
+    ok(len(config.product_lines) == 1 and len(config.exclusions) == 1 and len(config.query_rules) == 5,
+       "keywords.json 的產品線、排除規則或查詢規則數量不對")
+    ok(config.disabled_count == 1, "keywords.json 的停用主題數不對")
+    say(f"  data/keywords.json：{len(config.topics)} 個啟用主題、備註全是空字串、沒有停用的主題、"
+        f"{len(config.query_rules)} 條查詢規則；讀得回來")
 
 
 def find_gnu_tar() -> Path | None:
@@ -736,7 +757,7 @@ def check_update(work: Path, seed: dict, app_dir: Path, python: Path, server_row
     app_dir.mkdir()
     with tarfile.open(update) as tar:
         tar.extractall(app_dir, filter="data")
-    ok(sorted(p.name for p in (app_dir / "data").iterdir()) == ["topic_names.json"], "更新檔的 data/")
+    ok(sorted(p.name for p in (app_dir / "data").iterdir()) == ["keywords.json", "topic_names.json"], "更新檔的 data/")
     for name in before:
         shutil.copy2(old / name, app_dir / name)
     ok(server_state(app_dir) == before, "複製回來的資料庫和 .env 不一樣")

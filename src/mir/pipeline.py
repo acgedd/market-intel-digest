@@ -40,7 +40,7 @@ from mir.db import (CHECK_NEEDS_REVIEW, CHECK_OK, DATE_OK, DATE_TOO_OLD, DATE_UN
                     new_run_id)
 from mir.extract import run_extract
 from mir.filter import check_dates, check_relevance
-from mir.keywords import load_keyword_config
+from mir.keywords import load_pipeline_keywords
 from mir.quality import run_quality
 from mir.search import pick_topics, run_search
 from mir.settings import load_summarize_settings
@@ -125,7 +125,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         return False
 
     def keywords(r: StepResult) -> None:
-        config = config_in or load_keyword_config()
+        config = config_in or load_pipeline_keywords()
         topics = pick_topics(config, topic_ids)
         state["config"], state["topics"] = config, topics
         r.count = len(topics)

@@ -9,15 +9,21 @@ Columns are looked up by header name, not position, so column order in the
 workbook can change. Any structural problem raises KeywordFileError with the
 sheet and row number; nothing is skipped silently.
 
+The server never gets the workbook. The bundle script turns it into data/keywords.json (enabled topics,
+product line anchors, exclusion rules and query rules; no notes, no disabled topics). `MIR_KEYWORDS` points
+the pipeline at that file: see load_pipeline_keywords().
+
 Run `python -m mir.keywords [path]` to print topic counts per priority.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +31,8 @@ from openpyxl import load_workbook
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PATH = PROJECT_ROOT / "data" / "MIR_報告關鍵字清單_v1.xlsx"
+KEYWORDS_JSON_ENV = "MIR_KEYWORDS"          # path of data/keywords.json (the server has no workbook)
+KEYWORDS_JSON_VERSION = 1
 
 SHEET_TOPICS = "關鍵字清單"
 SHEET_PRODUCT_LINES = "產品線錨點"
@@ -343,6 +351,187 @@ def load_keyword_config(path: str | Path = DEFAULT_PATH) -> KeywordConfig:
         disabled_count=disabled,
         source=path,
     )
+
+
+# ---------- JSON form (the file the server reads) ----------
+
+TOPIC_JSON_FIELDS = ("id", "category", "subcategory", "topic_en", "topic_zh", "keywords_en", "keywords_zh",
+                     "priority", "product_lines", "readers", "note")
+TOPIC_JSON_LISTS = ("keywords_en", "keywords_zh", "product_lines", "readers")
+PRODUCT_LINE_JSON_FIELDS = ("code", "name_zh", "name_en", "anchors_en", "anchors_zh")
+EXCLUSION_JSON_FIELDS = ("kind", "terms", "rule")
+QUERY_RULE_JSON_FIELDS = ("scope", "rule")
+JSON_SECTIONS = ("topics", "product_lines", "exclusions", "query_rules")
+
+
+def keyword_config_to_dict(config: KeywordConfig) -> dict:
+    """The JSON form of `config`. Notes are never written (note is always ""); `source` is not written."""
+    return {
+        "version": KEYWORDS_JSON_VERSION,
+        "topics": [{
+            "id": t.id, "category": t.category, "subcategory": t.subcategory,
+            "topic_en": t.topic_en, "topic_zh": t.topic_zh,
+            "keywords_en": list(t.keywords_en), "keywords_zh": list(t.keywords_zh),
+            "priority": t.priority, "product_lines": list(t.product_lines), "readers": list(t.readers),
+            "note": "",
+        } for t in config.topics],
+        "product_lines": [{
+            "code": p.code, "name_zh": p.name_zh, "name_en": p.name_en,
+            "anchors_en": list(p.anchors_en), "anchors_zh": list(p.anchors_zh),
+        } for p in config.product_lines],
+        "exclusions": [{"kind": e.kind, "terms": list(e.terms), "rule": e.rule} for e in config.exclusions],
+        "query_rules": [{"scope": r.scope, "rule": r.rule} for r in config.query_rules],
+        "disabled_count": config.disabled_count,
+    }
+
+
+def _json_rows(data: dict, section: str) -> list:
+    rows = data[section]
+    if not isinstance(rows, list):
+        raise KeywordFileError(f"「{section}」要是清單")
+    return rows
+
+
+def _json_row(row: Any, section: str, number: int, fields: tuple[str, ...],
+              lists: tuple[str, ...] = ()) -> dict:
+    """Check one row: exactly the expected fields, text where text is expected, lists of text where lists are.
+    Messages name the section and the row number, never the content."""
+    where = f"「{section}」第 {number} 筆"
+    if not isinstance(row, dict) or set(row) != set(fields):
+        raise KeywordFileError(f"{where}：欄位要剛好是 {'、'.join(fields)}")
+    for name in fields:
+        value = row[name]
+        if name in lists:
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise KeywordFileError(f"{where}：{name} 要是文字清單")
+        elif not isinstance(value, str):
+            raise KeywordFileError(f"{where}：{name} 要是文字")
+    return row
+
+
+def keyword_config_from_dict(data: dict) -> KeywordConfig:
+    """Build a KeywordConfig from the JSON form. A wrong shape raises KeywordFileError; the message names
+    the section and row, and never quotes what the file holds."""
+    if not isinstance(data, dict):
+        raise KeywordFileError("內容要是物件")
+    if data.get("version") != KEYWORDS_JSON_VERSION:
+        raise KeywordFileError(f"version 要是 {KEYWORDS_JSON_VERSION}")
+    for section in JSON_SECTIONS:
+        if section not in data:
+            raise KeywordFileError(f"缺少「{section}」")
+    disabled = data.get("disabled_count", 0)
+    if not isinstance(disabled, int) or isinstance(disabled, bool) or disabled < 0:
+        raise KeywordFileError("disabled_count 要是 0 以上的整數")
+
+    lines: list[ProductLine] = []
+    for number, raw in enumerate(_json_rows(data, "product_lines"), 1):
+        row = _json_row(raw, "product_lines", number, PRODUCT_LINE_JSON_FIELDS, ("anchors_en", "anchors_zh"))
+        if not row["code"].strip():
+            raise KeywordFileError(f"「product_lines」第 {number} 筆：code 是空的")
+        lines.append(ProductLine(code=row["code"], name_zh=row["name_zh"], name_en=row["name_en"],
+                                 anchors_en=tuple(row["anchors_en"]), anchors_zh=tuple(row["anchors_zh"])))
+    codes = [p.code for p in lines]
+    if len(set(codes)) != len(codes):
+        raise KeywordFileError("「product_lines」有重複的 code")
+
+    topics: list[Topic] = []
+    seen: set[str] = set()
+    for number, raw in enumerate(_json_rows(data, "topics"), 1):
+        row = _json_row(raw, "topics", number, TOPIC_JSON_FIELDS, TOPIC_JSON_LISTS)
+        where = f"「topics」第 {number} 筆"
+        if not row["id"].strip():
+            raise KeywordFileError(f"{where}：id 是空的")
+        if row["id"] in seen:
+            raise KeywordFileError(f"{where}：id 重複")
+        seen.add(row["id"])
+        if row["priority"] not in VALID_PRIORITIES:
+            raise KeywordFileError(f"{where}：priority 必須是 P1/P2/P3")
+        if not row["keywords_en"] and not row["keywords_zh"]:
+            raise KeywordFileError(f"{where}：沒有任何關鍵字")
+        if any(code not in codes for code in row["product_lines"]):
+            raise KeywordFileError(f"{where}：product_lines 有不在「product_lines」裡的 code")
+        topics.append(Topic(
+            id=row["id"], category=row["category"], subcategory=row["subcategory"],
+            topic_en=row["topic_en"], topic_zh=row["topic_zh"],
+            keywords_en=tuple(row["keywords_en"]), keywords_zh=tuple(row["keywords_zh"]),
+            priority=row["priority"], product_lines=tuple(row["product_lines"]),
+            readers=tuple(row["readers"]), note=row["note"]))
+    if not topics:
+        raise KeywordFileError("「topics」至少要有一個主題")
+
+    exclusions: list[ExclusionRule] = []
+    for number, raw in enumerate(_json_rows(data, "exclusions"), 1):
+        row = _json_row(raw, "exclusions", number, EXCLUSION_JSON_FIELDS, ("terms",))
+        if not row["kind"].strip() or not row["terms"]:
+            raise KeywordFileError(f"「exclusions」第 {number} 筆：kind 或 terms 是空的")
+        exclusions.append(ExclusionRule(kind=row["kind"], terms=tuple(row["terms"]), rule=row["rule"]))
+
+    rules: list[QueryRule] = []
+    for number, raw in enumerate(_json_rows(data, "query_rules"), 1):
+        row = _json_row(raw, "query_rules", number, QUERY_RULE_JSON_FIELDS)
+        if not row["scope"].strip() or not row["rule"].strip():
+            raise KeywordFileError(f"「query_rules」第 {number} 筆：scope 或 rule 是空的")
+        rules.append(QueryRule(scope=row["scope"], rule=row["rule"]))
+    if any(not any(r.scope == scope for r in rules) for scope in CATEGORY_TO_SCOPE.values()):
+        raise KeywordFileError("「query_rules」缺少某個主分類要用的範圍")
+
+    return KeywordConfig(topics=topics, product_lines=lines, exclusions=exclusions, query_rules=rules,
+                         disabled_count=disabled)
+
+
+def parse_keyword_json(data: bytes) -> KeywordConfig:
+    """KeywordConfig from the content of a keywords.json. Messages never quote the content."""
+    try:
+        raw = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise KeywordFileError("不是 UTF-8 的 JSON") from None
+    return keyword_config_from_dict(raw)
+
+
+def write_keyword_json(config: KeywordConfig, path: Path) -> None:
+    """Write `config` as the server's keywords.json, then read it back and compare. If anything is wrong
+    the file is removed and KeywordFileError is raised: a file that would not load is never left behind."""
+    if not config.topics:
+        raise KeywordFileError("沒有任何啟用的主題")
+    path = Path(path)
+    data = (json.dumps(keyword_config_to_dict(config), ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    try:
+        back = load_keyword_json(path)
+        same = (back.topics == [replace(t, note="") for t in config.topics]
+                and back.product_lines == config.product_lines and back.exclusions == config.exclusions
+                and back.query_rules == config.query_rules)
+        if not same:
+            raise KeywordFileError("寫出後讀回來的內容和原本不一樣")
+    except KeywordFileError:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def load_keyword_json(path: str | Path) -> KeywordConfig:
+    path = Path(path)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise KeywordFileError(f"讀不到關鍵字 JSON（{type(exc).__name__}）：{path}") from exc
+    try:
+        config = parse_keyword_json(data)
+    except KeywordFileError as exc:
+        raise KeywordFileError(f"關鍵字 JSON 不能用：{exc}：{path}") from None
+    config.source = path
+    return config
+
+
+def load_pipeline_keywords() -> KeywordConfig:
+    """What the pipeline reads: the JSON named by MIR_KEYWORDS when it is set (the server), else the
+    workbook at DEFAULT_PATH (the user's PC). "~" and relative paths work like MIR_TOPIC_NAMES: a relative
+    path is relative to the project root, not the current folder. A wrong file raises, it is never skipped."""
+    raw = (os.environ.get(KEYWORDS_JSON_ENV) or "").strip()
+    if raw:
+        path = Path(raw).expanduser()
+        return load_keyword_json(path if path.is_absolute() else PROJECT_ROOT / path)
+    return load_keyword_config(DEFAULT_PATH)
 
 
 def main(argv: list[str] | None = None) -> int:
