@@ -13,13 +13,16 @@ For every report with status "new" that has not been extracted yet:
    HTTP 401/402 -> "restricted"; HTTP 403 -> "blocked"; other errors -> "failed".
    SSRF guard: before every request (redirect hops and robots.txt included)
    only http/https is allowed and the host must resolve to public IPs only;
-   otherwise "blocked" ("internal address"). Known gap: the address is not
-   pinned, so DNS rebinding between check and connect is not prevented.
+   otherwise "blocked" ("internal address"). The check is repeated at
+   connect time: the socket connects to an IP that was resolved and vetted in
+   the same step (PinnedBackend), so DNS rebinding between check and connect
+   cannot reach an internal address. Host header and TLS SNI keep the name.
 4. HTML -> trafilatura (text, site name, publish date; htmldate as fallback).
    PDF  -> pypdf, in memory only (the file is never saved), in a separate
-   process with limits from config/extract.toml: max pages, parse time, and
-   decompressed size per stream (stops decompression bombs). Over a limit
-   -> "failed" with the reason. Download size is capped by max_download_mb.
+   process with limits from config/extract.toml: max pages, parse time,
+   decompressed size per stream (stops decompression bombs) and, on Linux,
+   memory (RLIMIT_AS). Over a limit -> "failed" with the reason. Download
+   size is capped by max_download_mb.
 5. Store text (full, not truncated), publisher, publish date, final URL and
    extraction time. Anything that goes wrong is stored in extract_error and
    logged; nothing is skipped silently.
@@ -28,6 +31,11 @@ The date window check is not done here: filter.check_dates runs next.
 
 Every report writes one activity_log row (step "extract"); failed ones have
 status "error". The run ends with one "extract_run" row.
+
+Retry (--retry-failed / run_extract(retry_failed=True, max_retries=3)): only failed
+reports whose reason is a timeout, a network error or HTTP 5xx (is_retryable), at
+most max_retries times after the first failure. The last failed retry sets
+extract_gave_up (permanent failure); it is never selected again.
 
 Run: python -m mir.extract                    (all new, not yet extracted)
      python -m mir.extract --ids 3,7 --retry-failed
@@ -39,6 +47,7 @@ import argparse
 import io
 import ipaddress
 import multiprocessing
+import os
 import re
 import socket
 import sys
@@ -49,8 +58,9 @@ from datetime import UTC, date, datetime
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
+import httpcore
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from mir.db import (EXTRACT_BLOCKED, EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRICTED, Report,
@@ -83,6 +93,90 @@ class UnsafeAddress(Exception):
     """URL points to a non-public address (SSRF guard) or uses a scheme other than http(s)."""
 
 
+GAVE_UP_NOTE = "（永久失敗：已重試 {n} 次）"
+_RETRYABLE = re.compile(r"^(timeout after |network error: |HTTP 5\d\d\b)")
+
+
+def is_retryable(reason: str | None) -> bool:
+    """True for a failure that may go away by itself: timeout, network error, HTTP 5xx.
+
+    Everything else (404, 403, robots, wrong content type, broken PDF, too little text)
+    would fail the same way again.
+    """
+    return bool(reason and _RETRYABLE.match(reason))
+
+
+# ---------- pinned DNS (anti DNS rebinding) ----------
+
+def public_addresses(resolver, host: str, port: int) -> list[str]:
+    """Resolve host and return its addresses; all of them must be public.
+
+    Raises UnsafeAddress if any address is not public, socket.gaierror if DNS fails.
+    """
+    infos = resolver(host, port, proto=socket.IPPROTO_TCP)
+    found: list[str] = []
+    for info in infos:
+        raw = str(info[4][0])
+        ip = ipaddress.ip_address(raw.split("%")[0])
+        if not ip.is_global or ip.is_multicast:
+            raise UnsafeAddress(f"{host} resolves to non-public address {ip}; not contacted")
+        if raw not in found:
+            found.append(raw)
+    return found
+
+
+class PinnedBackend(httpcore.SyncBackend):
+    """httpcore network backend that connects only to an IP it has just vetted.
+
+    check_address() resolves a name and checks it, but the HTTP library would then resolve
+    it again to connect; a hostile DNS server can answer a public address the first time and
+    an internal one the second time. Here the name is resolved once, every answer must be
+    public, and the socket connects to that exact IP. httpcore still gets the original
+    host from the request, so the Host header and the TLS SNI/certificate check use the name.
+    """
+
+    def __init__(self, resolver, inner: httpcore.SyncBackend | None = None):
+        self._resolver = resolver
+        self._inner = inner or httpcore.SyncBackend()
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            addresses = public_addresses(self._resolver, host, port)
+        except socket.gaierror as exc:
+            raise httpcore.ConnectError(f"DNS lookup failed for {host}: {exc}") from exc
+        if not addresses:
+            raise httpcore.ConnectError(f"DNS lookup for {host} returned no address")
+        last: Exception | None = None
+        for ip in addresses:
+            try:
+                return self._inner.connect_tcp(ip, port, timeout=timeout, local_address=local_address,
+                                               socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last = exc  # try the next vetted address
+        raise last
+
+
+def make_pinned_client(timeout: float, resolver, backend: httpcore.SyncBackend | None = None) -> httpx.Client:
+    """httpx.Client whose connections go through PinnedBackend.
+
+    httpx has no public option for a custom httpcore network backend, so this replaces
+    the connection pool inside httpx.HTTPTransport (the private attribute _pool). The
+    check below fails loudly if a future httpx changes that.
+    """
+    transport = httpx.HTTPTransport()
+    old_pool = getattr(transport, "_pool", None)
+    if not isinstance(old_pool, httpcore.ConnectionPool):
+        raise RuntimeError("httpx.HTTPTransport no longer exposes an httpcore pool; pinned DNS is broken")
+    old_pool.close()
+    limits = httpx.Limits()
+    transport._pool = httpcore.ConnectionPool(
+        ssl_context=httpx.create_ssl_context(), max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry, http1=True, http2=False, retries=0,
+        network_backend=PinnedBackend(resolver, backend))
+    return httpx.Client(transport=transport, timeout=timeout)
+
+
 # ---------- polite HTTP ----------
 
 class PoliteFetcher:
@@ -91,8 +185,10 @@ class PoliteFetcher:
     def __init__(self, settings: ExtractSettings, client: httpx.Client | None = None,
                  clock=time.monotonic, sleep=time.sleep, resolver=socket.getaddrinfo):
         self.settings = settings
-        self.client = client or httpx.Client(timeout=settings.timeout_seconds)
         self.clock, self.sleep, self.resolver = clock, sleep, resolver
+        # late-bound lookup: the pinned backend always uses the current self.resolver
+        self.client = client or make_pinned_client(
+            settings.timeout_seconds, lambda *a, **k: self.resolver(*a, **k))
         self._last_request: dict[str, float] = {}
         self._robots: dict[str, RobotFileParser | str] = {}  # parser, or reason it blocks all
         self.max_bytes = int(settings.max_download_mb * 1024 * 1024)
@@ -114,6 +210,8 @@ class PoliteFetcher:
         Only http/https; every address the host resolves to must be public.
         Search results and redirects come from the internet, and this runs on a
         server, so a link must never reach localhost, the LAN or cloud metadata.
+        This is the early check (clear reason, no request); the connection itself is
+        pinned to a freshly vetted IP by PinnedBackend, which closes the DNS rebinding gap.
         """
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https"):
@@ -123,13 +221,9 @@ class PoliteFetcher:
             raise UnsafeAddress("URL has no host")
         port = parts.port or (443 if parts.scheme == "https" else 80)
         try:
-            infos = self.resolver(host, port, proto=socket.IPPROTO_TCP)
+            public_addresses(self.resolver, host, port)
         except socket.gaierror as exc:
             raise httpx.ConnectError(f"DNS lookup failed for {host}: {exc}") from exc
-        for info in infos:
-            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
-            if not ip.is_global or ip.is_multicast:
-                raise UnsafeAddress(f"{host} resolves to non-public address {ip}; not contacted")
 
     def _send(self, url: str) -> httpx.Response:
         """One GET (no redirects), streamed so large files can be refused early."""
@@ -320,10 +414,21 @@ def parse_pdf(body: bytes, url: str, *, max_pages: int | None = None,
                    publisher=_host(url), title=title or None, final_url=url, content_type="pdf")
 
 
-def _pdf_worker(conn, body: bytes, url: str, max_pages: int, max_stream_bytes: int) -> None:
+def _apply_memory_limit(max_bytes: int) -> None:
+    """Cap the address space of this (child) process. Linux/POSIX only; Windows has no setrlimit."""
+    if max_bytes and os.name == "posix":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (max_bytes, max_bytes))
+
+
+def _pdf_worker(conn, body: bytes, url: str, max_pages: int, max_stream_bytes: int,
+                max_memory_bytes: int = 0) -> None:
     """Runs in a child process so a hostile PDF cannot hang or exhaust the main program."""
     try:
+        _apply_memory_limit(max_memory_bytes)
         conn.send(("ok", parse_pdf(body, url, max_pages=max_pages, max_stream_bytes=max_stream_bytes)))
+    except MemoryError:
+        conn.send(("memory", ""))
     except Exception as exc:  # noqa: BLE001 - reported back to the parent as a failure reason
         conn.send(("error", f"{type(exc).__name__}: {exc}"))
     finally:
@@ -335,8 +440,9 @@ def parse_pdf_isolated(body: bytes, url: str, settings: ExtractSettings) -> Outc
     ctx = multiprocessing.get_context("spawn")
     receiver, sender = ctx.Pipe(duplex=False)
     max_stream = int(settings.pdf_max_decompressed_mb * 1024 * 1024)
+    max_memory = int(settings.pdf_max_memory_mb * 1024 * 1024)
     proc = ctx.Process(target=_pdf_worker, daemon=True,
-                       args=(sender, body, url, settings.max_pdf_pages, max_stream))
+                       args=(sender, body, url, settings.max_pdf_pages, max_stream, max_memory))
     proc.start()
     sender.close()
     try:
@@ -354,6 +460,9 @@ def parse_pdf_isolated(body: bytes, url: str, settings: ExtractSettings) -> Outc
         if proc.is_alive():
             proc.kill()
         proc.join(5)
+    if kind == "memory":
+        return Outcome(EXTRACT_FAILED, f"PDF 超過記憶體上限（{settings.pdf_max_memory_mb:g} MB）",
+                       final_url=url, content_type="pdf")
     if kind == "error":
         return Outcome(EXTRACT_FAILED, f"PDF: {value}", final_url=url, content_type="pdf")
     return value
@@ -425,24 +534,39 @@ class ExtractSummary:
 
 
 def select_reports(session: Session, ids: list[int] | None = None, retry_failed: bool = False,
-                   limit: int | None = None) -> list[Report]:
-    """Reports with status "new" not extracted yet (plus failed ones if retry_failed)."""
+                   limit: int | None = None, max_retries: int = 3) -> list[Report]:
+    """Reports with status "new" not extracted yet.
+
+    With retry_failed, also failed ones that are worth another try: the reason is
+    retryable, fewer than max_retries retries were made, and no permanent failure.
+    """
     pending = Report.extract_status.is_(None)
     if retry_failed:
-        pending = or_(pending, Report.extract_status == EXTRACT_FAILED)
+        pending = or_(pending, and_(
+            Report.extract_status == EXTRACT_FAILED,
+            func.coalesce(Report.extract_retries, 0) < max_retries,
+            func.coalesce(Report.extract_gave_up, False).is_(False)))
     stmt = select(Report).where(Report.status == "new", pending).order_by(Report.id)
     if ids:
         stmt = stmt.where(Report.id.in_(ids))
-    if limit:
-        stmt = stmt.limit(limit)
-    return list(session.scalars(stmt))
+    picked = [r for r in session.scalars(stmt)
+              if r.extract_status != EXTRACT_FAILED or is_retryable(r.extract_error)]
+    return picked[:limit] if limit else picked
 
 
-def _save(engine, report_id: int, outcome: Outcome) -> date | None:
+def _save(engine, report_id: int, outcome: Outcome, *, retry: bool = False,
+          max_retries: int = 3) -> tuple[date | None, str]:
+    """Store one result. Returns (publish date, final failure reason incl. give-up note)."""
     with Session(engine) as session, session.begin():
         r = session.get(Report, report_id)
+        reason = outcome.reason or ""
+        if retry:
+            r.extract_retries = (r.extract_retries or 0) + 1
+            if outcome.status == EXTRACT_FAILED and r.extract_retries >= max_retries:
+                r.extract_gave_up = True
+                reason += GAVE_UP_NOTE.format(n=r.extract_retries)
         r.extract_status = outcome.status
-        r.extract_error = None if outcome.status == EXTRACT_OK else (outcome.reason or None)
+        r.extract_error = None if outcome.status == EXTRACT_OK else (reason or None)
         r.extracted_at = datetime.now(UTC)
         r.final_url = outcome.final_url
         if outcome.status == EXTRACT_OK:
@@ -453,12 +577,12 @@ def _save(engine, report_id: int, outcome: Outcome) -> date | None:
             r.published_at = outcome.published_at
         if outcome.title and not r.title:
             r.title = outcome.title
-        return r.published_at
+        return r.published_at, reason
 
 
 def run_extract(*, engine=None, settings: ExtractSettings | None = None,
                 fetcher: PoliteFetcher | None = None, ids: list[int] | None = None,
-                retry_failed: bool = False, limit: int | None = None,
+                retry_failed: bool = False, max_retries: int = 3, limit: int | None = None,
                 today: date | None = None, run_id: str | None = None, echo=None) -> ExtractSummary:
     engine = init_db(engine or get_engine())
     summary = ExtractSummary(run_id=run_id or new_run_id())
@@ -473,12 +597,14 @@ def run_extract(*, engine=None, settings: ExtractSettings | None = None,
     fetcher = fetcher or PoliteFetcher(settings)
 
     with Session(engine) as session:
-        todo = [(r.id, r.url, r.keyword_id) for r in select_reports(session, ids, retry_failed, limit)]
+        todo = [(r.id, r.url, r.keyword_id, r.extract_status == EXTRACT_FAILED)
+                for r in select_reports(session, ids, retry_failed, limit, max_retries)]
 
     try:
-        for report_id, url, keyword_id in todo:
+        for report_id, url, keyword_id, is_retry in todo:
             outcome = extract_url(url, fetcher, today)
-            published = _save(engine, report_id, outcome)
+            published, reason = _save(engine, report_id, outcome, retry=is_retry,
+                                      max_retries=max_retries)
             summary.counts[outcome.status] += 1
             summary.report_ids.append(report_id)
 
@@ -490,15 +616,17 @@ def run_extract(*, engine=None, settings: ExtractSettings | None = None,
                       f"{date_note} | report_id={report_id} | url={url}")
             if outcome.final_url and outcome.final_url != url:
                 detail += f" | final_url={outcome.final_url}"
-            if outcome.reason and outcome.status != EXTRACT_FAILED:
-                detail += f" | reason: {outcome.reason}"
+            if is_retry:
+                detail += " | retry"
+            if reason and outcome.status != EXTRACT_FAILED:
+                detail += f" | reason: {reason}"
             log_activity(STEP, run_id=summary.run_id, keyword_id=keyword_id, source=_host(url),
                          result_count=1, kept_count=1 if ok else 0, reason=detail,
-                         error=outcome.reason if outcome.status == EXTRACT_FAILED else None,
+                         error=reason if outcome.status == EXTRACT_FAILED else None,
                          engine=engine)
             mark = {EXTRACT_OK: "成功", EXTRACT_RESTRICTED: "付費", EXTRACT_BLOCKED: "禁止",
                     EXTRACT_FAILED: "失敗"}[outcome.status]
-            echo(f"  [{mark}] #{report_id} {_host(url)}  {f'{chars} 字' if ok else outcome.reason}")
+            echo(f"  [{mark}] #{report_id} {_host(url)}  {f'{chars} 字' if ok else reason}")
     finally:
         if own_fetcher:
             fetcher.close()
