@@ -7,7 +7,8 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatCost, formatDateTime, formatInt, formatTime } from "../lib/format";
 import { stepName } from "../lib/steps";
-import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary } from "../lib/types";
+import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
+import { BudgetBanner } from "../components/BudgetBanner";
 
 const PAGE = 100;
 const RUN_ID = /^[0-9a-fA-F]{1,32}$/;
@@ -74,6 +75,19 @@ export default function ActivityPage() {
   });
   const [reload, setReload] = useState(0);
   const stream = useRef<ActivityStream | null>(null);
+  const [budget, setBudget] = useState<SettingsBudget | null>(null);
+
+  // Once per visit: is the monthly AI budget used up? A failure here must not block the page.
+  useEffect(() => {
+    const ac = new AbortController();
+    apiFetch<SettingsState>("/api/settings", { signal: ac.signal })
+      .then((s) => setBudget(s.budget))
+      .catch((err) => {
+        if (isAbort(err)) return;
+        console.error("[activity] budget status failed", err);
+      });
+    return () => ac.abort();
+  }, []);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -180,6 +194,11 @@ export default function ActivityPage() {
 
   return (
     <section>
+      {budget?.exceeded && (
+        <div className="mb-3">
+          <BudgetBanner budget={budget} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">即時動態</h1>
         <span data-testid="stream-status" className={`rounded px-2 py-0.5 text-sm font-medium ${view.cls}`}>
