@@ -1,0 +1,30 @@
+# 排程與每月 AI 花費上限（s23）。client 可以改這個檔；設定頁存的值會蓋過這裡的預設。
+# 系統只蒐集與寫摘要，不寄信。
+
+# 排程用的時區（每週幾點是照這個時區算）。
+timezone = "Asia/Taipei"
+
+# 排程預設是否開啟。預設關閉，要到設定頁自己打開，不會一上線就花錢。
+enabled = false
+
+# 每週哪一天跑：0 = 星期一 … 6 = 星期日。
+weekday = 0
+hour = 3
+minute = 0
+
+# 每月 AI 花費上限（US$）。篩選、摘要、電子報、英文版全部加總；
+# 從台灣時間每月 1 日 00:00 起算；到了就停止呼叫 AI。
+monthly_ai_budget_usd = 10.0
+
+# 每次排程執行的上限：Tavily 搜尋次數、AI 花費（US$）。
+max_searches_per_run = 150
+max_cost_usd_per_run = 3.0
+
+# 預設啟用的主題優先級（P1、P2、P3）。設定頁個別勾選的主題會蓋過這裡。
+default_enabled_priorities = ["P1"]
+
+# 擷取失敗（逾時、連線錯誤、5xx）第一次之後最多再重試幾次，仍失敗就標永久失敗。
+max_extract_retries = 3
+
+# 伺服器多久看一次時間（秒）。
+check_interval_seconds = 60
