@@ -88,6 +88,14 @@ def test_latest_slot_off_returns_none():
     assert latest_slot(monday_settings(enabled=False), utc(2026, 12, 7, 19, 30)) is None
 
 
+def test_next_slot_is_the_following_week_and_none_when_off():
+    settings = monday_settings()
+    assert scheduler.next_slot(settings, utc(2026, 12, 7, 19, 30)) == utc(2026, 12, 13, 19, 0)     # Tue 03:30 Taipei
+    assert scheduler.next_slot(settings, utc(2026, 12, 6, 18, 59)) == utc(2026, 12, 6, 19, 0)      # Mon 02:59: today's
+    assert scheduler.next_slot(settings, utc(2026, 12, 6, 19, 0)) == utc(2026, 12, 13, 19, 0)      # exactly on it
+    assert scheduler.next_slot(monday_settings(enabled=False), utc(2026, 12, 7, 19, 30)) is None
+
+
 def test_due_only_once_per_slot(engine):
     settings = monday_settings(schedule_since=utc(2026, 11, 1))
     now = utc(2026, 12, 7, 19, 30)
@@ -221,6 +229,32 @@ def test_start_run_refuses_a_slot_that_already_has_a_row(engine, writer):
     with pytest.raises(scheduler.SlotTaken):
         start_run(writer, trigger="schedule", slot=slot, by=None, now=slot, spawn=spawn)
     assert spawn.calls == [] and len(runs(engine)) == 1
+
+
+def test_start_run_reports_a_taken_slot_before_a_busy_run(engine, writer):
+    """A slot that already has a row is SlotTaken even when a run is going (the slot is not waiting for the lock)."""
+    slot = utc(2026, 12, 6, 19, 0)
+    with Session(engine) as session, session.begin():
+        session.add(ScheduledRun(trigger="schedule", slot=slot, status="skipped", started_at=slot, finished_at=slot))
+        session.add(ScheduledRun(trigger="manual", status="running", pid=9, started_at=slot))
+    spawn = FakeSpawn()
+    with pytest.raises(scheduler.SlotTaken):
+        start_run(writer, trigger="schedule", slot=slot, by=None, now=slot, spawn=spawn)
+    assert spawn.calls == []
+
+
+def test_skip_does_not_add_a_second_row_for_the_same_slot(engine, writer):
+    slot = utc(2026, 12, 6, 19, 0)
+    loop = make_loop(engine, writer)
+    loop._skip(slot, "已經有一次蒐集在執行（執行中）", slot)
+    loop._skip(slot, "已經有一次蒐集在執行（執行中）", slot)
+    assert [r.status for r in runs(engine)] == ["skipped"]
+    assert len(activity(engine, "scheduler_skip")) == 1
+    with Session(engine) as session, session.begin():          # a slot a run already used is not overwritten either
+        other = utc(2026, 12, 13, 19, 0)
+        session.add(ScheduledRun(trigger="schedule", slot=other, status="ok", started_at=other))
+    loop._skip(other, "x", other)
+    assert sorted(r.status for r in runs(engine)) == ["ok", "skipped"]
 
 
 # ---------- the loop ----------
@@ -567,6 +601,7 @@ def test_scheduled_run_pipeline_step_error_makes_the_row_an_error(engine, child)
     ("篩選", "達到篩選單次花費上限，停止", ""),
     ("篩選", "達到總花費上限 US$3，停止", ""),
     ("摘要", "達到摘要花費上限 US$2，停止", ""),
+    ("摘要", "總花費上限 US$3 已用完，沒有摘要", ""),
     ("搜尋", None, "查詢 150 次；達到搜尋上限 150 次，未搜尋主題：MT-09")])
 def test_scheduled_run_per_run_limit_is_ok_with_a_note(engine, child, step, error, detail):
     child["pipeline_result"] = FakePipelineResult(steps=[FakeStep(step, error=error, detail=detail)], failed=1)

@@ -15,7 +15,7 @@ import type {
 const CONFLICT_MESSAGE = "設定已在別處被修改，請重新整理";
 const WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
 const TRIGGER_LABEL: Record<string, string> = { schedule: "排程", manual: "手動" };
-const STATUS_LABEL: Record<string, string> = { running: "執行中", ok: "成功", error: "失敗", interrupted: "已中斷" };
+const STATUS_LABEL: Record<string, string> = { running: "執行中", ok: "成功", error: "失敗", interrupted: "已中斷", skipped: "已跳過" };
 
 /** What the person edits. Numbers stay text until saved, so a half-typed value can be shown and checked. */
 interface Form {

@@ -392,6 +392,23 @@ describe("SettingsPage", () => {
     expect(rows[2]).toHaveTextContent("沒有啟用的主題");
   });
 
+  it("a skipped run (slot not run: busy or monthly cap) is labelled 已跳過 with its reason", async () => {
+    setup(
+      settings({
+        runs: [
+          { ...RUN, id: 3, status: "skipped", run_id: null, finished_at: RUN.started_at, message: "slot 沒有執行：本月 AI 花費已達上限" },
+          { ...RUN, id: 4, status: "interrupted", message: "伺服器重開" },
+        ],
+      }),
+    );
+    renderApp("/settings");
+    const rows = within(await screen.findByTestId("runs-table")).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("已跳過");
+    expect(rows[1]).toHaveTextContent("本月 AI 花費已達上限");
+    expect(rows[1]).not.toHaveTextContent("skipped");
+    expect(rows[2]).toHaveTextContent("已中斷");
+  });
+
   it("no runs: says so instead of an empty table", async () => {
     setup(settings());
     renderApp("/settings");
