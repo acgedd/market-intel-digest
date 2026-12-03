@@ -8,7 +8,7 @@ import { useAuth } from "../lib/auth";
 import { formatCost, formatDateTime, formatInt, formatTime } from "../lib/format";
 import { stepName } from "../lib/steps";
 import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
-import { BudgetBanner } from "./SettingsPage";
+import { BudgetBanner } from "../components/BudgetBanner";
 
 const PAGE = 100;
 const RUN_ID = /^[0-9a-fA-F]{1,32}$/;

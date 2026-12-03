@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
+import { BudgetBanner, formatUsd } from "../components/BudgetBanner";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type {
-  SettingsBudget,
   SettingsRun,
   SettingsRunNowResult,
   SettingsSaveBody,
@@ -16,25 +16,6 @@ const CONFLICT_MESSAGE = "設定已在別處被修改，請重新整理";
 const WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
 const TRIGGER_LABEL: Record<string, string> = { schedule: "排程", manual: "手動" };
 const STATUS_LABEL: Record<string, string> = { running: "執行中", ok: "成功", error: "失敗", interrupted: "已中斷" };
-
-/** US$ for limits: whole numbers as they are, otherwise two decimals ("US$10", "US$10.50"). */
-export function formatUsd(value: number): string {
-  return Number.isInteger(value) ? `US$${value}` : `US$${value.toFixed(2)}`;
-}
-
-/** The red banner shown on this page and on the live-activity page when the monthly AI budget is used up. */
-export function BudgetBanner({ budget }: { budget: SettingsBudget }) {
-  if (!budget.exceeded) return null;
-  return (
-    <p
-      role="alert"
-      data-testid="budget-banner"
-      className="rounded-md border border-red-300 bg-red-50 p-3 text-sm font-medium text-red-900"
-    >
-      本月 AI 花費 {formatUsd(budget.month_spent_usd)} 已達上限 {formatUsd(budget.monthly_limit_usd)}，系統已停止呼叫 AI
-    </p>
-  );
-}
 
 /** What the person edits. Numbers stay text until saved, so a half-typed value can be shown and checked. */
 interface Form {
@@ -142,6 +123,17 @@ export default function SettingsPage() {
   const [draft, setDraft] = useState<Form | null>(null);
   const [save, setSave] = useState<SaveStatus>({ status: "idle" });
   const [runNow, setRunNow] = useState<RunNow>({ status: "idle" });
+  /** Checkboxes are rebuilt when their value changes (the `key` rule); this puts keyboard focus back on the new one. */
+  const boxes = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocus = useRef<string | null>(null);
+  const runStarting = useRef(false);
+
+  useEffect(() => {
+    const id = pendingFocus.current;
+    if (id === null) return;
+    pendingFocus.current = null;
+    boxes.current[id]?.focus();
+  });
 
   const fetchState = useCallback((signal?: AbortSignal) => {
     setLoad({ status: "loading" });
@@ -202,20 +194,24 @@ export default function SettingsPage() {
     );
   }
 
+  const saving = save.status === "saving";
+
   const edit = (patch: Partial<Form>) => {
     setDraft({ ...form, ...patch });
-    setSave({ status: "idle" });
+    // an edit while a save is on its way must not hide that the save is still running
+    setSave((s) => (s.status === "saving" ? s : { status: "idle" }));
   };
   const setTopics = (ids: string[], value: boolean) =>
     edit({ topics: { ...form.topics, ...Object.fromEntries(ids.map((id) => [id, value])) } });
 
   const checked = check(form);
-  const saving = save.status === "saving";
 
   const submit = async () => {
-    if (!checked.ok || !dirty) return;
+    if (!checked.ok || !dirty || saving) return;
+    const sent = form;
     const body: SettingsSaveBody = { ...checked.body, updated_at: data.updated_at };
     setSave({ status: "saving" });
+    setRunNow((r) => (r.status === "confirm" ? { status: "idle" } : r)); // the confirmation may show an old limit
     try {
       const res = await withTimeout(
         (signal) => apiFetch<SettingsState>("/api/settings", { method: "PUT", json: body, signal }),
@@ -223,7 +219,8 @@ export default function SettingsPage() {
         "settings-save",
       );
       setLoad({ status: "ok", data: res });
-      setDraft(null);
+      // clear the draft only if it is still what was sent; anything typed meanwhile stays
+      setDraft((d) => (d !== null && sameForm(d, sent) ? null : d));
       setSave({ status: "saved" });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
@@ -233,23 +230,8 @@ export default function SettingsPage() {
     }
   };
 
-  const startRun = async () => {
-    setRunNow({ status: "working" });
-    try {
-      await withTimeout(
-        (signal) => apiFetch<SettingsRunNowResult>("/api/settings/run-now", { method: "PUT", json: {}, signal }),
-        SAVE_TIMEOUT_MS,
-        "settings-run-now",
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) return;
-      const message = messageOf(err);
-      console.error("[settings] run-now failed", message);
-      setRunNow({ status: "error", message });
-      return;
-    }
-    // Refresh only what the run changes, so unsaved edits and the saved-at stamp stay as they are.
-    let refreshError: string | null = null;
+  /** Read the state again, but take only what a run changes: unsaved edits and the saved-at stamp stay. Returns an error text or null. */
+  const refreshRunState = async (): Promise<string | null> => {
     try {
       const fresh = await apiFetch<SettingsState>("/api/settings");
       setLoad((s) =>
@@ -269,13 +251,51 @@ export default function SettingsPage() {
             }
           : s,
       );
+      return null;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) return;
-      refreshError = `已開始，但重新讀取狀態失敗：${messageOf(err)}`;
+      if (err instanceof ApiError && err.status === 401) return null;
       console.error("[settings] refresh after run-now failed", err);
+      return messageOf(err);
     }
-    setRunNow({ status: "ok", refreshError });
   };
+
+  const startRun = async () => {
+    if (runStarting.current || saving) return;
+    runStarting.current = true;
+    setRunNow({ status: "working" });
+    try {
+      try {
+        await withTimeout(
+          (signal) => apiFetch<SettingsRunNowResult>("/api/settings/run-now", { method: "PUT", json: {}, signal }),
+          SAVE_TIMEOUT_MS,
+          "settings-run-now",
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return;
+        console.error("[settings] run-now failed", messageOf(err));
+        if (err instanceof ApiError && err.status === 0) {
+          // no answer at all: the server may have started the run anyway, so look again
+          await refreshRunState();
+          setRunNow({ status: "error", message: `${messageOf(err)}。這次執行可能已經開始，請看即時動態或下面的最近執行。` });
+        } else {
+          setRunNow({ status: "error", message: messageOf(err) });
+        }
+        return;
+      }
+      const refreshError = await refreshRunState();
+      setRunNow({ status: "ok", refreshError: refreshError && `已開始，但重新讀取狀態失敗：${refreshError}` });
+    } finally {
+      runStarting.current = false;
+    }
+  };
+
+  const blockedReason = !data.scheduler_active
+    ? "這台伺服器沒有開啟排程功能，不能立即執行"
+    : !data.has_search_key
+      ? "伺服器沒有設定 Tavily key，不能立即執行"
+      : data.budget.exceeded
+        ? "本月 AI 花費已達上限，不能立即執行"
+        : null;
 
   const nextRun = data.schedule.enabled
     ? `下次執行：${formatDateTime(data.next_run_at)}（台灣時間）`
@@ -306,15 +326,21 @@ export default function SettingsPage() {
           void submit();
         }}
       >
-        <fieldset className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
           <legend className="px-1 text-base font-semibold">排程</legend>
           <label className="flex items-center gap-2 text-sm">
             <input
               key={`enabled-${form.enabled}`}
+              ref={(el) => {
+                boxes.current.enabled = el;
+              }}
               type="checkbox"
               autoComplete="off"
               defaultChecked={form.enabled}
-              onChange={(e) => edit({ enabled: e.target.checked })}
+              onChange={(e) => {
+                pendingFocus.current = "enabled";
+                edit({ enabled: e.target.checked });
+              }}
             />
             啟用每週排程
           </label>
@@ -363,7 +389,7 @@ export default function SettingsPage() {
           </p>
         </fieldset>
 
-        <fieldset className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
           <legend className="px-1 text-base font-semibold">上限</legend>
           <div className="flex flex-wrap gap-6">
             <div>
@@ -405,7 +431,7 @@ export default function SettingsPage() {
           </div>
         </fieldset>
 
-        <fieldset className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
           <legend className="px-1 text-base font-semibold">主題</legend>
           <p data-testid="topic-count" className="text-sm text-slate-700">
             已啟用 {Object.values(form.topics).filter(Boolean).length}／{data.topics.length}
@@ -433,10 +459,16 @@ export default function SettingsPage() {
                       <label className="flex items-center gap-2 text-sm">
                         <input
                           key={`${t.id}-${form.topics[t.id]}`}
+                          ref={(el) => {
+                            boxes.current[`topic:${t.id}`] = el;
+                          }}
                           type="checkbox"
                           autoComplete="off"
                           defaultChecked={form.topics[t.id] === true}
-                          onChange={(e) => setTopics([t.id], e.target.checked)}
+                          onChange={(e) => {
+                            pendingFocus.current = `topic:${t.id}`;
+                            setTopics([t.id], e.target.checked);
+                          }}
                         />
                         <span>
                           {t.id} {t.name_zh}
@@ -495,12 +527,17 @@ export default function SettingsPage() {
           <button
             type="button"
             className={BUTTON}
-            disabled={data.running || runNow.status === "working" || runNow.status === "confirm"}
+            disabled={data.running || saving || blockedReason !== null || runNow.status === "working" || runNow.status === "confirm"}
             onClick={() => setRunNow({ status: "confirm" })}
           >
             {runNow.status === "working" ? "啟動中…" : "立即執行一次"}
           </button>
           {data.running && <span className="text-sm text-slate-600">目前有一次蒐集在執行</span>}
+          {blockedReason && (
+            <span data-testid="run-now-blocked" className="text-sm text-amber-800">
+              {blockedReason}
+            </span>
+          )}
         </div>
         {runNow.status === "confirm" && (
           <div role="group" aria-label="確認立即執行" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
@@ -509,7 +546,8 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={() => void startRun()}
-                className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800"
+                disabled={saving}
+                className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 確定立即執行
               </button>
