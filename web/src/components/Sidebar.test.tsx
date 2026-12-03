@@ -31,10 +31,10 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("link", { name: "最近的報告" })).toBeNull();
     expect(screen.getByRole("link", { name: "挑選與歸類" })).toHaveAttribute("href", "/curate");
     expect(screen.getByRole("link", { name: "電子報" })).toHaveAttribute("href", "/newsletter");
-    expect(screen.getAllByRole("link")).toHaveLength(3);
-    for (const label of ["上傳", "設定"]) {
-      expect(screen.queryByRole("link", { name: new RegExp(label) })).toBeNull();
-    }
+    expect(screen.getByRole("link", { name: "設定" })).toHaveAttribute("href", "/settings");
+    expect(screen.getAllByRole("link")).toHaveLength(4);
+    expect(screen.queryByRole("link", { name: /上傳/ })).toBeNull();
+    expect(screen.queryByTestId("nav-disabled-settings")).toBeNull();
     const upload = screen.getByTestId("nav-disabled-upload");
     expect(upload).toHaveAttribute("aria-disabled", "true");
     expect(upload).toHaveTextContent("尚未開放");
