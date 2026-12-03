@@ -10,7 +10,8 @@ process. The run is a child process so that stopping or restarting the API does 
   so the lock is never held forever.
 - A server that was asleep catches up only the most recent slot, never every missed week.
 - Nothing is skipped quietly: a slot that cannot start (a run is busy, the month's AI budget is used up)
-  writes an activity_log row `scheduler_skip`; any other failure writes `scheduler_error`.
+  writes an activity_log row `scheduler_skip` and a `scheduled_runs` row with status `skipped`, so the slot is
+  used up for good (a restart days later does not run it late); any other failure writes `scheduler_error`.
 
 Datetimes in the database are UTC without a time zone. Slots are computed in the schedule's time zone.
 """
@@ -36,7 +37,7 @@ from mir.db import PROJECT_ROOT, ScheduledRun, log_activity, redact
 from mir.settings import ScheduleSettings
 
 TZ = "Asia/Taipei"
-RUNNING, OK, ERROR, INTERRUPTED = "running", "ok", "error", "interrupted"
+RUNNING, OK, ERROR, INTERRUPTED, SKIPPED = "running", "ok", "error", "interrupted", "skipped"
 LOG_NAME = "scheduled_runs.log"
 NO_PID_GRACE = timedelta(minutes=2)       # a row that never got a pid: the spawn itself must have failed
 MAX_RUN_AGE = timedelta(hours=12)         # a "running" row older than this is never a live run (pid reuse)
@@ -45,6 +46,10 @@ INTERRUPTED_MESSAGE = "伺服器重開或程序中斷，這次蒐集沒有完成
 
 class RunBusy(Exception):
     """A collection is already running."""
+
+
+class SlotTaken(Exception):
+    """This time slot already has a scheduled run (or a skipped row)."""
 
 
 def _naive_utc(moment: datetime) -> datetime:
@@ -116,13 +121,40 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+_kernel32_lib = None
+
+
+def _kernel32():
+    """kernel32 with the argument and return types of the three calls declared (a 64-bit handle must not
+    be squeezed into a C int)."""
+    global _kernel32_lib
+    if _kernel32_lib is None:
+        import ctypes
+        from ctypes import wintypes
+        lib = ctypes.WinDLL("kernel32", use_last_error=True)
+        lib.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        lib.OpenProcess.restype = wintypes.HANDLE
+        lib.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        lib.GetExitCodeProcess.restype = wintypes.BOOL
+        lib.CloseHandle.argtypes = [wintypes.HANDLE]
+        lib.CloseHandle.restype = wintypes.BOOL
+        _kernel32_lib = lib
+    return _kernel32_lib
+
+
+def prune_children() -> None:
+    """Forget (and so reap) children that have finished, so none stays a zombie."""
+    for pid, child in list(_children.items()):
+        if child.poll() is not None:
+            _children.pop(pid, None)
+
+
 def _windows_pid_alive(pid: int) -> bool:
     import ctypes
     from ctypes import wintypes
 
     PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE = 0x1000, 259
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32 = _kernel32()
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return False                  # no such process (or no right to ask: treated as gone)
@@ -142,10 +174,11 @@ def child_command(row_id: int) -> list[str]:
 def spawn_scheduled_run(row_id: int, db_path: Path, keywords_path: Path | None = None) -> int:
     """Start the collection as its own process and return its pid.
 
-    The child inherits this process's environment, then gets the database, the keyword file and the source
-    folder explicitly. API keys are not passed on: the child reads them from <project>/.env like the
-    command line does. Its output is appended to scheduled_runs.log next to the database. It is detached
-    from this process (new process group / session), so stopping the API does not stop it."""
+    The child inherits this process's environment (which may already hold keys this process loaded from
+    <project>/.env), then gets the database, the keyword file and the source folder explicitly. No key is
+    added by name; the child also reads <project>/.env itself like the command line does. Its output is
+    appended to scheduled_runs.log next to the database, with key-like text masked by the child. It is
+    detached from this process (new process group / session), so stopping the API does not stop it."""
     db_path = Path(db_path).resolve()
     env = os.environ.copy()
     env["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
@@ -169,11 +202,16 @@ def start_run(write_engine: Engine, *, trigger: str, slot: datetime | None, by: 
     """Write a `running` row and start the child. Raises RunBusy when a run is already going.
 
     The row is committed before `spawn` is called (the child reads it at once and exits if it is not
-    `running`). If the child cannot be started the row becomes `error` and the exception is raised."""
+    `running`). If the child cannot be started the row becomes `error` and the exception is raised.
+    A scheduled slot that already has a row (any status) raises SlotTaken, checked in the same transaction
+    that writes the row."""
     now = _naive_utc(now)
     with write_session(write_engine) as session:
         if session.scalar(select(ScheduledRun.id).where(ScheduledRun.status == RUNNING).limit(1)) is not None:
             raise RunBusy("已經有一次蒐集在執行")
+        if trigger == "schedule" and slot is not None and session.scalar(select(ScheduledRun.id).where(
+                ScheduledRun.trigger == "schedule", ScheduledRun.slot == slot).limit(1)) is not None:
+            raise SlotTaken(f"slot {slot.isoformat()}Z 已經有一筆紀錄")
         row = ScheduledRun(trigger=trigger, slot=slot, status=RUNNING, started_at=now, requested_by=by)
         session.add(row)
         session.flush()
@@ -202,19 +240,24 @@ def reap_stale(write_engine: Engine, *, alive: Callable[[int], bool] = pid_alive
     A row with no pid (the spawn failed half way), or one older than MAX_RUN_AGE (the pid may have been
     given to another program since), is also released."""
     now = _naive_utc(now) if now else utcnow()
-    reaped: list[int] = []
+    reaped: list[tuple[int, str]] = []
     with write_session(write_engine) as session:
         for row in session.scalars(select(ScheduledRun).where(ScheduledRun.status == RUNNING)):
             started = row.started_at or now
+            note = ""
             if row.pid is None:
                 dead = now - started > NO_PID_GRACE
+                note = "（沒有記錄程序編號）"
+            elif now - started > MAX_RUN_AGE:
+                dead = True
+                note = f"（超過 12 小時；程序{'還在' if alive(row.pid) else '已不在'}）"
             else:
-                dead = now - started > MAX_RUN_AGE or not alive(row.pid)
+                dead = not alive(row.pid)
             if dead:
-                row.status, row.finished_at, row.message = INTERRUPTED, now, INTERRUPTED_MESSAGE
-                reaped.append(row.id)
-    for row_id in reaped:
-        log_activity("scheduled_run_end", reason=f"run {row_id}", error=INTERRUPTED_MESSAGE, engine=write_engine)
+                row.status, row.finished_at, row.message = INTERRUPTED, now, INTERRUPTED_MESSAGE + note
+                reaped.append((row.id, INTERRUPTED_MESSAGE + note))
+    for row_id, message in reaped:
+        log_activity("scheduled_run_end", reason=f"run {row_id}", error=message, engine=write_engine)
     return len(reaped)
 
 
@@ -279,11 +322,22 @@ class SchedulerLoop:
         self._last_error = None
         return started
 
-    def _skip(self, slot: datetime, why: str) -> None:
-        self._skipped.add(slot)
-        log_activity("scheduler_skip", reason=f"slot {slot.isoformat()}Z 沒有執行：{why}", engine=self.write_engine)
+    def _skip(self, slot: datetime, why: str, now: datetime) -> None:
+        """Use the slot up for good: a `skipped` row (survives a restart), plus an activity_log row.
+        The in-memory set only covers the case that the row cannot be written (that failure is logged)."""
+        message = f"slot {slot.isoformat()}Z 沒有執行：{why}"
+        try:
+            with write_session(self.write_engine) as session:
+                session.add(ScheduledRun(trigger="schedule", slot=slot, status=SKIPPED, started_at=now,
+                                         finished_at=now, message=message))
+        except Exception as exc:
+            self._skipped.add(slot)
+            log_activity("scheduler_error", reason="跳過的時間點寫不進 scheduled_runs，只記在記憶體",
+                         error=redact(f"{type(exc).__name__}: {exc}"), engine=self.write_engine)
+        log_activity("scheduler_skip", reason=message, engine=self.write_engine)
 
     def _tick(self, now: datetime) -> ScheduledRun | None:
+        prune_children()
         reap_stale(self.write_engine, alive=self.alive, now=now)
         with Session(self.engine) as session:
             settings = load_run_settings(session, self.defaults)
@@ -292,11 +346,13 @@ class SchedulerLoop:
             return None
         status = budget_status(self.engine, now)
         if status["exceeded"]:
-            self._skip(slot, exceeded_message(status))
+            self._skip(slot, exceeded_message(status), now)
             return None
         try:
             return start_run(self.write_engine, trigger="schedule", slot=slot, by=None, now=now,
                              spawn=lambda row_id: self.spawn(row_id))
         except RunBusy as exc:
-            self._skip(slot, f"{exc}（執行中）")
+            self._skip(slot, f"{exc}（執行中）", now)
+            return None
+        except SlotTaken:                  # another look already used this slot: nothing to do
             return None

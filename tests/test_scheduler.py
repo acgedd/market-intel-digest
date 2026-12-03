@@ -22,7 +22,7 @@ from mir import db, scheduled_run, scheduler
 from mir.api.app import create_app
 from mir.api.config import ApiConfigError, load_api_settings
 from mir.api.database import make_write_engine
-from mir.app_settings import RunSettings, defaults_as_settings, save_run_settings
+from mir.app_settings import RunSettings, defaults_as_settings, load_run_settings, save_run_settings
 from mir.db import ActivityLog, ScheduledRun
 from mir.keywords import KeywordConfig, Topic
 from mir.llm import MonthlyBudgetExceeded
@@ -207,6 +207,20 @@ def test_reap_handles_a_row_that_never_got_a_pid_and_a_run_that_is_far_too_old(e
             ScheduledRun(trigger="manual", status="running", pid=555, started_at=now - timedelta(hours=30))])
     assert reap_stale(writer, alive=lambda _pid: True, now=now) == 2          # pid reuse can never hold the lock
     assert [r.status for r in runs(engine)] == ["running", "interrupted", "interrupted"]
+    errors = " ".join(a.error for a in activity(engine, "scheduled_run_end"))
+    assert "12 小時" in errors and "程序還在" in errors            # says the pid was still alive
+
+
+def test_start_run_refuses_a_slot_that_already_has_a_row(engine, writer):
+    """Re-checked inside the write transaction, not only by due_slot."""
+    slot = utc(2026, 12, 6, 19, 0)
+    first = start_run(writer, trigger="schedule", slot=slot, by=None, now=slot, spawn=FakeSpawn())
+    with Session(engine) as session, session.begin():
+        session.get(ScheduledRun, first.id).status = "ok"
+    spawn = FakeSpawn()
+    with pytest.raises(scheduler.SlotTaken):
+        start_run(writer, trigger="schedule", slot=slot, by=None, now=slot, spawn=spawn)
+    assert spawn.calls == [] and len(runs(engine)) == 1
 
 
 # ---------- the loop ----------
@@ -254,6 +268,48 @@ def test_tick_logs_a_skip_once_when_a_run_is_busy(engine, writer):
     skips = activity(engine, "scheduler_skip")
     assert len(skips) == 1 and skips[0].reason and "執行中" in skips[0].reason
     assert spawn.calls == []
+    skipped = [r for r in runs(engine) if r.status == "skipped"]
+    assert len(skipped) == 1 and skipped[0].trigger == "schedule" and skipped[0].slot == utc(2026, 12, 6, 19, 0)
+    assert skipped[0].finished_at is not None and "執行中" in skipped[0].message
+
+
+def test_a_skipped_slot_stays_skipped_after_a_restart(engine, writer):
+    """A slot skipped days ago must not run late, with a new server and an empty memory."""
+    save_settings(engine, monday_settings(monthly_ai_budget_usd=1.0), utc(2026, 11, 20, 0, 0))
+    with Session(engine) as session, session.begin():
+        session.add(ActivityLog(step="filter_item", source="claude-haiku-5-5", cost_usd=1.5,
+                                created_at=utc(2026, 12, 2, 0, 0), status="ok"))
+    spawn = FakeSpawn()
+    assert make_loop(engine, writer, spawn).tick(utc(2026, 12, 6, 19, 1)) is None
+    save_settings(engine, monday_settings(monthly_ai_budget_usd=100.0), utc(2026, 11, 20, 0, 0))   # budget raised
+    newer = make_loop(engine, writer, spawn)
+    assert newer.tick(utc(2026, 12, 8, 10, 0)) is None and spawn.calls == []
+    with Session(engine) as session:
+        assert due_slot(session, load_run_settings(session, DEFAULTS), utc(2026, 12, 8, 10, 0)) is None
+
+
+def test_skip_falls_back_to_memory_when_the_row_cannot_be_written(engine, writer, monkeypatch):
+    save_settings(engine, monday_settings(), utc(2026, 11, 20, 0, 0))
+    loop = make_loop(engine, writer)
+
+    def busy(*_a, **_k):
+        raise RunBusy("已經有一次蒐集在執行")
+
+    real, calls = scheduler.write_session, []
+
+    def broken(engine_):
+        calls.append(1)
+        if len(calls) == 2:                  # 1st call: reap_stale; 2nd: the skipped row
+            raise RuntimeError("write failed")
+        return real(engine_)
+    monkeypatch.setattr(scheduler, "start_run", busy)
+    monkeypatch.setattr(scheduler, "write_session", broken)
+    assert loop.tick(utc(2026, 12, 6, 19, 1)) is None
+    monkeypatch.setattr(scheduler, "write_session", real)
+    assert loop.tick(utc(2026, 12, 6, 19, 2)) is None                   # remembered in memory: not logged again
+    assert runs(engine) == [] and len(activity(engine, "scheduler_skip")) == 1
+    errors = activity(engine, "scheduler_error")
+    assert errors and "write failed" in errors[0].error
 
 
 def test_tick_skips_when_the_monthly_budget_is_used_up(engine, writer):
@@ -265,7 +321,7 @@ def test_tick_skips_when_the_monthly_budget_is_used_up(engine, writer):
     loop = make_loop(engine, writer, spawn)
     assert loop.tick(utc(2026, 12, 6, 19, 1)) is None
     assert loop.tick(utc(2026, 12, 6, 19, 2)) is None
-    assert spawn.calls == [] and runs(engine) == []
+    assert spawn.calls == [] and [r.status for r in runs(engine)] == ["skipped"]
     skips = activity(engine, "scheduler_skip")
     assert len(skips) == 1 and "本月 AI 花費" in (skips[0].reason or "")
 
@@ -334,6 +390,23 @@ def test_spawn_runs_a_child_with_explicit_environment_and_a_log(tmp_path, monkey
     while scheduler.pid_alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert "KW=\n" in (db_path.parent / "scheduled_runs.log").read_text(encoding="utf-8")
+
+
+def test_tick_drops_finished_children(engine, writer):
+    import subprocess
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    scheduler._children[proc.pid] = proc
+    make_loop(engine, writer).tick(utc(2026, 12, 7, 19, 30))
+    assert proc.pid not in scheduler._children
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_windows_api_calls_declare_their_types():
+    assert scheduler._windows_pid_alive(__import__("os").getpid()) is True
+    k = scheduler._kernel32()
+    for fn in (k.OpenProcess, k.GetExitCodeProcess, k.CloseHandle):
+        assert fn.argtypes is not None and fn.restype is not None
 
 
 def test_child_command_is_the_scheduled_run_module():
@@ -429,6 +502,13 @@ def test_scheduled_run_uses_enabled_topics_and_limits(engine, child):
     assert len(end) == 1 and end[0].status == "ok" and end[0].run_id == p["run_id"]
 
 
+def test_the_child_writes_its_own_pid_into_its_row(engine, child):
+    import os
+    assert runs(engine)[0].pid == 1
+    scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None)
+    assert runs(engine)[0].pid == os.getpid()
+
+
 def test_scheduled_run_default_topics_are_p1(engine, child):
     assert scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None) == 0
     assert child["pipeline"]["topics"] == ["MT-01", "MT-03"]
@@ -476,12 +556,40 @@ def test_scheduled_run_with_no_enabled_topic_is_an_error(engine, child):
 
 
 def test_scheduled_run_pipeline_step_error_makes_the_row_an_error(engine, child):
-    child["pipeline_result"] = FakePipelineResult(steps=[FakeStep("篩選", error="達到總花費上限 US$3，停止")],
-                                                  failed=1)
+    child["pipeline_result"] = FakePipelineResult(steps=[FakeStep("篩選", error="RuntimeError: boom")], failed=1)
     assert scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None) == 1
     row = runs(engine)[0]
-    assert row.status == "error" and "達到總花費上限" in row.message
+    assert row.status == "error" and "RuntimeError: boom" in row.message
     assert "extract" in child                                         # the free retry still ran
+
+
+@pytest.mark.parametrize("step, error, detail", [
+    ("篩選", "達到篩選單次花費上限，停止", ""),
+    ("篩選", "達到總花費上限 US$3，停止", ""),
+    ("摘要", "達到摘要花費上限 US$2，停止", ""),
+    ("搜尋", None, "查詢 150 次；達到搜尋上限 150 次，未搜尋主題：MT-09")])
+def test_scheduled_run_per_run_limit_is_ok_with_a_note(engine, child, step, error, detail):
+    child["pipeline_result"] = FakePipelineResult(steps=[FakeStep(step, error=error, detail=detail)], failed=1)
+    assert scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None) == 0
+    row = runs(engine)[0]
+    assert row.status == "ok" and "達到每次上限，剩下的下次繼續" in row.message
+    end = activity(engine, "scheduled_run_end")
+    assert end[0].status == "ok"
+
+
+def test_scheduled_run_limit_plus_a_real_error_is_still_an_error(engine, child):
+    child["pipeline_result"] = FakePipelineResult(
+        steps=[FakeStep("篩選", error="達到總花費上限 US$3，停止"), FakeStep("摘要", error="ValueError: bad")],
+        failed=2)
+    assert scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None) == 1
+    row = runs(engine)[0]
+    assert row.status == "error" and "ValueError: bad" in row.message
+
+
+def test_failed_extract_retries_stay_in_the_message_only(engine, child):
+    assert scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None) == 0
+    row = runs(engine)[0]
+    assert row.status == "ok" and "仍失敗 1" in row.message
 
 
 def test_scheduled_run_stopped_at_the_monthly_cap_says_so(engine, child):
@@ -528,6 +636,31 @@ def test_scheduled_run_message_never_carries_a_key(engine, child, monkeypatch):
         scheduled_run.run_scheduled(child["row_id"], engine=engine, echo=lambda *_: None)
     assert fake_key not in runs(engine)[0].message
     assert all(fake_key not in (a.error or "") for a in activity(engine, "scheduled_run_end"))
+
+
+def test_main_prints_a_redacted_traceback_and_exits_1(engine, child, monkeypatch, capsys):
+    fake_key = "sk-" + "ant-" + "b" * 30
+
+    def boom(*_a, **_k):
+        raise RuntimeError(f"bad key {fake_key}")
+    monkeypatch.setattr(scheduled_run, "run_pipeline", boom)
+    monkeypatch.setattr(scheduled_run, "get_engine", lambda: engine)
+    assert scheduled_run.main(["--row", str(child["row_id"])]) == 1
+    out = capsys.readouterr()
+    assert fake_key not in out.out + out.err and "RuntimeError" in out.err and "Traceback" in out.err
+    assert runs(engine)[0].status == "error"
+
+
+def test_redacting_stream_masks_keys_split_over_writes():
+    import io
+    fake_key = "sk-" + "ant-" + "c" * 30
+    raw = io.StringIO()
+    stream = scheduled_run.RedactingStream(raw)
+    stream.write("key is " + fake_key[:12])
+    stream.write(fake_key[12:] + "\nnext line")
+    stream.flush()
+    stream.close_all()
+    assert fake_key not in raw.getvalue() and "next line" in raw.getvalue() and "***" in raw.getvalue()
 
 
 def test_scheduled_run_is_a_registered_command():
