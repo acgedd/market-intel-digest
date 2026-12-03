@@ -55,3 +55,18 @@ def test_newsletter_seed_matches_the_plan(tmp_path):
         assert draft["updated_at"].endswith(".123Z")
     assert "<b>x</b>" in NEWSLETTER_RD_MARKDOWN and "(https://" in NEWSLETTER_RD_MARKDOWN
     engine.dispose()
+
+
+def test_keyword_seed_has_three_topics_for_the_settings_spec(tmp_path, monkeypatch):
+    """web/e2e/settings.spec.ts expects two P1 topics (on by default) and one P2 (off), no notes."""
+    import tests.e2e_seed as seed
+    from mir.keywords import load_keyword_json
+
+    monkeypatch.setattr(seed, "_temp_base", lambda: tmp_path)
+    folder = tmp_path / (seed.PREFIX + "keywords-test")
+    folder.mkdir()
+    path = folder / "keywords-e2e.json"
+    seed._write_keywords(path)
+    config = load_keyword_json(path)
+    assert [(t.id, t.priority) for t in config.topics] == [("E2E-01", "P1"), ("E2E-02", "P1"), ("E2E-03", "P2")]
+    assert all(t.note == "" for t in config.topics)
