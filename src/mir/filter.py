@@ -58,7 +58,7 @@ from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, DATE_OK, DATE_TOO_OLD, 
                     EXTRACT_OK, STATUS_EXCLUDED, STATUS_FILTERED_OUT, STATUS_SUMMARIZED, ActivityLog, Report,
                     get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import SCOPE_REPORT_TYPE, KeywordConfig, load_keyword_config
-from mir.llm import LLMError, call_haiku
+from mir.llm import LLMError, MonthlyBudgetExceeded, call_haiku
 from mir.prompts import load_prompt, neutralize_tags
 from mir.search import EVENT_CATEGORY, months_ago
 from mir.settings import FilterSettings, load_filter_settings
@@ -290,7 +290,8 @@ class FilterRow:
 class RelevanceSummary:
     run_id: str
     rows: list[FilterRow] = field(default_factory=list)
-    stopped_for_budget: bool = False
+    stopped_for_budget: bool = False       # the per-run cap or the monthly AI cap stopped the run
+    monthly_budget_stop: bool = False      # ... and it was the monthly cap (stopped_for_budget is set too)
 
     @property
     def cost_usd(self) -> float:
@@ -421,6 +422,16 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             if result.truncated:
                 raise VerdictError("AI 回答被截斷（max_output_tokens 太小）")
             row.verdict = parse_verdict(result.text, config)
+        except MonthlyBudgetExceeded as exc:
+            # not a problem with this report: stop here, once, and leave the rest waiting (no filter_error)
+            summary.rows.pop()
+            summary.stopped_for_budget = summary.monthly_budget_stop = True
+            remaining = len(reports) - len(summary.rows)
+            log_activity(STEP_RUN, run_id=summary.run_id,
+                         reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未篩選",
+                         error=str(exc), engine=engine)
+            echo(f"  {exc}。尚有 {remaining} 篇未篩選。")
+            break
         except (LLMError, VerdictError) as exc:
             row.error = str(exc)
             _save_error(engine, r.id, row.error, row.basis)
@@ -516,7 +527,9 @@ def print_relevance(s: RelevanceSummary, engine=None) -> None:
     print(f"只有摘要：{snippet_only} 篇")
     print(f"本次花費：US${s.cost_usd:.6f}｜快取節省：US${s.cache_savings_usd:.6f}"
           f"｜篩選累計花費：US${total_filter_cost(engine):.6f}")
-    if s.stopped_for_budget:
+    if s.monthly_budget_stop:
+        print("已達本月 AI 花費上限，停止。到設定頁調整上限或等下個月。")
+    elif s.stopped_for_budget:
         print("已達單次花費上限，停止。要繼續請確認後再執行。")
 
 

@@ -496,9 +496,13 @@ def over_budget(engine, settings: NewsletterSettings, now: datetime) -> OverBudg
                       "請明天再試（上限在 config/newsletter.toml）")
 
 
-def monthly_over_budget(engine, now: datetime) -> OverBudget | None:
-    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached."""
-    status = budget_status(engine, now)
+def monthly_over_budget(engine, now: datetime) -> NewsletterError | None:
+    """The monthly AI limit (all AI calls, config/schedule.toml or the settings page) has been reached
+    (OverBudget, 429), or the saved limit is damaged (NewsletterError, 502)."""
+    try:
+        status = budget_status(engine, now)
+    except ValueError as exc:
+        return NewsletterError(f"無法確認本月 AI 花費上限：{exc}")
     return OverBudget(exceeded_message(status)) if status["exceeded"] else None
 
 

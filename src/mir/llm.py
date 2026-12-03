@@ -133,7 +133,13 @@ def _call(
     max_retries: int | None = None,
 ) -> LLMResult:
     # Monthly budget (s23): checked before anything is sent, so every caller is stopped the same way.
-    status = budget_status(engine)
+    try:
+        status = budget_status(engine)
+    except ValueError as exc:       # a damaged saved limit: do not guess, stop and say why
+        message = f"無法確認本月 AI 花費上限：{exc}"
+        log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,
+                     reason="設定頁存的每月上限不能用", error=message)
+        raise LLMError(message) from exc
     if status["exceeded"]:
         message = exceeded_message(status)
         log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,

@@ -8,6 +8,7 @@ because the page sends it back to detect a second tab that saved first.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -87,13 +88,43 @@ def load_run_settings(session: Session, defaults: ScheduleSettings) -> RunSettin
     )
 
 
+def _check_int(name: str, value, low: int, high: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{name} 必須是 {low} 到 {high} 的整數")
+
+
+def _check_number(name: str, value, low: float, high: float) -> None:
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or not low <= value <= high):
+        raise ValueError(f"{name} 必須是 {low:g} 到 {high:g} 的數字")
+
+
+def validate_run_settings(new: RunSettings) -> None:
+    """Raise ValueError (naming the field) when a value is outside what the settings page allows."""
+    if not isinstance(new.enabled, bool):
+        raise ValueError("enabled 必須是 true 或 false")
+    _check_int("weekday", new.weekday, 0, 6)
+    _check_int("hour", new.hour, 0, 23)
+    _check_int("minute", new.minute, 0, 59)
+    _check_number("monthly_ai_budget_usd", new.monthly_ai_budget_usd, 0, 1000)
+    _check_int("max_searches_per_run", new.max_searches_per_run, 1, 1000)
+    _check_number("max_cost_usd_per_run", new.max_cost_usd_per_run, 0.1, 50)
+    if not isinstance(new.topic_enabled, dict) or not all(
+            isinstance(k, str) and isinstance(v, bool) for k, v in new.topic_enabled.items()):
+        raise ValueError("topic_enabled 必須是 主題 ID → true/false")
+
+
 def save_run_settings(session: Session, new: RunSettings, *, by: str, now: datetime,
                       defaults: ScheduleSettings | None = None) -> RunSettings:
     """Save `new` in the caller's transaction and return what was saved.
 
+    Raises ValueError (nothing written) when a value is out of range: weekday 0-6, hour 0-23, minute 0-59,
+    monthly 0-1000, max_searches 1-1000, max_cost 0.1-50.
+
     `schedule_since` is not taken from `new`: it becomes `now` when the schedule goes from off to on or
     its weekday / hour / minute changes, and stays as it was otherwise (so switching the schedule on
     never runs a time slot that has already passed). `updated_at` becomes `now`."""
+    validate_run_settings(new)
     defaults = defaults or load_schedule_settings()
     before = load_run_settings(session, defaults)
     moment = _naive_utc(now)

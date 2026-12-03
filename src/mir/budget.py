@@ -11,6 +11,7 @@ all stopped. Datetimes in the database are UTC without a time zone, like the oth
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -48,7 +49,8 @@ def month_spent_usd(engine=None, now: datetime | None = None) -> float:
 
 
 def monthly_limit_usd(engine=None) -> float:
-    """The limit from the settings page, else the default in config/schedule.toml."""
+    """The limit from the settings page, else the default in config/schedule.toml.
+    A saved value that is not a number of 0 or more raises ValueError."""
     engine = engine or get_engine()
     try:
         with Session(engine) as session:
@@ -58,9 +60,12 @@ def monthly_limit_usd(engine=None) -> float:
             raise
         value = None
     saved = value.get("monthly_ai_budget_usd") if isinstance(value, dict) else None
-    if isinstance(saved, (int, float)) and not isinstance(saved, bool) and saved >= 0:
-        return float(saved)
-    return load_schedule_settings().monthly_ai_budget_usd
+    if saved is None:                                  # nothing saved for the limit: the config default
+        return load_schedule_settings().monthly_ai_budget_usd
+    if isinstance(saved, bool) or not isinstance(saved, (int, float)) or not math.isfinite(saved) or saved < 0:
+        # a damaged value must not quietly turn into the default limit (hard rule 8)
+        raise ValueError("app_settings 的 monthly_ai_budget_usd 格式錯誤（要是 0 以上的數字）")
+    return float(saved)
 
 
 def budget_status(engine=None, now: datetime | None = None) -> dict:
