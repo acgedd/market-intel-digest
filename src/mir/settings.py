@@ -64,6 +64,7 @@ class ExtractSettings:
     max_pdf_pages: int = 300
     pdf_parse_timeout_seconds: float = 60.0
     pdf_max_decompressed_mb: float = 50.0  # per compressed stream inside the PDF
+    pdf_max_memory_mb: float = 1024.0      # address-space limit of the PDF child process (Linux only)
 
     def is_restricted(self, domain: str) -> bool:
         return domain_matches(domain, self.restricted_domains)
@@ -210,6 +211,8 @@ def load_extract_settings(path: str | Path = EXTRACT_SETTINGS_PATH) -> ExtractSe
         max_pdf_pages=_pdf_pages(data, path),
         pdf_parse_timeout_seconds=_positive(data, "pdf_parse_timeout_seconds", path),
         pdf_max_decompressed_mb=_positive(data, "pdf_max_decompressed_mb", path),
+        pdf_max_memory_mb=(_positive(data, "pdf_max_memory_mb", path)
+                           if "pdf_max_memory_mb" in data else 1024.0),
     )
 
 
