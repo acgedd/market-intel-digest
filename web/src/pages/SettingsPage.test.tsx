@@ -411,6 +411,173 @@ describe("SettingsPage", () => {
   });
 });
 
+describe("SettingsPage races and guards", () => {
+  function pendingSave() {
+    let release: (r: Response) => void = () => {};
+    const handler: FakeHandler = () => new Promise<Response>((resolve) => (release = resolve));
+    return { handler, release: (r: Response) => release(r) };
+  }
+
+  it("while a save is pending the fields are disabled; an edit that still gets in survives the answer", async () => {
+    const pending = pendingSave();
+    const calls = setup(settings(), { "PUT /api/settings": pending.handler });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText(/TE-01/));
+    await userEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(screen.getByLabelText("時")).toBeDisabled();
+    expect(screen.getByLabelText(/TE-02/)).toBeDisabled();
+    expect(screen.getByLabelText("啟用每週排程")).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("時"), { target: { value: "5" } });
+    expect(screen.getByRole("button", { name: "儲存中…" })).toBeDisabled();
+
+    await act(async () =>
+      pending.release(json(200, settings({ topics: TOPICS.map((t) => (t.id === "TE-01" ? { ...t, enabled: true } : t)), updated_at: "2026-12-04T01:00:00.000Z" }))),
+    );
+    await screen.findByText("已儲存");
+    expect(screen.getByLabelText("時")).toHaveValue(5);
+    expect(screen.getByLabelText(/TE-01/)).toBeChecked();
+    expect(screen.getByRole("button", { name: "儲存設定" })).toBeEnabled();
+  });
+
+  it("an edit made while saving is not wiped by the answer", async () => {
+    const pending = pendingSave();
+    const calls = setup(settings(), { "PUT /api/settings": pending.handler });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText(/TE-01/));
+    await userEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("分"), { target: { value: "15" } });
+    await act(async () =>
+      pending.release(json(200, settings({ topics: TOPICS.map((t) => (t.id === "TE-01" ? { ...t, enabled: true } : t)), updated_at: "2026-12-04T01:00:00.000Z" }))),
+    );
+    await screen.findByText("已儲存");
+    expect(screen.getByLabelText("分")).toHaveValue(15);
+  });
+
+  it("run now cannot be opened or confirmed while a save is in flight; starting a save closes an open confirmation; the cost shown is the new one", async () => {
+    const pending = pendingSave();
+    const calls = setup(settings(), { "PUT /api/settings": pending.handler, "PUT /api/settings/run-now": () => json(202, { run: RUN }) });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText(/TE-01/));
+    await userEvent.click(screen.getByRole("button", { name: "立即執行一次" }));
+    expect(screen.getByRole("group", { name: "確認立即執行" })).toHaveTextContent("US$3");
+    await userEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(screen.queryByRole("group", { name: "確認立即執行" })).toBeNull();
+    expect(screen.getByRole("button", { name: "立即執行一次" })).toBeDisabled();
+
+    await act(async () =>
+      pending.release(json(200, settings({ limits: { monthly_ai_budget_usd: 10, max_searches_per_run: 150, max_cost_usd_per_run: 5 }, updated_at: "2026-12-04T01:00:00.000Z" }))),
+    );
+    await screen.findByText("已儲存");
+    await userEvent.click(screen.getByRole("button", { name: "立即執行一次" }));
+    expect(screen.getByRole("group", { name: "確認立即執行" })).toHaveTextContent("US$5");
+  });
+
+  it("a double click on the confirm button sends exactly one run-now PUT", async () => {
+    let release: (r: Response) => void = () => {};
+    const calls = setup(settings(), {
+      "PUT /api/settings/run-now": () => new Promise<Response>((resolve) => (release = resolve)),
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "立即執行一次" }));
+    await userEvent.dblClick(screen.getByRole("button", { name: "確定立即執行" }));
+    await waitFor(() => expect(puts(calls, "/api/settings/run-now")).toHaveLength(1));
+    await act(async () => release(json(202, { run: RUN })));
+    await screen.findByTestId("run-now-status");
+    expect(puts(calls, "/api/settings/run-now")).toHaveLength(1);
+  });
+
+  it.each([
+    [{ scheduler_active: false }, "這台伺服器沒有開啟排程功能"],
+    [{ has_search_key: false }, "伺服器沒有設定 Tavily key"],
+    [{ budget: { month_spent_usd: 10.5, monthly_limit_usd: 10, exceeded: true } }, "本月 AI 花費已達上限"],
+  ] as [Partial<SettingsState>, string][])("run now is disabled with the reason shown (%#)", async (over, reason) => {
+    const calls = setup(settings(over));
+    renderApp("/settings");
+    const button = await screen.findByRole("button", { name: "立即執行一次" });
+    expect(button).toBeDisabled();
+    expect(screen.getByTestId("run-now-blocked")).toHaveTextContent(reason);
+    await userEvent.click(button);
+    expect(screen.queryByRole("group", { name: "確認立即執行" })).toBeNull();
+    expect(puts(calls, "/api/settings/run-now")).toHaveLength(0);
+  });
+
+  it("no blocked note when run now is possible", async () => {
+    setup(settings());
+    renderApp("/settings");
+    await screen.findByRole("button", { name: "立即執行一次" });
+    expect(screen.queryByTestId("run-now-blocked")).toBeNull();
+  });
+
+  it("a run-now that times out says the run may have started and reads the state again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    let runsNow: SettingsRun[] = [];
+    const calls = setup(settings(), {
+      "GET /api/settings": () => json(200, settings({ running: runsNow.length > 0, runs: runsNow })),
+      "PUT /api/settings/run-now": (_u, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            runsNow = [{ ...RUN, id: 9, trigger: "manual", status: "running", finished_at: null, message: null }];
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "立即執行一次" }));
+    await userEvent.click(screen.getByRole("button", { name: "確定立即執行" }));
+    await waitFor(() => expect(puts(calls, "/api/settings/run-now")).toHaveLength(1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("可能已經開始");
+    await waitFor(() => expect(calls.filter((c) => c.method === "GET" && c.url.pathname === "/api/settings")).toHaveLength(2));
+    expect(await screen.findByTestId("runs-table")).toHaveTextContent("手動");
+    expect(screen.getByRole("button", { name: "立即執行一次" })).toBeDisabled();
+  });
+
+  it("a toggled topic checkbox keeps keyboard focus (the rebuilt checkbox is focused again)", async () => {
+    setup(settings());
+    renderApp("/settings");
+    const box = await screen.findByLabelText(/TE-01/);
+    box.focus();
+    await userEvent.keyboard(" ");
+    const after = screen.getByLabelText(/TE-01/);
+    expect(after).toBeChecked();
+    expect(after).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(screen.getByLabelText(/TE-01/)).not.toBeChecked();
+    expect(screen.getByLabelText(/TE-01/)).toHaveFocus();
+    // the schedule switch too
+    await userEvent.click(screen.getByLabelText("啟用每週排程"));
+    expect(screen.getByLabelText("啟用每週排程")).toHaveFocus();
+  });
+
+  it("shows Taipei time even when the machine zone is different", async () => {
+    const before = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    try {
+      // proves the machine zone really differs: 19:00Z is 11:00 in Los Angeles, 03:00 in Taipei
+      expect(new Date("2026-12-06T19:00:00Z").getHours()).toBe(11);
+      setup(
+        settings({
+          schedule: { enabled: true, weekday: 0, hour: 3, minute: 0, timezone: "Asia/Taipei" },
+          next_run_at: "2026-12-06T19:00:00Z",
+          runs: [RUN],
+        }),
+      );
+      renderApp("/settings");
+      expect(await screen.findByTestId("next-run")).toHaveTextContent("下次執行：2026-12-07 03:00（台灣時間）");
+      expect(screen.getByTestId("runs-table")).toHaveTextContent("2026-12-07 03:00");
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+});
+
 describe("ActivityPage budget banner", () => {
   const rowsHandler: FakeHandler = () => json(200, { items: [], page: 1, page_size: 100, total: 0 });
 
