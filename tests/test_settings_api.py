@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from zoneinfo import ZoneInfo
 
+from mir import scheduler
 from mir.api import routes_settings
 from mir.app_settings import load_run_settings
 from mir.db import ActivityLog, AppSetting, ScheduledRun
@@ -174,7 +175,7 @@ def test_key_flags_use_the_environment_and_never_return_the_value(client, monkey
     assert r.json()["has_search_key"] is True and r.json()["has_ai_key"] is True
     assert secret_tavily not in r.text and secret_ai not in r.text
     monkeypatch.setenv("TAVILY_API_KEY", "  ")
-    monkeypatch.setattr(routes_settings, "load_dotenv", lambda *a, **k: None)     # no .env on this machine
+    monkeypatch.setattr(scheduler, "load_dotenv", lambda *a, **k: None)     # no .env on this machine
     assert client.get(URL).json()["has_search_key"] is False
 
 
@@ -222,7 +223,8 @@ def test_runs_latest_ten_newest_first_with_iso_times(client):
 
 # ---------- PUT /api/settings ----------
 
-def test_put_settings_round_trip(client):
+def test_put_settings_round_trip(live):
+    client = live
     before = get(client)
     body = body_from(before, schedule={"enabled": True, "weekday": 2, "hour": 5, "minute": 30},
                      limits={"monthly_ai_budget_usd": 7.5, "max_searches_per_run": 40, "max_cost_usd_per_run": 1.5})
@@ -361,7 +363,8 @@ def test_put_unknown_topic_names_the_id(client):
     assert "NOPE-99" in r.json()["detail"]
 
 
-def test_put_next_run_at_follows_the_schedule(client):
+def test_put_next_run_at_follows_the_schedule(live):
+    client = live
     now = datetime.fromtimestamp(client.app.state.clock(), UTC)
     off = get(client)
     assert off["next_run_at"] is None
@@ -461,3 +464,108 @@ def test_run_now_body_must_be_empty(live):
     r = run_now(live, {"x": 1})
     assert r.status_code == 422 and isinstance(r.json()["detail"], str)
     assert live.app.state.spawn.calls == []
+
+
+# ---------- review fixes ----------
+
+def test_run_now_501_without_ai_key(client, monkeypatch):
+    client.app.state.scheduler = object()
+    monkeypatch.setattr(routes_settings, "key_present", lambda name: name != "ANTHROPIC_API_KEY")
+    r = run_now(client)
+    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有設定 AI key（ANTHROPIC_API_KEY）"}
+    assert client.app.state.spawn.calls == []
+
+
+def test_run_now_checks_the_tavily_key_before_the_ai_key(client, monkeypatch):
+    client.app.state.scheduler = object()
+    monkeypatch.setattr(routes_settings, "key_present", lambda name: False)
+    assert run_now(client).json() == {"detail": "伺服器沒有設定 Tavily key"}
+
+
+def test_next_run_at_is_null_when_the_server_has_no_scheduler(client):
+    saved = put(client, body_from(get(client), schedule={"enabled": True, "weekday": 0, "hour": 3, "minute": 0})).json()
+    assert saved["schedule"]["enabled"] is True and saved["scheduler_active"] is False
+    assert saved["next_run_at"] is None
+
+
+def test_next_run_at_is_a_slot_that_is_still_due(live):
+    """Switched on a week ago, nothing has run yet: the due slot is what happens next (the loop starts it)."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with Session(live.app.state.engine) as session, session.begin():
+        session.add(AppSetting(key="run", value={"enabled": True, "weekday": 0, "hour": 3, "minute": 0,
+                                                 "schedule_since": (now - timedelta(days=30)).isoformat()},
+                               updated_at=now - timedelta(days=30), updated_by="x"))
+    live.app.state.scheduler = type("Loop", (), {"started_at": now - timedelta(days=30)})()
+    nxt = datetime.fromisoformat(get(live)["next_run_at"].replace("Z", "+00:00")).replace(tzinfo=None)
+    assert now - timedelta(days=7) <= nxt <= now                       # the latest slot, already past
+    with Session(live.app.state.engine) as session, session.begin():
+        session.add(ScheduledRun(trigger="schedule", slot=nxt, status="ok", started_at=nxt))
+    later = datetime.fromisoformat(get(live)["next_run_at"].replace("Z", "+00:00")).replace(tzinfo=None)
+    assert later == nxt + timedelta(days=7)
+
+
+@pytest.mark.parametrize("field", ["monthly_ai_budget_usd", "max_cost_usd_per_run", "max_searches_per_run"])
+def test_a_huge_number_is_422_not_500(client, field):
+    body = body_from(get(client))
+    body["limits"][field] = 10 ** 400
+    r = put(client, body)
+    assert r.status_code == 422 and field in r.json()["detail"]
+    assert stored(client).updated_at is None
+
+
+def test_topics_keys_are_bounded(client):
+    long_id = "T" * 33
+    r = put(client, body_from(get(client), topics={long_id: True}))
+    assert r.status_code == 422 and isinstance(r.json()["detail"], str) and long_id not in r.json()["detail"]
+    many = {f"X-{i}": True for i in range(501)}
+    r = put(client, body_from(get(client), topics=many))
+    assert r.status_code == 422 and "topics" in r.json()["detail"]
+    r = put(client, body_from(get(client), topics={"Z" * 32: True}))
+    assert r.status_code == 422 and "Z" * 32 in r.json()["detail"]        # the longest allowed ID is echoed whole
+
+
+def damage(client) -> None:
+    with Session(client.app.state.engine) as session, session.begin():
+        session.add(AppSetting(key="run", value={"hour": "late", "weekday": SECRET_TEXT},
+                               updated_at=datetime(2026, 12, 1, 0, 0), updated_by="x"))
+
+
+def test_get_with_a_damaged_row_is_500_with_a_clear_message(client):
+    damage(client)
+    r = client.get(URL)
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請重新儲存設定"}
+    assert SECRET_TEXT not in r.text
+
+
+def test_put_replaces_a_damaged_row_and_says_so(client):
+    damage(client)
+    good = body_from(get_defaults_body(), updated_at=None)
+    r = put(client, good)
+    assert r.status_code == 200, r.text
+    assert r.json()["schedule"]["hour"] == 3 and r.json()["updated_at"]
+    assert client.get(URL).status_code == 200                          # the page works again
+    [row] = activity(client, "settings_update")
+    assert "損壞" in row.reason and SECRET_TEXT not in row.reason
+
+
+def get_defaults_body() -> dict:
+    return {"schedule": {"enabled": False, "weekday": 0, "hour": 3, "minute": 0, "timezone": "Asia/Taipei"},
+            "limits": {"monthly_ai_budget_usd": 10.0, "max_searches_per_run": 150, "max_cost_usd_per_run": 3.0},
+            "topics": [], "updated_at": None}
+
+
+def test_run_now_with_a_damaged_row_is_500_with_the_same_message(live):
+    damage(live)
+    r = run_now(live)
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請重新儲存設定"}
+    assert live.app.state.spawn.calls == []
+
+
+def test_two_saves_in_one_millisecond_get_different_stamps(client, monkeypatch):
+    first = put(client, body_from(get(client))).json()
+    monkeypatch.setattr(client.app.state, "clock", lambda: 1_800_000_000.0)       # a clock that stands still
+    stamps = {first["updated_at"]}
+    for _ in range(3):
+        state = get(client)
+        stamps.add(put(client, body_from(state)).json()["updated_at"])
+    assert len(stamps) == 4

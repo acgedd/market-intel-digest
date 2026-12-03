@@ -103,6 +103,20 @@ describe("SettingsPage", () => {
     expect(await screen.findByTestId("next-run")).toHaveTextContent("下次執行：2026-12-07 03:00（台灣時間）");
   });
 
+  it("schedule on but the server runs no scheduler: no next-run time, says the server schedule is off", async () => {
+    setup(
+      settings({
+        schedule: { enabled: true, weekday: 0, hour: 3, minute: 0, timezone: "Asia/Taipei" },
+        scheduler_active: false,
+        next_run_at: null,
+      }),
+    );
+    renderApp("/settings");
+    const next = await screen.findByTestId("next-run");
+    expect(next).toHaveTextContent("排程沒有開啟（伺服器）");
+    expect(next).not.toHaveTextContent("下次執行");
+  });
+
   it("when the schedule is off there is no next-run time", async () => {
     setup(settings());
     renderApp("/settings");
@@ -510,6 +524,7 @@ describe("SettingsPage races and guards", () => {
   it.each([
     [{ scheduler_active: false }, "這台伺服器沒有開啟排程功能"],
     [{ has_search_key: false }, "伺服器沒有設定 Tavily key"],
+    [{ has_ai_key: false }, "伺服器沒有設定 AI key"],
     [{ budget: { month_spent_usd: 10.5, monthly_limit_usd: 10, exceeded: true } }, "本月 AI 花費已達上限"],
   ] as [Partial<SettingsState>, string][])("run now is disabled with the reason shown (%#)", async (over, reason) => {
     const calls = setup(settings(over));

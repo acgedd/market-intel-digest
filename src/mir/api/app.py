@@ -82,7 +82,8 @@ class NoSlashRedirect:
 def _validation_message(exc: RequestValidationError) -> str:
     parts = []
     for err in exc.errors():
-        where = ".".join(str(x) for x in err.get("loc", ()) if x not in ("query", "body", "path", "header"))
+        where = ".".join(str(x)[:32] for x in err.get("loc", ())      # a key the client sent is echoed cut
+                         if x not in ("query", "body", "path", "header"))
         parts.append(f"{where or '參數'}：{err.get('msg', '格式錯誤')}")
     return "參數錯誤：" + "；".join(parts)
 
