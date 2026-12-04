@@ -1,8 +1,25 @@
 # 目前進度
 
-最後更新：2026-12-04 清晨（s23 設定與排程：程式完成、本機 main 已合併，還沒 push、還沒部署）
+最後更新：2026-12-04 晚上（s23 已部署到 Agent37，伺服器實測成功；等使用者設定 cron-job.org、打開排程）
 
-## 2026-12-03～04 s23 設定與排程（程式完成，等使用者確認）
+## 2026-12-04 s23 部署到 Agent37（完成，等使用者設定 cron-job.org 與打開排程）
+
+- 使用者確認 C1–C14 與 8 個小決定（commit `37b4a59`，已 push）。
+- 使用者同意部署與小量實測。Claude 經 SSH 照第 11、15 節做（21:50 台灣時間）：
+  - `-CodeOnly -KeywordsPath` 打包（commit `37b4a59`），`verify_deploy_bundle.py --browser` 399 項全過；上傳後 md5 相同，包內有 `data/keywords.json`、沒有資料庫。
+  - 停止伺服器、備份 `~/mir-db-backups/mir-20261204-135150.db`（integrity ok，reports 1029、activity_log 5150）。
+  - 換程式（舊版在 `~/mir-old`），`.env` 加 `MIR_KEYWORDS=~/mir/data/keywords.json`、`MIR_SCHEDULER=true`（在啟動前加，所以不用多重啟一次）。
+  - 套件裝完；migrate 備份 `mir.before-migrate-20261204-135227.db`，新增 `app_settings`、`scheduled_runs`、`reports.extract_retries`、`reports.extract_gave_up`。
+  - 啟動 PID 865；公開網址 health 200、`/api/settings` 未登入 401。
+  - 舊的更新包改名 `~/mir-update-1099be0.tar.gz`。
+- 下一步：
+  1. 已完成：使用者自己放好 Tavily key（`.env` 有 1 行 `TAVILY_API_KEY`），Claude 重新啟動（PID 925，health 200）。
+  2. 已完成：使用者在設定頁「立即執行一次」實測（1 個主題、搜尋上限 5、AI 上限 US$0.5），scheduled_runs #1 狀態 ok（14:45–14:56 UTC）：
+     新報告 21 篇、搜尋 3 次、摘要 19 篇（含以前待摘要的，C5）、AI US$0.54（最後一次呼叫超過上限一點，正常）、「達到每次上限，剩下的下次繼續」。
+     擷取重試 55 篇舊失敗，仍失敗 51（逾時、DNS、內容太短、PDF 超過 300 頁）；`scheduled_runs.log` 沒有 Traceback。沒有看到「已中斷」。
+  3. 使用者設定 cron-job.org（15.5），實測沒問題再打開每週排程。
+
+## 2026-12-03～04 s23 設定與排程（程式完成，使用者已確認）
 
 - 使用者 2026-12-03 晚上同意整晚做不花錢的部分。沒有花錢的實測、沒有連 Agent37、沒有 push。
 - 計畫：`docs/planning/s23_schedule_plan.md`（最後有完成紀錄）。使用者的 5 個決定已記在 DECISIONS。
@@ -212,7 +229,7 @@
 
 ## 現在在哪個階段
 
-**階段 2：s23 設定與排程程式完成（2026-12-04，本機 main `cd8ea85`，還沒 push、還沒部署）；伺服器仍跑 `1099be0`。** 已完成：s16 後端 API、s17 前端、s21 挑選與歸類、s22 電子報、s26 部署到 Agent37、s23 程式（等使用者確認小決定再部署）。還沒做：s20 上傳頁（DNS rebinding 已在 s23 修好）、s24 PWA、s27 階段 2 驗收。階段 1 驗收完成（2026-11-25），證據在 `docs/evidence/stage1_spotcheck_20261125.md`。
+**階段 2：s23 設定與排程已部署（2026-12-04，伺服器跑 `37b4a59`，第一次實測成功；等 cron-job.org 與打開排程）。** 已完成：s16 後端 API、s17 前端、s21 挑選與歸類、s22 電子報、s26 部署到 Agent37、s23 程式（等使用者確認小決定再部署）。還沒做：s20 上傳頁（DNS rebinding 已在 s23 修好）、s24 PWA、s27 階段 2 驗收。階段 1 驗收完成（2026-11-25），證據在 `docs/evidence/stage1_spotcheck_20261125.md`。
 
 ## 2026-11-27 s17 前端（不呼叫 Claude、Tavily；後端沒改）
 
