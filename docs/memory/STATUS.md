@@ -25,7 +25,7 @@
   - 擷取失敗會自動重試，最多 3 次。DNS rebinding 已修。PDF 解析有記憶體上限。
   - 部署包多了 `data/keywords.json`（只有啟用主題、沒有備註）。`set_server_ai_key.py` 可以設 Tavily key。
 - 測試（main `cd8ea85`）：pytest 1934 passed、Vitest 407、build、e2e 41+1 skip（Chromium、WebKit）、`verify_deploy_bundle.py --browser` 399 項全過。
-- 等使用者確認（都記在 DECISIONS，標「待使用者確認」）：
+- 使用者 2026-12-04 全部確認（DECISIONS 標「使用者 2026-12-04 確認」）：
   - 計畫裡 Claude 的建議 C1–C14。
   - 實作時的 8 個小決定，例如：
     - 碰到每次上限算「成功＋說明」，碰到每月上限算「失敗」。
