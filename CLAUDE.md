@@ -20,7 +20,7 @@
 
 - 目前計畫：@docs/planning/ROADMAP_市場情資自動化系統_v2.md
 - 階段 2 後端 API 計畫（s16，A1–A5 已完成；第 9、10 節是使用者的決定）：`docs/planning/stage2_backend_plan.md`
-- s23 設定與排程計畫（使用者 2026-12-03 的 5 個決定；最後有完成紀錄）：`docs/planning/s23_schedule_plan.md`
+- s23 設定與排程計畫（使用者 2026-12-03 的 5 個決定；2026-12-04 確認全部小決定、部署到 Agent37、每週排程已開；最後有完成紀錄）：`docs/planning/s23_schedule_plan.md`
 - 階段 2 前端計畫（s17，F1–F6 已完成，使用者 2026-11-27 手動驗收通過；「已決定」一節是使用者的決定）：`docs/planning/stage2_frontend_plan.md`
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
