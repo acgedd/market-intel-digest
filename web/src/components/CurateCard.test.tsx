@@ -123,9 +123,9 @@ describe("CurateCard (what is on the card)", () => {
 });
 
 describe("CurateCard (saved but no longer in the filter)", () => {
-  it("UC-10 a card with a note stays, is faded to 75% and shows the note", () => {
+  it("UC-10 a card with a note stays, is faded to 85% and shows the note", () => {
     const card = renderCard(FULL, "已採用");
-    expect(card).toHaveClass("opacity-75");
+    expect(card).toHaveClass("opacity-85");
     expect(card).not.toHaveClass("opacity-60");
     expect(card).toHaveAttribute("data-off-filter", "true");
     const note = within(card).getByTestId("off-filter-note");
@@ -138,7 +138,7 @@ describe("CurateCard (saved but no longer in the filter)", () => {
 
   it("UC-10 the fade is on the card itself, not on one of its parts only", () => {
     const card = renderCard(FULL, "不採用");
-    expect(card.className).toMatch(/\bopacity-75\b/);
+    expect(card.className).toMatch(/\bopacity-85\b/);
     for (const part of [within(card).getByRole("link", { name: "交換器報告" }), within(card).getByTestId("reader-scores")]) {
       expect(part.className).not.toMatch(/\bopacity-/);
     }
@@ -146,7 +146,7 @@ describe("CurateCard (saved but no longer in the filter)", () => {
 
   it("UC-10 without a note there is no fade, no mark and no note", () => {
     const card = renderCard(FULL, null);
-    expect(card).not.toHaveClass("opacity-75");
+    expect(card).not.toHaveClass("opacity-85");
     expect(card).not.toHaveAttribute("data-off-filter");
     expect(within(card).queryByTestId("off-filter-note")).toBeNull();
   });

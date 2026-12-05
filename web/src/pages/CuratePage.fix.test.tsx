@@ -364,7 +364,7 @@ describe("CuratePage (N comes from the server)", () => {
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.click(adoptButton(rows[1])); // triggers the quiet refresh
     await waitFor(() => expect(within(rows[0]).getByTestId("off-filter-note")).toHaveTextContent("已不在目前的清單中"));
-    expect(rows[0]).toHaveClass("opacity-75");
+    expect(rows[0]).toHaveClass("opacity-85");
     expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]); // still the same element
     expect(shownIds()).toEqual([1, 2, 3]);
     expect(screen.getByTestId("paging-hint")).toHaveTextContent("有 1 篇已不符合篩選");
@@ -557,7 +557,7 @@ describe("CuratePage (reports that are hidden by default)", () => {
     for (const row of rows) await userEvent.click(within(row).getByRole("button", { name: "未決定" }));
     for (const row of rows.slice(0, 2)) {
       expect(await within(row).findByTestId("off-filter-note")).toHaveTextContent("已隱藏（取消採用後不會顯示）");
-      expect(row).toHaveClass("opacity-75");
+      expect(row).toHaveClass("opacity-85");
     }
     await waitFor(() =>
       expect(within(rows[2]).getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "true"),

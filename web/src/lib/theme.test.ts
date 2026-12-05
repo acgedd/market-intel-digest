@@ -81,11 +81,24 @@ describe("contrast ratios (at least 4.5:1)", () => {
     expect(contrastRatio(token("sand"), blend(token("sand"), token("surface"), 0.14))).toBeGreaterThanOrEqual(MIN);
   });
 
-  it("faded card (opacity 75% over the canvas): secondary, danger and warn text stay readable", () => {
-    const bg = blend(token("surface"), token("canvas"), 0.75);
+  it("faded card (opacity 85% over the canvas): primary, secondary, danger and warn text stay readable", () => {
+    const bg = blend(token("surface"), token("canvas"), 0.85);
     for (const name of ["fg", "fg-sub", "danger", "warn"]) {
-      const fg = blend(token(name), token("canvas"), 0.75);
+      const fg = blend(token(name), token("canvas"), 0.85);
       expect(contrastRatio(fg, bg), name).toBeGreaterThanOrEqual(MIN);
     }
+  });
+
+  // UC-10: the chips are text on the card too. The whole card (chip background included) is blended with the canvas.
+  it.each([
+    ["danger", "danger-base", 0.16],
+    ["warn", "warn-base", 0.16],
+    ["sage", "sage", 0.14],
+    ["sand", "sand", 0.14],
+  ])("faded card (opacity 85%%): the %s chip text on its chip background stays readable", (name, base, alpha) => {
+    const chipBg = blend(token(base), token("surface"), alpha);
+    const fadedBg = blend(chipBg, token("canvas"), 0.85);
+    const fadedFg = blend(token(name), token("canvas"), 0.85);
+    expect(contrastRatio(fadedFg, fadedBg), name).toBeGreaterThanOrEqual(MIN);
   });
 });
