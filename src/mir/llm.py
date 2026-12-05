@@ -72,7 +72,9 @@ class LLMResult:
 _client: anthropic.Anthropic | None = None
 
 
-FAKE_VERDICT = json.dumps({"relevance": "中", "reason": "fake AI（測試用）", "topic_ids": [],
+# 低 needs no topic id (filter rejects 高/中 without one, and the fake AI cannot know the test topics); uploads
+# are summarized whatever the relevance (D3), so this also walks the U-08 path.
+FAKE_VERDICT = json.dumps({"relevance": "低", "reason": "fake AI（測試用）", "topic_ids": [],
                            "product_lines": [], "report_type": "研究報告"}, ensure_ascii=False)
 FAKE_SUMMARY = json.dumps({
     "summary": "這是測試用假 AI 產生的摘要，不含任何資料型數字。",

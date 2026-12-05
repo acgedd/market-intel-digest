@@ -279,6 +279,26 @@ def test_duplicate_and_low_relevance_not_eligible(engine):
     assert newsletter_eligible(r[117]) and not newsletter_eligible(r[119]) and not newsletter_eligible(r[63])
 
 
+def test_only_ids_changes_only_those_reports_but_compares_against_all(engine):
+    """s20: the check after an upload writes the uploaded report only; others wait for the weekly run."""
+    add(engine, id_=7, basis="snippet_only", snippet="Event page.", check="ok")    # would become 內容不足
+    add(engine, id_=110, cited=[("12", "Products can be sold after 11 December 2027.")])  # would become ok
+    add(engine, id_=117, title="同一篇專欄", text=ARTICLE, check="ok")
+    add(engine, id_=119, title="同一篇專欄", text=ARTICLE, check="ok")              # the "upload"
+    s = run_quality(CONFIG, QUALITY, SUMMARIZE, engine=engine, only_ids=[119])
+    with Session(engine) as session:
+        r = {x.id: x for x in session.query(db.Report)}
+    assert r[119].duplicate_of == 117 and r[119].key_numbers is not None
+    assert r[7].content_insufficient is None and r[110].summary_check == "needs_review"
+    assert r[110].key_numbers is None and r[117].key_numbers is None
+    assert s.insufficient == [] and s.rechecked == [] and set(s.duplicates) == {119}
+
+    run_quality(CONFIG, QUALITY, SUMMARIZE, engine=engine)                  # the weekly run still does all
+    with Session(engine) as session:
+        assert session.get(db.Report, 7).content_insufficient
+        assert session.get(db.Report, 110).summary_check == "ok"
+
+
 def test_recheck_keeps_v3_format_problems(engine):
     """A v3 summary still too long after its rewrite stays 需人工確認; quality must not clear it."""
     readers = [{"reader": "業務", "score": 1, "reason": "a"}, {"reader": "研發", "score": 2, "reason": "b"},

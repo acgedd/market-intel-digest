@@ -217,7 +217,9 @@ for (const kind of KINDS) {
     const curateRow = page.getByTestId("curate-row").filter({ hasText: titleOf(kind) });
     await expect(curateRow).toBeVisible();
     await expect(curateRow).toContainText("內部購買，僅限內部使用");
-    await expect(curateRow.getByLabel("文件庫")).toHaveValue("Internal Insight");
+    // 「自動（Internal Insight）」or a manual 「Internal Insight」 (s21 shows the automatic one; user 2026-12-05)
+    await expect(curateRow.getByLabel("文件庫").locator("option:checked")).toHaveText(/Internal Insight/);
+    await expect(curateRow.getByLabel("文件庫").locator("option", { hasText: "Public source" })).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 }
