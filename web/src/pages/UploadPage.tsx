@@ -67,11 +67,22 @@ export function fileProblem(file: File): string | null {
   return null;
 }
 
-/** Today's date as YYYY-MM-DD in the browser's local time zone (Taiwan for the users). */
-function localToday(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const TAIPEI_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/**
+ * Today's date as YYYY-MM-DD in Taipei time, whatever time zone the machine is set to (same clock as the rest of the dashboard).
+ * Built from the date parts, not from the formatted text, because the text layout differs between browsers.
+ */
+export function todayInTaipei(now: Date = new Date()): string {
+  const p = Object.fromEntries(TAIPEI_DAY.formatToParts(now).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** A definite refusal (501 no AI key, 503 busy) accepted nothing; only a lost answer or another server error may have. */
+function maybeAccepted(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true;
+  if (err.status === 0) return true;
+  return err.status >= 500 && err.status !== 501 && err.status !== 503;
 }
 
 export default function UploadPage() {
@@ -130,6 +141,8 @@ export default function UploadPage() {
 
   function chooseFile(chosen: File | null) {
     setFile(chosen);
+    setFormError(null);
+    setFormHint(null);
     setFileError(chosen ? fileProblem(chosen) : null);
   }
 
@@ -149,7 +162,7 @@ export default function UploadPage() {
       setFormError(problem);
       return;
     }
-    if (fields.publishedAt > localToday()) {
+    if (fields.publishedAt > todayInTaipei()) {
       setFormError("發布日期不能晚於今天");
       return;
     }
@@ -178,12 +191,15 @@ export default function UploadPage() {
       if (!mounted.current) return;
       setFormError(err instanceof ApiError ? err.message : "上傳失敗，請稍後再試");
       // no answer (timeout, lost connection) or a server error: the file may have been accepted anyway
-      if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) setFormHint(LOST_ANSWER_HINT);
+      if (maybeAccepted(err)) setFormHint(LOST_ANSWER_HINT);
       void load();
     } finally {
       if (mounted.current) setSubmitting(false);
     }
   }
+
+  // the same text is never shown twice: a file problem already sits under the file input
+  const shownFormError = formError !== null && formError !== fileError ? formError : null;
 
   return (
     <section className="max-w-3xl">
@@ -237,7 +253,7 @@ export default function UploadPage() {
           <input
             id="up-date"
             type="date"
-            max={localToday()}
+            max={todayInTaipei()}
             className={FIELD}
             value={fields.publishedAt}
             onChange={(e) => set("publishedAt", e.target.value)}
@@ -279,9 +295,9 @@ export default function UploadPage() {
           />
           確認不是 Confidential
         </label>
-        {formError && (
+        {shownFormError && (
           <p role="alert" className={ALERT_DANGER}>
-            <span className="block">{formError}</span>
+            <span className="block">{shownFormError}</span>
             {formHint && <span className="mt-1 block">{formHint}</span>}
           </p>
         )}
@@ -320,6 +336,7 @@ export default function UploadPage() {
             {listError}
           </p>
         )}
+        {/* a status change (處理中 → 完成 / 失敗) is announced to screen readers */}
         {items === null ? (
           !listError && <p className="mt-2 text-sm text-fg-sub">載入中…</p>
         ) : items.length === 0 ? (
@@ -338,7 +355,8 @@ export default function UploadPage() {
                   )}
                 </span>
                 <span className="tabular-nums text-fg-sub">{formatDateTime(item.uploaded_at)}</span>
-                <span className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
+                {/* only the status text is a live region: a change (處理中 → 完成 / 失敗) is announced, the first load is not read out row by row */}
+                <span aria-live="polite" className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
                   {STATUS_LABEL[item.upload_status] ?? item.upload_status}
                 </span>
                 {item.upload_status === "failed" && item.upload_error && (

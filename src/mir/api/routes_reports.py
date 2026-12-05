@@ -125,6 +125,17 @@ def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: st
 EVIDENCE_PERCENT = 30
 EVIDENCE_MAX_CHARS = 2000
 EVIDENCE_OMITTED = "對照省略：請看原文連結"
+EVIDENCE_OMITTED_SHAREPOINT = "對照省略：請看 SharePoint 上的原檔"
+EVIDENCE_OMITTED_NO_PUBLIC = "對照省略：內部購買報告，沒有公開原文"
+
+
+def omitted_reason(r: Report) -> str:
+    """Why a source sentence or quote was left out, with the right pointer for where the report came from:
+    an uploaded report has no public original (its link is the SharePoint one, if any). The one place
+    this text is chosen, for the evidence table, cited_numbers, key_numbers and the check-note quotes."""
+    if r.source_type != "upload":
+        return EVIDENCE_OMITTED
+    return EVIDENCE_OMITTED_SHAREPOINT if (r.sharepoint_url or "").strip() else EVIDENCE_OMITTED_NO_PUBLIC
 
 
 def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
@@ -146,6 +157,7 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
     article, then the AI's quotes of those numbers, then quote_items: cited_numbers, key_numbers
     and the quotes in summary_check_note. The same string counts once. What no longer fits
     becomes null and says so."""
+    reason = omitted_reason(r)
     limit = EVIDENCE_MAX_CHARS
     if r.extracted_text:
         limit = min(limit, len(r.extracted_text) * EVIDENCE_PERCENT // 100)
@@ -161,7 +173,7 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
         if text is None or text in shown:
             continue
         if used + len(text) > limit:
-            entry.update({key: None, "omitted": True, "omitted_reason": EVIDENCE_OMITTED})
+            entry.update({key: None, "omitted": True, "omitted_reason": reason})
             continue
         shown.add(text)
         used += len(text)
