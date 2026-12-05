@@ -515,7 +515,7 @@ def _flags(r: Report, link: str | None, cited: list) -> list[str]:
         flags.append("僅依搜尋摘要")
     if r.internal_only:
         flags.append("內部購買，僅限內部使用" if r.source_type == "upload" else "僅限內部使用")
-    if link is None:
+    if link is None and r.source_type != "upload":     # an upload has no public link on purpose (D14)
         flags.append("沒有可用的原文連結")
     return flags
 

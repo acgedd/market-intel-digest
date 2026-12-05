@@ -223,8 +223,10 @@ def report_link(report: Report) -> str | None:
 
 def reports_without_link(items: list[tuple[Report, str, str]]) -> list[int]:
     """Ids of reports whose address is not http/https, so the newsletter has no link for them
-    (the generate step adds a warning for each)."""
-    return [report.id for report, _, _ in items if report_link(report) is None]
+    (the generate step adds a warning for each). An upload is left out: it shows its SharePoint link or
+    「內部購買（無公開連結）」 on purpose."""
+    return [report.id for report, _, _ in items
+            if report.source_type != "upload" and report_link(report) is None]
 
 
 def _labels(report: Report) -> str:

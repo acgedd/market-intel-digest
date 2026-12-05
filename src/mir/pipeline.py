@@ -45,7 +45,7 @@ from mir.quality import run_quality
 from mir.search import pick_topics, run_search
 from mir.settings import load_summarize_settings
 from mir.summarize import mark_summary_pending, pick_summary_sample, summarize_reports
-from mir.upload import retry_failed_uploads
+from mir.upload import RetryResult, retry_failed_uploads
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
@@ -81,6 +81,7 @@ class PipelineSummary:
     searches: int = 0
     summarized_ids: list[int] = field(default_factory=list)
     pending: int = 0          # 待摘要 flagged in a sampled run
+    upload_retry: RetryResult | None = None   # s20: the RetryResult of the failed uploads retried at the end (None: none failed)
 
     @property
     def cost_usd(self) -> float:
@@ -243,9 +244,11 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
     capped = max_cost is not None and spent() >= max_cost
     if not any(x.error for x in s.steps) and not capped:
         retry = retry_failed_uploads(engine, state.get("config") or config_in, llm_client, run_id=s.run_id,
-                                     echo=echo)
+                                     echo=echo, max_cost=None if max_cost is None else max(max_cost - spent(), 0.0))
         if retry.found:
-            s.steps.append(StepResult("重試失敗的上傳", count=retry.found, detail=retry.detail))
+            s.upload_retry = retry
+            s.steps.append(StepResult("重試失敗的上傳", count=retry.found, cost_usd=retry.cost_usd,
+                                      detail=retry.detail))
 
     log_activity(STEP_RUN, run_id=s.run_id, result_count=len(new_ids), cost_usd=s.cost_usd or None,
                  reason=(" | ".join(f"{x.name}: {x.count}, failed {x.failed}" for x in s.steps)

@@ -48,6 +48,7 @@ from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+INTERNAL_LIBRARY = "Internal Insight"   # the only library an internal_only report (s20 upload) may be filed in
 DEFAULT_DB_URL = f"sqlite:///{(PROJECT_ROOT / 'mir.db').as_posix()}"
 
 STATUS_OK = "ok"
@@ -189,6 +190,7 @@ class Report(Base):
     upload_status: Mapped[str | None] = mapped_column(String(16), index=True)   # processing / done / failed
     upload_error: Mapped[str | None] = mapped_column(Text)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)  # UTC
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime)    # UTC; last time upload_status became "processing"
 
     # English version (summarize_en.py), written on demand from the report page. Cleared when the
     # Chinese summary is redone. readers_en: JSON list of {"reader", "reason"} (same readers as readers).

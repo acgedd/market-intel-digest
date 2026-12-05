@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -32,8 +33,10 @@ from mir.upload import UploadError
 
 LIST_LIMIT = 20
 FORM_MAX_FIELDS = 12                       # the real form has 6 text fields; one file only
-BUSY_MESSAGE = "上一份還在處理，請稍候"
+BUSY_MESSAGE = upload.BUSY_MESSAGE
 STEP = "upload"
+LOG_NAME = "upload_process.log"
+LOG_MAX_BYTES = 1024 * 1024               # the log is moved aside (kept once as .1) when it is bigger at a start
 
 
 def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = None) -> int:
@@ -47,11 +50,24 @@ def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = Non
         env["MIR_KEYWORDS"] = str(Path(keywords_path).resolve())
     detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
               else {"start_new_session": True})
-    with open(db_path.parent / "upload_process.log", "ab") as log:
+    log_path = db_path.parent / LOG_NAME
+    _rotate_log(log_path)
+    with open(log_path, "ab") as log:                  # the child masks key-like text itself (process_upload.py)
         proc = subprocess.Popen([sys.executable, "-m", "mir", "process-upload", "--id", str(report_id)],
                                 cwd=PROJECT_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, **detach)
+    # nobody else waits for the child: without this an exited child stays a zombie until the server stops
+    threading.Thread(target=proc.wait, name=f"upload-child-{proc.pid}", daemon=True).start()
     return proc.pid
+
+
+def _rotate_log(path: Path, max_bytes: int | None = None) -> None:
+    """Keep the child log small: one that is bigger than the limit is moved to <name>.1 (replacing the old .1)."""
+    try:
+        if path.exists() and path.stat().st_size > (LOG_MAX_BYTES if max_bytes is None else max_bytes):
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError as exc:                              # never silent, never stops the upload
+        print(f"[api] {path.name} 無法換檔：{type(exc).__name__}", file=sys.stderr)
 
 
 class _BodyTooLarge(Exception):
@@ -85,13 +101,26 @@ def _log(app: FastAPI, reason: str, *, error: str | None = None) -> None:
         print(f"[api] 上傳的動態紀錄寫不進去：{redact(type(exc).__name__)}", file=sys.stderr)
 
 
-def _precheck(app: FastAPI) -> None:
+def _reap_stale(app: FastAPI, settings: upload.UploadSettings) -> None:
+    """An upload whose worker died long ago must not block every new upload (it is failed and logged)."""
+    try:
+        upload.reap_stale_uploads(app.state.write_engine, settings, legacy=False)
+    except Exception as exc:                                      # a busy database: the busy check below decides
+        _log(app, "處理中的上傳逾時檢查失敗", error=f"{type(exc).__name__}")
+
+
+def _precheck(app: FastAPI, settings: upload.UploadSettings) -> None:
     """501, 429 and 409 (busy): no body needed."""
-    if not (llm.fake_ai_enabled() or llm.has_api_key()):
+    try:
+        fake = llm.fake_ai_enabled(app.state.engine.url.database)
+    except llm.LLMError as exc:                                   # MIR_FAKE_AI=1 in an unsafe set-up
+        raise UploadError(501, "no_ai_key", f"伺服器的 AI 設定不安全，無法處理上傳：{exc}") from None
+    if not (fake or llm.has_api_key()):
         raise UploadError(501, "no_ai_key", "伺服器沒有設定 AI key（ANTHROPIC_API_KEY），無法處理上傳")
     status = budget_status(app.state.engine)
     if status["exceeded"]:
         raise UploadError(429, "monthly_budget", exceeded_message(status))
+    _reap_stale(app, settings)
     with Session(app.state.engine) as session:
         if upload.processing_upload_id(session) is not None:
             raise UploadError(409, "busy", BUSY_MESSAGE)
@@ -121,22 +150,30 @@ def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
         raise UploadError(422, "empty", "檔案是空的")
     ext = upload.file_extension(filename)
     upload.check_extension(ext)
-    kind = upload.detect_kind(data, ext, settings)
-    upload.check_not_confidential(filename, data, kind, settings)
-    text = upload.check_structure_and_text(data, ext, kind, settings)
+    with upload.validation_slot():                    # one file is opened at a time; another request waits as 409
+        kind = upload.detect_kind(data, ext, settings)
+        upload.check_not_confidential(filename, data, kind, settings)
+        text = upload.check_structure_and_text(data, ext, kind, settings)
     sha = upload.content_hash(data)
     report = upload.new_report(sha=sha, text=text, title=fields["title"], publisher=fields["publisher"],
                                published_at=fields["published_at"], license_scope=fields["license_scope"],
                                sharepoint_url=fields["sharepoint_url"])
+    busy, existing, reaped = False, None, []
     with write_session(app.state.write_engine) as session:       # BEGIN IMMEDIATE: checks and insert are one step
+        reaped = upload.reap_stale_in_session(session, settings, legacy=False)      # a dead worker must not block this one
         if upload.processing_upload_id(session) is not None:
-            raise UploadError(409, "busy", BUSY_MESSAGE)
-        existing = session.scalar(select(Report.id).where(Report.url == report.url))
-        if existing is not None:
-            raise UploadError(409, "duplicate", f"這份檔案已經上傳過（#{existing}）", extra={"report_id": existing})
-        session.add(report)
-        session.flush()
-        return report.id
+            busy = True
+        else:
+            existing = session.scalar(select(Report.id).where(Report.url == report.url))
+            if existing is None:
+                session.add(report)
+                session.flush()
+    upload.log_reaped(app.state.write_engine, reaped)             # after the transaction: it held the lock
+    if busy:
+        raise UploadError(409, "busy", BUSY_MESSAGE)
+    if existing is not None:
+        raise UploadError(409, "duplicate", f"這份檔案已經上傳過（#{existing}）", extra={"report_id": existing})
+    return report.id
 
 
 async def create_upload(request: Request):
@@ -144,7 +181,7 @@ async def create_upload(request: Request):
     settings = upload.load_upload_settings()
     form = None
     try:
-        await run_in_threadpool(_precheck, app)
+        await run_in_threadpool(_precheck, app, settings)
         declared = request.headers.get("content-length", "")
         too_large = UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
         if declared.isdigit() and int(declared) > settings.max_body_bytes:

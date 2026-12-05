@@ -7,10 +7,14 @@ that was in a rejected file (name, property value, text) is logged.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import io
 import re
+import sys
+import threading
+import time
 import tomllib
 import zipfile
 from dataclasses import dataclass
@@ -18,22 +22,19 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from mir.db import (DATE_OK, EXTRACT_OK, PROJECT_ROOT, STATUS_FILTERED_OUT, STATUS_SUMMARIZED, Report, init_db,
-                    log_activity, redact)
+from mir.db import (DATE_OK, EXTRACT_OK, INTERNAL_LIBRARY, PROJECT_ROOT, STATUS_FILTERED_OUT, STATUS_SUMMARIZED,
+                    ActivityLog, Report, init_db, log_activity, redact)
+from mir.upload_worker import CONFIDENTIAL, MIB, MSIP_NAME, IsolatedFailure, run_isolated
 
 UPLOAD_SETTINGS_PATH = PROJECT_ROOT / "config" / "upload.toml"
-INTERNAL_LIBRARY = "Internal Insight"
-MIB = 1024 * 1024
 NEW_FORMATS = {".docx", ".pptx", ".xlsx"}
 OLD_FORMATS = {".doc": ".docx", ".ppt": ".pptx", ".xls": ".xlsx"}
 MACRO_FORMATS = {".docm", ".pptm", ".xlsm"}
 OFFICE_MAIN_PART = {".docx": "word/document.xml", ".pptx": "ppt/presentation.xml", ".xlsx": "xl/workbook.xml"}
 OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
-CONFIDENTIAL = re.compile("confidential|機密", re.IGNORECASE)
-MSIP_NAME = re.compile(r"^MSIP_Label_.*_Name$", re.IGNORECASE)
 SHAREPOINT_HOST = "sharepoint.com"
 
 
@@ -47,6 +48,11 @@ class UploadSettings:
     max_title_chars: int
     max_publisher_chars: int
     stale_processing_hours: float
+    # reading an Office file / a PDF's properties runs in a child process (upload_worker.py)
+    isolated_timeout_seconds: float = 60.0
+    isolated_max_memory_mb: float = 1024.0           # Linux only; Windows has no address-space limit
+    max_extracted_chars: int = 5_000_000           # more text than this is rejected, never cut
+    max_office_cells: int = 5_000_000              # table cells, sheet rows and cells, shapes, sections read
 
     @property
     def max_file_bytes(self) -> int:
@@ -61,12 +67,15 @@ class UploadSettings:
 def load_upload_settings(path: Path = UPLOAD_SETTINGS_PATH) -> UploadSettings:
     with open(path, "rb") as fh:
         data = tomllib.load(fh)
-    names = [f.name for f in dataclasses.fields(UploadSettings)]
-    missing = [k for k in names if k not in data]
+    fields = dataclasses.fields(UploadSettings)
+    missing = [f.name for f in fields if f.default is dataclasses.MISSING and f.name not in data]
     if missing:
         raise ValueError(f"{Path(path).name}：缺少 {', '.join(missing)}")
-    ints = {"max_zip_entries", "max_license_chars", "max_title_chars", "max_publisher_chars"}
-    return UploadSettings(**{k: (int(data[k]) if k in ints else float(data[k])) for k in names})
+    ints = {"max_zip_entries", "max_license_chars", "max_title_chars", "max_publisher_chars",
+            "max_extracted_chars", "max_office_cells"}
+    values = {f.name: (int(data[f.name]) if f.name in ints else float(data[f.name]))
+              for f in fields if f.name in data}
+    return UploadSettings(**values)
 
 
 class UploadError(Exception):
@@ -133,12 +142,32 @@ def check_extension(ext: str) -> None:
 
 # ---------- the file itself ----------
 
+BUSY_MESSAGE = "上一份還在處理，請稍候"
+_VALIDATION_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def validation_slot():
+    """Only one uploaded file is opened (zip, XML, text extraction) at a time in this process: a second request
+    that arrives meanwhile gets the usual 409 busy answer instead of starting more parser processes."""
+    if not _VALIDATION_LOCK.acquire(blocking=False):
+        raise UploadError(409, "busy", BUSY_MESSAGE)
+    try:
+        yield
+    finally:
+        _VALIDATION_LOCK.release()
+
+
 def _mismatch() -> UploadError:
     return UploadError(415, "type_mismatch", "副檔名和檔案內容不符")
 
 
 def _encrypted() -> UploadError:
     return UploadError(422, "encrypted", "檔案有密碼保護，請先解除密碼再上傳")
+
+
+def _damaged(log: str | None = None) -> UploadError:
+    return UploadError(422, "bad_structure", "檔案已損壞或結構異常，讀不出來", log=log)
 
 
 def _utf16(text: str) -> bytes:
@@ -149,6 +178,10 @@ def _bomb() -> UploadError:
     return UploadError(422, "bad_structure", "檔案結構異常（解壓後太大或檔案數過多），已拒絕")
 
 
+class _Unreadable(Exception):
+    """A zip member that cannot be read (bad data, unsupported compression). Never carries file content."""
+
+
 def _check_infos(infos, settings: UploadSettings) -> None:
     """Zip headers only; nothing is decompressed. Over the limits is a zip bomb."""
     if len(infos) > settings.max_zip_entries or sum(i.file_size for i in infos) > settings.max_unzipped_mb * MIB:
@@ -156,9 +189,17 @@ def _check_infos(infos, settings: UploadSettings) -> None:
 
 
 def _read_member(z: zipfile.ZipFile, name: str, limit: int = MIB) -> bytes:
-    """One zip member, never more than `limit` bytes decompressed: a longer one is rejected, not truncated."""
-    with z.open(name) as member:
-        data = member.read(limit + 1)
+    """One zip member, never more than `limit` bytes decompressed: a longer one is rejected, not truncated.
+    A password-protected member is 422 encrypted; any other read error is _Unreadable."""
+    try:
+        if z.getinfo(name).flag_bits & 0x1:
+            raise _encrypted()
+        with z.open(name) as member:
+            data = member.read(limit + 1)
+    except UploadError:
+        raise
+    except Exception:  # noqa: BLE001 - zlib.error, BadZipFile, NotImplementedError, EOFError, RuntimeError ...
+        raise _Unreadable from None
     if len(data) > limit:
         raise _bomb()
     return data
@@ -183,7 +224,9 @@ def detect_kind(data: bytes, ext: str, settings: UploadSettings | None = None) -
                 raise _mismatch()
             if b"macroEnabled" in _read_member(z, "[Content_Types].xml"):
                 raise UploadError(415, "macro", "含巨集的檔案不收，請另存成不含巨集的格式")
-    except zipfile.BadZipFile:
+    except UploadError:
+        raise
+    except Exception:  # noqa: BLE001 - BadZipFile, zlib.error, an unreadable member: not a real Office file
         raise _mismatch() from None
     return "office"
 
@@ -209,49 +252,81 @@ def _local(tag: object) -> str:
 
 
 CORE_LABELS = {"title": "標題", "subject": "主旨", "keywords": "關鍵字", "category": "類別", "description": "註解"}
+BROKEN_PART_LABEL = "屬性檔（格式損壞，依原始內容判斷）"
+
+
+def _core_label(root) -> str | None:
+    for el in root:
+        label = CORE_LABELS.get(_local(el.tag))
+        if label and CONFIDENTIAL.search("".join(el.itertext())):
+            return label
+    return None
+
+
+def _app_label(root) -> str | None:
+    for el in root:
+        if _local(el.tag) in ("Company", "Manager") and CONFIDENTIAL.search("".join(el.itertext())):
+            return "文件屬性"
+    return None
+
+
+def _custom_label(root) -> str | None:
+    for el in root:
+        if _local(el.tag) == "property" and CONFIDENTIAL.search("".join(el.itertext())):
+            return "敏感度標籤" if MSIP_NAME.match(el.get("name") or "") else "自訂屬性"
+    return None
+
+
+PROPERTY_PARTS = (("docProps/core.xml", _core_label), ("docProps/app.xml", _app_label),
+                  ("docProps/custom.xml", _custom_label))
+
+
+def _marker_in_raw(raw: bytes) -> bool:
+    """For a property part whose XML does not parse: look for the Confidential markers in the raw bytes, decoded
+    the ways an Office part can be written (UTF-8, UTF-16 either order, Big5)."""
+    return any(CONFIDENTIAL.search(raw.decode(enc, errors="replace"))
+               for enc in ("utf-8", "utf-16-le", "utf-16-be", "big5"))
 
 
 def office_confidential_property(data: bytes, settings: UploadSettings | None = None) -> str | None:
     """Label of the first document property (core, app, custom) that says confidential, else None.
-    Raises UploadError (zip bomb) before any part is read; a part over 1 MiB is rejected too."""
+    Raises UploadError (zip bomb) before any part is read; a part over 1 MiB is rejected too. A part whose XML is
+    broken is searched as raw text instead (never treated as "no label"); a part that cannot be read at all
+    is 422 bad_structure."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         _check_infos(z.infolist(), settings or load_upload_settings())
         names = set(z.namelist())
-
-        def read(name: str) -> bytes | None:
-            return _read_member(z, name) if name in names else None
-
-        raw = read("docProps/core.xml")
-        if raw:
-            for el in _safe_xml(raw):
-                label = CORE_LABELS.get(_local(el.tag))
-                if label and CONFIDENTIAL.search("".join(el.itertext())):
-                    return label
-        raw = read("docProps/app.xml")
-        if raw:
-            for el in _safe_xml(raw):
-                if _local(el.tag) in ("Company", "Manager") and CONFIDENTIAL.search("".join(el.itertext())):
-                    return "文件屬性"
-        raw = read("docProps/custom.xml")
-        if raw:
-            for el in _safe_xml(raw):
-                if _local(el.tag) == "property" and CONFIDENTIAL.search("".join(el.itertext())):
-                    return "敏感度標籤" if MSIP_NAME.match(el.get("name") or "") else "自訂屬性"
-    return None
-
-
-def pdf_confidential_property(data: bytes) -> str | None:
-    try:
-        from pypdf import PdfReader
-        meta = PdfReader(io.BytesIO(data)).metadata
-        if not meta:
-            return None
-        for key, label in (("/Title", "Title"), ("/Subject", "Subject"), ("/Keywords", "Keywords")):
-            if CONFIDENTIAL.search(str(meta.get(key) or "")):
+        for name, scan in PROPERTY_PARTS:
+            if name not in names:
+                continue
+            try:
+                raw = _read_member(z, name)
+            except _Unreadable:
+                raise _damaged("拒絕：bad_structure（屬性檔讀不出來）") from None
+            if not raw:
+                continue
+            try:
+                root = _safe_xml(raw)
+            except Exception:  # noqa: BLE001 - broken XML: fall back to the raw bytes
+                if _marker_in_raw(raw):
+                    return BROKEN_PART_LABEL
+                continue
+            label = scan(root)
+            if label:
                 return label
-    except Exception:  # noqa: BLE001 - a PDF pypdf cannot read is rejected later by the structure step
-        return None
     return None
+
+
+def pdf_confidential_property(data: bytes, settings: UploadSettings | None = None) -> str | None:
+    """PDF Info properties (Title, Subject, Keywords, MSIP_Label_*_Name), read in a child process with a time
+    limit. A PDF pypdf cannot read gives None here (the structure step rejects it); a child that times out or
+    dies is 422 bad_structure: the file could not be checked."""
+    settings = settings or load_upload_settings()
+    try:
+        return run_isolated("pdf_property", data, {}, timeout=settings.isolated_timeout_seconds,
+                            memory_mb=settings.isolated_max_memory_mb)
+    except IsolatedFailure as exc:
+        raise _damaged(f"拒絕：bad_structure（PDF 屬性檢查：{exc.kind}）") from None
 
 
 def check_not_confidential(filename: str, data: bytes, kind: str, settings: UploadSettings | None = None) -> None:
@@ -262,13 +337,52 @@ def check_not_confidential(filename: str, data: bytes, kind: str, settings: Uplo
     if kind == "encrypted_office":
         return
     try:
-        label = pdf_confidential_property(data) if kind == "pdf" else office_confidential_property(data, settings)
+        label = (pdf_confidential_property(data, settings) if kind == "pdf"
+                 else office_confidential_property(data, settings))
     except UploadError:
         raise
-    except Exception:  # noqa: BLE001 - broken XML in a property part: the structure step reports it
-        label = None
+    except Exception:  # noqa: BLE001 - the zip cannot be read: the file was not checked, so it is not accepted
+        raise _damaged("拒絕：bad_structure（屬性檢查讀不出來）") from None
     if label:
         raise UploadError(422, "confidential_property", f"文件屬性（{label}）標示機密，已拒絕", log="拒絕：標示機密")
+
+
+class ExtractFailed(ValueError):
+    """Text extraction failed. kind: password, pages, limit, timeout, memory, crash or error."""
+
+    def __init__(self, kind: str, message: str = ""):
+        super().__init__(message or kind)
+        self.kind = kind
+
+
+def _pdf_failure(reason: str) -> ExtractFailed:
+    if "password" in reason.lower():
+        return ExtractFailed("password")
+    if "PdfLimitError" in reason and "pages (limit" in reason:      # parse_pdf_isolated returns the reason as text
+        return ExtractFailed("pages")
+    if "took longer" in reason:
+        return ExtractFailed("timeout")
+    if "記憶體" in reason:
+        return ExtractFailed("memory")
+    return ExtractFailed("error", reason)
+
+
+def _extract_error(exc: ExtractFailed) -> UploadError:
+    kind = exc.kind
+    if kind == "password":
+        return _encrypted()
+    if kind == "pages":
+        from mir.settings import load_extract_settings
+        return UploadError(422, "too_many_pages", f"PDF 超過 {load_extract_settings().max_pdf_pages} 頁，已拒絕")
+    if kind == "limit":
+        return UploadError(422, "bad_structure", "檔案裡的文字或儲存格太多，已拒絕",
+                           log="拒絕：bad_structure（超過文字或儲存格上限）")
+    if kind == "timeout":
+        return UploadError(422, "bad_structure", "檔案處理太久，已拒絕", log="拒絕：bad_structure（處理逾時）")
+    if kind == "memory":
+        return UploadError(422, "bad_structure", "檔案處理用掉太多記憶體，已拒絕",
+                           log="拒絕：bad_structure（記憶體超過上限）")
+    return _damaged()
 
 
 def check_structure_and_text(data: bytes, ext: str, kind: str, settings: UploadSettings) -> str:
@@ -278,14 +392,11 @@ def check_structure_and_text(data: bytes, ext: str, kind: str, settings: UploadS
     if kind == "office":
         check_zip_limits(data, settings)
     try:
-        text = extract_text(data, ext)
-    except Exception as exc:  # noqa: BLE001 - any parser failure is a damaged file
-        message = str(exc)
-        if "password" in message.lower():
-            raise _encrypted() from None
-        if "pages (limit" in message:
-            raise UploadError(422, "too_many_pages", "PDF 超過 300 頁，已拒絕") from None
-        raise UploadError(422, "bad_structure", "檔案已損壞或結構異常，讀不出來") from None
+        text = extract_text(data, ext, settings)
+    except ExtractFailed as exc:
+        raise _extract_error(exc) from None
+    except Exception:  # noqa: BLE001 - any other parser failure is a damaged file
+        raise _damaged() from None
     from mir.settings import load_extract_settings
     minimum = load_extract_settings().min_text_chars
     if len(text.strip()) < minimum:
@@ -295,90 +406,29 @@ def check_structure_and_text(data: bytes, ext: str, kind: str, settings: UploadS
 
 # ---------- text extraction ----------
 
-def extract_text(data: bytes, ext: str) -> str:
-    """Text of an uploaded file. ext is lower case with the dot. Raises on a file it cannot read."""
+def extract_text(data: bytes, ext: str, settings: UploadSettings | None = None) -> str:
+    """Text of an uploaded file. ext is lower case with the dot. Raises ExtractFailed on a file it cannot read,
+    one over the limits, or one that takes too long. Office files are read in a child process; so is a PDF."""
+    settings = settings or load_upload_settings()
     if ext == ".pdf":
         from mir.extract import parse_pdf_isolated
         from mir.settings import load_extract_settings
         outcome = parse_pdf_isolated(data, "upload://", load_extract_settings())
         if outcome.status != EXTRACT_OK:
-            raise ValueError(outcome.reason)
-        return outcome.text or ""
-    if ext == ".docx":
-        return _docx_text(data)
-    if ext == ".pptx":
-        return _pptx_text(data)
-    if ext == ".xlsx":
-        return _xlsx_text(data)
+            raise _pdf_failure(outcome.reason or "")
+        text = outcome.text or ""
+        if len(text) > settings.max_extracted_chars:
+            raise ExtractFailed("limit")
+        return text
+    if ext in OFFICE_MAIN_PART:
+        try:
+            return run_isolated("office_text", data,
+                                {"ext": ext, "max_chars": settings.max_extracted_chars,
+                                 "max_cells": settings.max_office_cells},
+                                timeout=settings.isolated_timeout_seconds, memory_mb=settings.isolated_max_memory_mb)
+        except IsolatedFailure as exc:
+            raise ExtractFailed(exc.kind, exc.message) from None
     raise ValueError(f"unsupported extension {ext}")
-
-
-def _docx_text(data: bytes) -> str:
-    import docx
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-    document = docx.Document(io.BytesIO(data))
-    lines: list[str] = []
-    for child in document.element.body.iterchildren():
-        name = _local(child.tag)
-        if name == "p":
-            lines.append(Paragraph(child, document).text)
-        elif name == "tbl":
-            for row in Table(child, document).rows:
-                cells: list[str] = []
-                for cell in row.cells:
-                    if cell.text not in cells:                  # merged cells repeat
-                        cells.append(cell.text)
-                lines.append(" | ".join(cells))
-    seen: set[str] = set()
-    for section in document.sections:
-        for part in (section.header, section.footer):
-            text = "\n".join(p.text for p in part.paragraphs if p.text.strip())
-            if text and text not in seen:
-                seen.add(text)
-                lines.append(text)
-    return "\n".join(line for line in lines if line.strip())
-
-
-def _pptx_text(data: bytes) -> str:
-    from pptx import Presentation
-    prs = Presentation(io.BytesIO(data))
-    lines: list[str] = []
-
-    def walk(shapes) -> None:
-        for shape in shapes:
-            if getattr(shape, "has_text_frame", False) and shape.text_frame.text.strip():
-                lines.append(shape.text_frame.text)
-            if getattr(shape, "has_table", False) and shape.has_table:
-                for row in shape.table.rows:
-                    lines.append(" | ".join(cell.text for cell in row.cells))
-            if shape.shape_type == 6:                       # group
-                walk(shape.shapes)
-
-    for slide in prs.slides:
-        walk(slide.shapes)
-        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
-            notes = slide.notes_slide.notes_text_frame.text
-            if notes.strip():
-                lines.append(notes)
-    return "\n".join(lines)
-
-
-def _xlsx_text(data: bytes) -> str:
-    import openpyxl
-    workbook = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    lines: list[str] = []
-    try:
-        for sheet in workbook.worksheets:
-            if sheet.sheet_state != "visible":
-                continue
-            for row in sheet.iter_rows(values_only=True):
-                cells = [str(v).strip() for v in row if v is not None and str(v).strip()]
-                if cells:
-                    lines.append(" | ".join(cells))
-    finally:
-        workbook.close()
-    return "\n".join(lines)
 
 
 def content_hash(data: bytes) -> str:
@@ -387,15 +437,19 @@ def content_hash(data: bytes) -> str:
 
 # ---------- creating the report ----------
 
+def _utcnow() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 def new_report(*, sha: str, text: str, title: str, publisher: str, published_at: date, license_scope: str,
                sharepoint_url: str | None) -> Report:
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = _utcnow()
     return Report(
         url=f"upload://{sha}", content_hash=sha, title=title, publisher=publisher, published_at=published_at,
         source_type="upload", internal_only=True, library=INTERNAL_LIBRARY,
         extracted_text=text, extract_status=EXTRACT_OK, extracted_at=now, date_status=DATE_OK, status="new",
         license_scope=license_scope, sharepoint_url=sharepoint_url, upload_status="processing", uploaded_at=now,
-        created_at=now)
+        processing_started_at=now, created_at=now)
 
 
 def processing_upload_id(session: Session) -> int | None:
@@ -403,23 +457,89 @@ def processing_upload_id(session: Session) -> int | None:
                                                   Report.upload_status == "processing").limit(1))
 
 
+# ---------- a worker that never finished ----------
+
+STALE_MESSAGE = "處理中斷（伺服器重開或處理程序被終止）"
+_LONG_AGO = datetime(1970, 1, 1)
+
+
+def reap_stale_in_session(session: Session, settings: UploadSettings, now: datetime | None = None, *,
+                          legacy: bool = True) -> list[int]:
+    """Mark every upload that has been `processing` for more than stale_processing_hours as failed (and 待摘要,
+    so the weekly run picks it up). The clock starts at processing_started_at, else (legacy) uploaded_at.
+    legacy=False looks only at rows that have processing_started_at: a row without it was written before that
+    column existed, and the start-up and weekly-retry passes (legacy=True) deal with those. Returns the ids; the
+    caller writes the activity rows after its transaction ends (log_activity must not wait for a lock this
+    transaction holds)."""
+    limit = (now or _utcnow()) - timedelta(hours=settings.stale_processing_hours)
+    started = (func.coalesce(Report.processing_started_at, Report.uploaded_at, _LONG_AGO) if legacy
+               else Report.processing_started_at)
+    ids = []
+    for r in session.scalars(select(Report).where(Report.source_type == "upload", Report.upload_status == "processing",
+                                                  started < limit)):
+        r.upload_status, r.upload_error, r.summary_pending = "failed", STALE_MESSAGE, True
+        ids.append(r.id)
+    return ids
+
+
+def log_reaped(engine, ids: list[int]) -> None:
+    """One red activity row per reaped upload (hard rule 8). A log failure is printed, never raised."""
+    for report_id in ids:
+        try:
+            log_activity("upload_process", source="upload", reason=f"report_id={report_id}", error=STALE_MESSAGE,
+                         engine=engine)
+        except Exception as exc:  # noqa: BLE001 - log_activity already printed why
+            print(f"[upload] report_id={report_id}: {STALE_MESSAGE}（動態紀錄寫不進去：{type(exc).__name__}）",
+                  file=sys.stderr)
+
+
+def reap_stale_uploads(engine, settings: UploadSettings, *, now: datetime | None = None, legacy: bool = True) -> int:
+    """Start-up, every upload request and every weekly retry: an upload still `processing` after many hours lost
+    its worker (server restarted, child killed). Without this one lost worker would block every new upload."""
+    with Session(engine) as session, session.begin():
+        ids = reap_stale_in_session(session, settings, now, legacy=legacy)
+    log_reaped(engine, ids)
+    return len(ids)
+
+
 # ---------- background processing ----------
 
+FAIL_ATTEMPTS = 5
+FAIL_RETRY_SECONDS = 1.0
+
+
 def _fail(engine, report_id: int, message: str, exc: BaseException | None = None) -> None:
+    """Mark the upload failed. A busy database is retried a few times; if the status still cannot be written the
+    problem is printed to stderr (the report stays `processing` and the reaper will fail it later).
+    Never raises."""
     message = redact(message)
-    with Session(engine) as session, session.begin():
-        r = session.get(Report, report_id)
-        r.upload_status, r.upload_error, r.summary_pending = "failed", message[:1000], True
+    saved = False
+    for attempt in range(FAIL_ATTEMPTS):
+        try:
+            with Session(engine) as session, session.begin():
+                r = session.get(Report, report_id)
+                if r is not None:
+                    r.upload_status, r.upload_error, r.summary_pending = "failed", message[:1000], True
+            saved = True
+            break
+        except Exception as db_exc:  # noqa: BLE001 - usually a locked database
+            last = type(db_exc).__name__
+            if attempt + 1 < FAIL_ATTEMPTS:
+                time.sleep(FAIL_RETRY_SECONDS)
+    if not saved:
+        print(f"[upload] report_id={report_id}: {message}（失敗狀態寫不進資料庫：{last}）", file=sys.stderr)
     try:
         log_activity("upload_process", source="upload", reason=f"report_id={report_id}", error=exc or message,
                      engine=engine)
     except Exception as log_exc:  # noqa: BLE001 - already failed; never raise from here
-        print(f"[upload] report_id={report_id}: {message}（動態紀錄也寫不進去：{type(log_exc).__name__}）")
+        print(f"[upload] report_id={report_id}: {message}（動態紀錄也寫不進去：{type(log_exc).__name__}）",
+              file=sys.stderr)
 
 
-def process_upload(report_id: int, *, engine, client=None, config=None) -> None:
+def process_upload(report_id: int, *, engine, client=None, config=None, run_id: str | None = None) -> None:
     """Relevance, summary and quality checks for one uploaded report. Never raises: a failure keeps the report,
-    marks it failed (and 待摘要, so the weekly run picks it up) and writes a red activity row."""
+    marks it failed (and 待摘要, so the weekly run picks it up) and writes a red activity row.
+    run_id groups the AI calls under a pipeline run (the weekly retry passes its own)."""
     try:
         from mir.filter import check_relevance
         from mir.keywords import load_pipeline_keywords
@@ -428,7 +548,7 @@ def process_upload(report_id: int, *, engine, client=None, config=None) -> None:
         from mir.summarize import summarize_reports
         engine = init_db(engine)
         config = config or load_pipeline_keywords()
-        check_relevance(config, ids=[report_id], engine=engine, client=client)
+        check_relevance(config, ids=[report_id], engine=engine, client=client, run_id=run_id)
         with Session(engine) as session, session.begin():
             r = session.get(Report, report_id)
             if r.relevance_level is None:
@@ -436,7 +556,7 @@ def process_upload(report_id: int, *, engine, client=None, config=None) -> None:
             if r.status == STATUS_FILTERED_OUT:             # an upload is kept whatever the AI thinks (D3)
                 r.status, r.status_reason = "new", None
         settings = dataclasses.replace(load_summarize_settings(), relevance_levels=("高", "中", "低", "無關"))
-        summarize_reports(config, settings, ids=[report_id], engine=engine, client=client)
+        summarize_reports(config, settings, ids=[report_id], engine=engine, client=client, run_id=run_id)
         with Session(engine) as session:
             r = session.get(Report, report_id)
             if r.status != STATUS_SUMMARIZED:
@@ -446,7 +566,11 @@ def process_upload(report_id: int, *, engine, client=None, config=None) -> None:
             r = session.get(Report, report_id)
             r.upload_status, r.upload_error, r.summary_pending = "done", None, False
     except Exception as exc:  # noqa: BLE001 - never raise (see docstring)
-        _fail(engine, report_id, f"{type(exc).__name__}: {exc}", exc)
+        try:
+            _fail(engine, report_id, f"{type(exc).__name__}: {exc}", exc)
+        except Exception as fail_exc:  # noqa: BLE001 - _fail does not raise; this is the last net
+            print(f"[upload] report_id={report_id}: {type(exc).__name__}（{type(fail_exc).__name__}）",
+                  file=sys.stderr)
 
 
 STEP_RETRY = "upload_retry"
@@ -458,37 +582,60 @@ class RetryResult:
     marked_done: int = 0         # already summarized: only the upload status was fixed (no AI call)
     retried_ok: int = 0          # processed again and now done
     still_failed: int = 0        # processed again, failed again (stays 待摘要 for the next run)
-    not_tried: int = 0           # left alone because the monthly AI budget ran out
-    budget_stop: bool = False
+    not_tried: int = 0           # left alone because the monthly AI budget or this run's cost cap ran out
+    budget_stop: bool = False    # the monthly AI budget ran out
+    cap_stop: bool = False       # this run's cost cap (max_cost) was reached
+    cost_usd: float = 0.0        # AI cost of the retries (Claude calls made by this retry)
 
     @property
     def detail(self) -> str:
         text = (f"失敗的上傳 {self.found} 份：已有摘要改回完成 {self.marked_done}、重跑成功 {self.retried_ok}、"
                 f"仍失敗 {self.still_failed}、未重跑 {self.not_tried}")
-        return text + "；達到本月 AI 花費上限，停止重跑" if self.budget_stop else text
+        if self.budget_stop:
+            text += "；達到本月 AI 花費上限，停止重跑"
+        if self.cap_stop:
+            text += "；達到本次花費上限，剩下的下次繼續"
+        return text
+
+
+def _ai_cost_since(engine, watermark: int, run_id: str | None) -> float:
+    """US$ of the Claude calls logged after activity_log row `watermark` (those of this retry; a call is a row whose
+    source is the model name). With a run_id only that run's rows count."""
+    query = select(func.sum(ActivityLog.cost_usd)).where(ActivityLog.id > watermark,
+                                                         ActivityLog.source.like("claude-%"))
+    if run_id:
+        query = query.where(ActivityLog.run_id == run_id)
+    with Session(engine) as session:
+        return round(float(session.scalar(query) or 0.0), 8)
 
 
 def retry_failed_uploads(engine, config=None, client=None, *, run_id: str | None = None,
-                         echo=None) -> RetryResult:
+                         echo=None, max_cost: float | None = None) -> RetryResult:
     """D10: the weekly run retries every failed upload, whatever its relevance level.
 
-    A failed upload that already has a summary is only marked done again. The others run process_upload once
-    more. When this month's AI budget is used up it stops at once (the rest stay failed and 待摘要) and says so.
+    Uploads stuck in `processing` for too long are failed first (so they are retried too). A failed upload that
+    already has a summary is only marked done again. The others run process_upload once more under this run's
+    run_id; their AI cost is counted in the result. It stops at once when this month's AI budget is used up or
+    when the cost of the retries reaches `max_cost` (the rest stay failed and 待摘要) and says so.
     Nothing is written when there is no failed upload. Never raises."""
     from mir.budget import budget_status
-    from mir.llm import MonthlyBudgetExceeded
     result = RetryResult()
     echo = echo or (lambda *_: None)
     try:
         engine = init_db(engine)
+        reap_stale_uploads(engine, load_upload_settings())
         with Session(engine) as session:
             ids = list(session.scalars(select(Report.id).where(Report.source_type == "upload",
                                                                Report.upload_status == "failed")
                                        .order_by(Report.id)))
+            watermark = session.scalar(select(func.max(ActivityLog.id))) or 0
         result.found = len(ids)
         for position, report_id in enumerate(ids):
             if budget_status(engine)["exceeded"]:
                 result.budget_stop, result.not_tried = True, len(ids) - position
+                break
+            if max_cost is not None and result.cost_usd >= max_cost:
+                result.cap_stop, result.not_tried = True, len(ids) - position
                 break
             with Session(engine) as session, session.begin():
                 r = session.get(Report, report_id)
@@ -496,42 +643,33 @@ def retry_failed_uploads(engine, config=None, client=None, *, run_id: str | None
                     r.upload_status, r.upload_error, r.summary_pending = "done", None, False
                     result.marked_done += 1
                     continue
-                r.upload_status = "processing"          # a new upload waits (409) while this one runs
-            process_upload(report_id, engine=engine, client=client, config=config)
+                r.upload_status, r.processing_started_at = "processing", _utcnow()   # a new upload waits (409)
+            process_upload(report_id, engine=engine, client=client, config=config, run_id=run_id)
+            result.cost_usd = _ai_cost_since(engine, watermark, run_id)
             with Session(engine) as session:
-                r = session.get(Report, report_id)
-                status, error = r.upload_status, r.upload_error or ""
+                status = session.get(Report, report_id).upload_status
             if status == "done":
                 result.retried_ok += 1
                 continue
             result.still_failed += 1
-            if error.startswith(MonthlyBudgetExceeded.__name__):
+            if budget_status(engine)["exceeded"]:
                 result.budget_stop, result.not_tried = True, len(ids) - position - 1
                 break
         if result.found:
             echo(f"  {result.detail}")
+            stopped = ("達到本月 AI 花費上限，停止重跑" if result.budget_stop else
+                       "達到本次花費上限，停止重跑" if result.cap_stop else None)
             log_activity(STEP_RETRY, run_id=run_id, source="upload", result_count=result.found,
                          kept_count=result.marked_done + result.retried_ok, reason=result.detail,
-                         error="達到本月 AI 花費上限，停止重跑" if result.budget_stop else
-                         (f"{result.still_failed} 份仍失敗" if result.still_failed else None), engine=engine)
+                         cost_usd=result.cost_usd or None,
+                         error=stopped or (f"{result.still_failed} 份仍失敗" if result.still_failed else None),
+                         engine=engine)
     except Exception as exc:  # noqa: BLE001 - logged and shown, never raised into the weekly run
         try:
             log_activity(STEP_RETRY, run_id=run_id, source="upload", reason="重試失敗的上傳時出錯", error=exc,
                          engine=engine)
         except Exception as log_exc:  # noqa: BLE001
-            print(f"[upload] 重試失敗的上傳：{type(exc).__name__}（動態紀錄也寫不進去：{type(log_exc).__name__}）")
+            print(f"[upload] 重試失敗的上傳：{type(exc).__name__}（動態紀錄也寫不進去：{type(log_exc).__name__}）",
+                  file=sys.stderr)
         result.still_failed = max(result.still_failed, 1)
     return result
-
-
-def reap_stale_uploads(engine, settings: UploadSettings) -> int:
-    """At start-up: an upload still `processing` after many hours lost its worker; mark it failed."""
-    limit = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=settings.stale_processing_hours)
-    count = 0
-    with Session(engine) as session, session.begin():
-        for r in session.scalars(select(Report).where(Report.source_type == "upload",
-                                                      Report.upload_status == "processing",
-                                                      Report.uploaded_at < limit)):
-            r.upload_status, r.upload_error, r.summary_pending = "failed", "處理中斷（伺服器重開或處理程序被終止）", True
-            count += 1
-    return count

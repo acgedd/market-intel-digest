@@ -27,7 +27,7 @@ from mir.api import (routes_activity, routes_auth, routes_curate, routes_english
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
-from mir import upload
+from mir import llm, upload
 from mir.db import log_activity, redact
 from mir.scheduler import SchedulerLoop, reap_stale, spawn_scheduled_run
 from mir.settings import load_schedule_settings
@@ -123,6 +123,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     check_auth_settings(settings)          # no account configured: refuse to start
     if engine is None:
         engine, _ = open_report_db(settings)
+    llm.fake_ai_enabled(engine.url.database)   # MIR_FAKE_AI=1 in an unsafe set-up: refuse to start (LLMError)
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         loop = _app.state.scheduler
