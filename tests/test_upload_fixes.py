@@ -355,3 +355,26 @@ def test_fix5_runner_start_failure_returns_500_and_keeps_the_report(client):
     errors = [a for a in db.recent_activity(100, engine=client.app.state.engine) if a.status == "error"]
     assert errors
     assert client.get(UPLOAD_URL).json()["items"][0]["upload_status"] == "failed"
+
+
+# ---------- real-AI test 2026-12-05: the export gives an upload its SharePoint link ----------
+
+def test_export_link_of_an_upload_is_its_sharepoint_link_or_the_no_public_link_words(client):
+    import csv as csv_module
+    from tests.test_curate_api import export_zip, zip_texts
+    sharepoint = "https://contoso.sharepoint.com/sites/mi/study.pptx"
+    add_report(client, 1, source_type="upload", url="upload://" + "c" * 64, internal_only=True,
+               library="Internal Insight", sharepoint_url=sharepoint, upload_status="done", title="With Link")
+    add_report(client, 2, source_type="upload", url="upload://" + "d" * 64, internal_only=True,
+               library="Internal Insight", sharepoint_url=None, upload_status="done", title="Without Link")
+    for rid in (1, 2):
+        assert client.put(f"/api/reports/{rid}/decision", json={"decision": "adopted"}, headers=CSRF).status_code == 200
+    texts = zip_texts(export_zip(client))
+    meta = next(t for n, t in texts.items() if n.endswith("metadata.csv"))
+    rows = {r["編號"]: r for r in csv_module.DictReader(io.StringIO(meta.lstrip("﻿")))}
+    assert rows["1"]["原文連結"] == sharepoint and rows["2"]["原文連結"] == "內部購買（無公開連結）"
+    md = {n: t for n, t in texts.items() if n.endswith(".md")}
+    assert any(f"<{sharepoint}>" in t for t in md.values())
+    assert any("內部購買（無公開連結）" in t for t in md.values())
+    assert all("upload://" not in t for t in texts.values())
+    assert all("沒有可用的原文連結" not in r["注意事項"] for r in rows.values())

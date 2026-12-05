@@ -11,7 +11,7 @@
 - 環境：電腦記憶體吃緊時系統會停掉背景 e2e（使用者打遊戲時發生過一次）。worktree 要跑部署包驗證，需要 `.venv`（這次用 junction 指到主目錄 `.venv`）。
 - 下一步（都要先問使用者）：
   1. （已完成）commit 文件、push。
-  2. 真檔實測：上傳一份真的購買報告（Sonnet 摘要，約 US$0.05）。
+  2. （已完成，用虛構 PowerPoint，US$0.025）真實 AI 實測：結果與發現在 `docs/evidence/s20_realtest_20261205.md`；匯出的原文連結改用 SharePoint 連結（未 push）。
   3. 部署 Agent37：先 `python -m mir.api migrate`（加 `reports.processing_started_at`）；部署後用約 70 MB 的檔測代理的大小上限與逾時（最壞約 2 分鐘）。
   4. 之後：UI 深色改版（下一節），或 s24 PWA、s27 驗收、s28、s29、投稿 s30–s33。
 
