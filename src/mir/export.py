@@ -34,6 +34,7 @@ from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 UNCLASSIFIED = "未分類"
 METADATA_NAME = "metadata.csv"
 NO_LINK = "無可用的原文連結"
+UPLOAD_NO_LINK = "內部購買（無公開連結）"      # same words as the detail page and newsletter.UPLOAD_NO_LINK
 BAD_DATA = "資料格式錯誤，部分內容無法讀取"
 MAX_REPORTS = 1000
 MAX_BYTES = 50 * 1024 * 1024          # all files together, before compression
@@ -534,7 +535,10 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
     if r.source_type == "upload":
         name = "[內部購買]" + name
     path = "/".join(check_segment(s) for s in (library, category, name))
-    link = safe_url(r.url)
+    # an upload's only link is its SharePoint link (s20 decision 3, as on the detail page and in the newsletter)
+    upload = r.source_type == "upload"
+    link = safe_url(r.sharepoint_url) if upload else safe_url(r.url)
+    no_link = UPLOAD_NO_LINK if upload else NO_LINK
     bad: list[str] = []
     points = _entries(r.key_points, str, bad)
     numbers = _entries(r.key_numbers, dict, bad)
@@ -571,12 +575,12 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
                   f"  - {quote_label}：「{_entities(quote)}」" if quote else f"  - {quote_label}：（沒有紀錄）"]
     if not numbers:
         lines.append("（無）")
-    lines += ["", "## 原文連結", "", f"<{link}>" if link else NO_LINK, ""]
+    lines += ["", "## 原文連結", "", f"<{link}>" if link else no_link, ""]
 
     check = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}.get(r.summary_check, "")
     basis = r.summary_basis or r.filter_basis
     basis_label = "" if not basis else "僅搜尋摘要" if basis == BASIS_SNIPPET_ONLY else "全文"
-    values = (r.id, path, one_line(r.title), link or NO_LINK, one_line(r.source_domain), one_line(r.publisher),
+    values = (r.id, path, one_line(r.title), link or no_link, one_line(r.source_domain), one_line(r.publisher),
               iso_date(r.published_at), iso_utc(r.created_at), library, category,
               _filed_by(r, row), one_line(r.subcategory),
               one_line(topics), one_line(r.relevance_level), one_line(r.primary_reader), scores, basis_label,
