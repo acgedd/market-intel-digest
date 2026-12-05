@@ -1,16 +1,16 @@
 # 目前進度
 
-最後更新：2026-12-05 深夜（s20 上傳頁完成、已 merge 進 main `5bb1dc7`，未 push、未部署；下一步等使用者決定 push、真檔實測、部署，見第一節）
+最後更新：2026-12-05 深夜（s20 上傳頁完成、已 merge 進 main 並 push（`9c66337`），未部署；下一步等使用者決定真檔實測、部署，見第一節）
 
 ## 2026-12-05 深夜 s20 上傳頁完成（下次從這裡接，最新）
 
-- main = `5bb1dc7`（fast-forward，未 push）。全部測試通過（一次只跑一種）：pytest 36 檔 2,330 passed／2 skipped；Vitest 459；`npm audit` 0；build；e2e 60 passed／1 skipped；`verify_deploy_bundle.py --browser` 399 項全過。
+- main = `5bb1dc7`（fast-forward）；文件 `9c66337`；2026-12-05 已 push。全部測試通過（一次只跑一種）：pytest 36 檔 2,330 passed／2 skipped；Vitest 459；`npm audit` 0；build；e2e 60 passed／1 skipped；`verify_deploy_bundle.py --browser` 399 項全過。
 - merge 後第一次跑 e2e 找到 3 個問題並修好（`d86c00d`、`5bb1dc7`）：假 AI 相關度改「低」；上傳後品質檢查只更新那一篇（使用者決定）；鎖住的 e2e 改兩處（使用者同意：文件庫接受「自動（Internal Insight）」、四種測試檔不同內容）。細節、情境對照表、已知風險在 `s20_upload_plan.md`「完成紀錄」。
 - e2e 不穩定：WebKit 的 `curate-filters`「typing a domain…」偶爾因換頁中斷的請求失敗（s21 舊測試；重跑 5 次全過）。再出現就讓 `collectPageErrors` 忽略 WebKit 的「due to access control checks」中斷訊息。
 - 文件已更新（未 commit）：s20 計畫完成紀錄、ROADMAP、CLAUDE.md、DECISIONS、本檔、桌面 `使用步驟.md`。
 - 環境：電腦記憶體吃緊時系統會停掉背景 e2e（使用者打遊戲時發生過一次）。worktree 要跑部署包驗證，需要 `.venv`（這次用 junction 指到主目錄 `.venv`）。
 - 下一步（都要先問使用者）：
-  1. commit 文件、push。
+  1. （已完成）commit 文件、push。
   2. 真檔實測：上傳一份真的購買報告（Sonnet 摘要，約 US$0.05）。
   3. 部署 Agent37：先 `python -m mir.api migrate`（加 `reports.processing_started_at`）；部署後用約 70 MB 的檔測代理的大小上限與逾時（最壞約 2 分鐘）。
   4. 之後：UI 深色改版（下一節），或 s24 PWA、s27 驗收、s28、s29、投稿 s30–s33。
