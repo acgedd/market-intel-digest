@@ -361,8 +361,13 @@ describe("s20 low issues (UI redesign)", () => {
     expect(alertText()).not.toContain(LOST);
   });
 
-  it("s20-low-3 a 500 (answer may be lost) still shows the hint", async () => {
-    setup({ "POST /api/uploads": () => json(500, { detail: "伺服器錯誤", code: "boom" }) });
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["500", () => json(500, { detail: "伺服器錯誤", code: "boom" })],
+    ["502", () => json(502, { detail: "壞的閘道", code: "bad_gateway" })],
+    ["504", () => json(504, { detail: "閘道逾時", code: "gateway_timeout" })],
+    ["a lost connection (status 0)", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("s20-low-3 %s (the answer may be lost) still shows the 確認沒送出 hint", async (_name, handler) => {
+    setup({ "POST /api/uploads": handler });
     renderApp("/upload");
     await screen.findByRole("heading", { name: "上傳" });
     const user = await fillForm(pdf());
@@ -371,7 +376,7 @@ describe("s20 low issues (UI redesign)", () => {
     await waitFor(() => expect(alertText()).toContain(LOST));
   });
 
-  it("s20-low-4 the status text of every upload (處理中, 完成, 失敗) is inside an aria-live region", async () => {
+  it("s20-low-4 only the status text of each upload (處理中, 完成, 失敗) is an aria-live region; the list and the loading text are not", async () => {
     const row = (id: number, upload_status: string, upload_error: string | null = null) => ({
       id,
       title: `報告${id}`,
@@ -384,9 +389,19 @@ describe("s20 low issues (UI redesign)", () => {
     const rows = await screen.findAllByTestId("upload-row");
     for (const [i, text] of ["處理中", "完成", "失敗"].entries()) {
       const label = within(rows[i]).getByText(text);
-      expect(label.closest("[aria-live]")).not.toBeNull();
+      expect(label).toHaveAttribute("aria-live", "polite");
     }
-    expect(within(rows[2]).getByText("摘要失敗").closest("[aria-live]")).not.toBeNull();
+    // nothing else in the row, and not the list around it, is live: the first load is not read out row by row
+    expect(within(rows[0]).getByText("報告1").closest("[aria-live]")).toBeNull();
+    expect(rows[0].parentElement?.closest("[aria-live]")).toBeNull();
+    expect(rows[0].closest("[aria-live]")).toBeNull();
+  });
+
+  it("s20-low-4 the loading placeholder is not announced", async () => {
+    setup({ "GET /api/uploads": () => new Promise<Response>(() => {}) });
+    renderApp("/upload");
+    const loading = await screen.findByText("載入中…");
+    expect(loading.closest("[aria-live]")).toBeNull();
   });
 
   it("s20-low-5 todayInTaipei: 15:59:59Z is still the same Taipei day, 16:00:00Z is the next (any machine time zone)", () => {
