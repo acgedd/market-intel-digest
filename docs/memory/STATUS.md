@@ -5,7 +5,7 @@
 ## 下次從這裡接（2026-12-05 深夜）
 
 - 現況：階段 2 功能 s16、s17、s20、s21、s22、s23 都完成並部署；伺服器跑 `5050a3d`；本機 main 已 push，工作區乾淨（只有 `.claude/` 沒進 Git，照規則不 commit）。
-- Claude 建議的下一步（使用者還沒答應）：寫 UI 深色改版的實作計畫（superpowers:writing-plans）。設計文件已確認：`docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；規範在 CLAUDE.md「UI 設計規範」；過程在下面「UI 深色改版」一節。計畫要寫：要做哪些事、大約多久、會不會花錢、worker 怎麼分；先給使用者看，同意才動手。改 UI 前要先做並排樣張給使用者挑。
+- UI 深色改版（2026-12-05 深夜）：第二輪樣張（`.superpowers/brainstorm/5136-1796482932/content/dark-round2.html`）使用者選「B,B 第三組全部都要」：提示淡底無框、卡片上下兩段、其他頁預覽全部採用；已寫進設計文件與 CLAUDE.md。實作計畫已寫好、等使用者看：`docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；驗收例子 `docs/features/ui_curate.feature`（UC-01–13，兩個「Claude 提議」待確認：UC-07 存檔後數字更新、UC-10 淡化 60% 改 75%，因為 60% 時次要文字對比只有 3.6:1）。使用者同意前不寫程式。這些檔案還沒 commit。
 - 一起處理（都記在別處）：s20 前端 6 個 low（`s20_upload_plan.md`「已知風險」）、詳細頁「對照省略：請看原文連結」對上傳報告的用字（`docs/evidence/s20_realtest_20261205.md`）、WebKit 不穩定的 e2e（見「s20 上傳頁完成」一節）。
 - 等著看：2026-12-07 週一 03:00 第一次正式每週排程；跑完看設定頁「最近執行」是「成功」還是「已中斷」。
 - 之後：s27 階段 2 驗收、投稿 s30–s33（截止 2026-12-31）；s24 PWA、s28、s29、n2、n4–n6 看時間。
