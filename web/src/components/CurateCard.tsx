@@ -1,0 +1,117 @@
+import { Link } from "react-router";
+import { curationBadges, uploadBadges } from "../lib/badges";
+import { formatDate } from "../lib/format";
+import type { PushError } from "../lib/notices";
+import { READERS } from "../lib/reportFilters";
+import type { Curation, CurationListItem, CurationReader } from "../lib/types";
+import { CARD, CHIP, FADED } from "../lib/ui";
+import { Badges, RelevanceTag } from "./Badges";
+import { CurationControls } from "./CurationControls";
+
+/**
+ * One report on the 挑選與歸類 page, as a card in two parts. Upper part: title (left) and date (right), the
+ * source and topic line, the summary preview, the warnings and the tags. A thin line. Lower part: the reader
+ * scores on the left and the controls (採用 / 不採用 / 未決定, 文件庫, 子資料夾) on the right; when there is not
+ * enough room the controls drop to the next line.
+ */
+export function CurateCard({
+  item,
+  from,
+  note,
+  onSaved,
+  onLateSaved,
+  onError,
+  onSaveStart,
+  onSaveEnd,
+}: {
+  item: CurationListItem;
+  from: string;
+  /** Set when a save moved this report out of the current filters: the card stays, faded, with this label. */
+  note: string | null;
+  onSaved: (id: number, curation: Curation) => void;
+  onLateSaved: (id: number, curation: Curation) => void;
+  onError: PushError;
+  onSaveStart: () => void;
+  onSaveEnd: () => void;
+}) {
+  const published = formatDate(item.published_at);
+  const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
+  return (
+    <article
+      className={`${CARD} ${note !== null ? FADED : ""}`}
+      data-testid="curate-row"
+      data-off-filter={note !== null ? "true" : undefined}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 break-words font-title font-medium text-fg">
+          <Link to={`/reports/${item.id}`} state={{ from }} className="hover:underline hover:underline-offset-3">
+            {item.title || `（沒有標題）#${item.id}`}
+          </Link>
+        </div>
+        {published !== "—" && <span className="shrink-0 text-sm text-fg-sub tabular-nums">{published}</span>}
+      </div>
+      <p className="mt-1 min-w-0 break-words text-xs text-fg-sub">{meta.join(" · ") || "—"}</p>
+      {item.summary_preview && <p className="mt-2 text-sm leading-relaxed text-fg-sub">{item.summary_preview}</p>}
+      {item.warnings.map((w, i) => (
+        <p key={`${i}-${w}`} className="mt-1.5 text-sm text-warn">
+          {w}
+        </p>
+      ))}
+      <div className="mt-3 flex flex-wrap items-center gap-1">
+        <RelevanceTag level={item.relevance_level} />
+        <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
+        {note !== null && (
+          <>
+            <span data-testid="off-filter-note" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+              {note}
+            </span>
+            <span className="sr-only">，不符合目前的篩選，換頁或重新整理後會消失</span>
+          </>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-t border-line pt-3">
+        <div data-testid="reader-scores" className="min-w-0 py-1 text-sm">
+          <ReaderScores readers={item.readers} primary={item.primary_reader} />
+        </div>
+        <CurationControls
+          reportId={item.id}
+          curation={item.curation}
+          reportStatus={item.status}
+          compact
+          onSaved={(c) => onSaved(item.id, c)}
+          onLateSaved={onLateSaved}
+          onError={onError}
+          onSaveStart={onSaveStart}
+          onSaveEnd={onSaveEnd}
+        />
+      </div>
+    </article>
+  );
+}
+
+/** `業務 1 · 研發 2 · PM 2 · 主管 3` in a fixed order; the primary reader is bold and bright. */
+function ReaderScores({ readers, primary }: { readers: CurationReader[]; primary: string | null }) {
+  if (readers.length === 0) return <span className="text-fg-sub">—</span>;
+  const scoreOf = (name: string) => readers.find((r) => r.reader === name)?.score ?? null;
+  // A reader name we do not know is still shown (after the four), never dropped.
+  const extra = readers
+    .map((r) => r.reader)
+    .filter((name): name is string => !!name && !(READERS as readonly string[]).includes(name));
+  const names = [...READERS, ...new Set(extra)] as string[];
+  return (
+    <>
+      {names.map((name, i) => {
+        const score = scoreOf(name);
+        return (
+          <span key={name}>
+            {i > 0 && <span className="text-fg-sub"> · </span>}
+            <span className={name === primary ? "font-semibold text-fg" : "text-fg-sub"}>
+              {name} {score ?? "—"}
+            </span>
+          </span>
+        );
+      })}
+    </>
+  );
+}
