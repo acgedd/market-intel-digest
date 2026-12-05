@@ -55,7 +55,9 @@ MIN_CONTAINMENT_CHARS = 150
 
 
 def newsletter_eligible(r: Report) -> bool:
-    return (r.status == STATUS_SUMMARIZED and r.relevance_level in NEWSLETTER_LEVELS
+    # an upload (internal purchase) is there because the client chose it: relevance is only a hint (s20 D3)
+    relevant = r.source_type == "upload" or r.relevance_level in NEWSLETTER_LEVELS
+    return (r.status == STATUS_SUMMARIZED and relevant
             and r.duplicate_of is None and not r.content_insufficient)
 
 

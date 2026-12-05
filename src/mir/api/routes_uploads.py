@@ -1,0 +1,171 @@
+"""上傳 (s20): POST /api/uploads (multipart) and GET /api/uploads. Contract: docs/planning/s20_upload_plan.md.
+
+The only write route that is not JSON. Order: login, same origin, AI key (501), month budget (429), another upload
+still processing (409), form fields (422), size (413), extension and content (415), Confidential name and
+properties (422), structure / encryption / pages / text (422), duplicate (409), then the report is created and the
+background process starts (202). The file stays in memory; only its text is saved. Every rejection writes an
+activity row that never holds the file name, a property value or text from the file.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+
+from mir import llm, upload
+from mir.api.database import write_session
+from mir.api.security import require_same_origin, require_session
+from mir.api.timefmt import iso_utc
+from mir.budget import budget_status, exceeded_message
+from mir.db import PROJECT_ROOT, Report, log_activity, redact
+from mir.upload import UploadError
+
+LIST_LIMIT = 20
+FORM_SLACK_BYTES = 2 * upload.MIB          # multipart overhead and the text fields
+BUSY_MESSAGE = "上一份還在處理，請稍候"
+STEP = "upload"
+
+
+def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = None) -> int:
+    """Start `python -m mir process-upload --id N` as its own process (same pattern as the weekly run)."""
+    db_path = Path(db_path).resolve()
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
+    env["PYTHONPATH"] = str(PROJECT_ROOT / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
+    if keywords_path is not None:
+        env["MIR_KEYWORDS"] = str(Path(keywords_path).resolve())
+    detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+              else {"start_new_session": True})
+    with open(db_path.parent / "upload_process.log", "ab") as log:
+        proc = subprocess.Popen([sys.executable, "-m", "mir", "process-upload", "--id", str(report_id)],
+                                cwd=PROJECT_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, **detach)
+    return proc.pid
+
+
+def _error(exc: UploadError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "code": exc.code, **exc.extra})
+
+
+def _log(app: FastAPI, reason: str, *, error: str | None = None) -> None:
+    try:
+        log_activity(STEP, reason=reason, error=error, engine=app.state.write_engine)
+    except Exception as exc:  # the answer is still right; the log failure is printed, never silent
+        print(f"[api] 上傳的動態紀錄寫不進去：{redact(type(exc).__name__)}", file=sys.stderr)
+
+
+def _precheck(app: FastAPI) -> None:
+    """501, 429 and 409 (busy): no body needed."""
+    if not (llm.fake_ai_enabled() or llm.has_api_key()):
+        raise UploadError(501, "no_ai_key", "伺服器沒有設定 AI key（ANTHROPIC_API_KEY），無法處理上傳")
+    status = budget_status(app.state.engine)
+    if status["exceeded"]:
+        raise UploadError(429, "monthly_budget", exceeded_message(status))
+    with Session(app.state.engine) as session:
+        if upload.processing_upload_id(session) is not None:
+            raise UploadError(409, "busy", BUSY_MESSAGE)
+
+
+def _fields(form, settings: upload.UploadSettings) -> dict:
+    file = form.get("file")
+    values = {k: upload.clean_text(form.get(k)) for k in ("title", "publisher", "published_at", "license_scope")}
+    if not isinstance(file, UploadFile) or any(not v for v in values.values()):
+        raise UploadError(422, "missing_field", "請填寫所有必填欄位（檔案、標題、發布單位、發布日期、授權範圍）")
+    if form.get("confirm_not_confidential") != "true":
+        raise UploadError(422, "not_confirmed", "請勾選「確認這份文件不是 Confidential」")
+    if len(values["license_scope"]) > settings.max_license_chars:
+        raise UploadError(422, "invalid_field", f"授權範圍最多 {settings.max_license_chars} 字")
+    if len(values["title"]) > settings.max_title_chars or len(values["publisher"]) > settings.max_publisher_chars:
+        raise UploadError(422, "invalid_field", "標題或發布單位太長")
+    published = upload.parse_published_at(values["published_at"])
+    link = upload.check_sharepoint_url(upload.clean_text(form.get("sharepoint_url")))
+    return {**values, "published_at": published, "sharepoint_url": link, "file": file}
+
+
+def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
+                         settings: upload.UploadSettings) -> int:
+    if len(data) > settings.max_file_bytes:
+        raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
+    if not data:
+        raise UploadError(422, "empty", "檔案是空的")
+    ext = upload.file_extension(filename)
+    upload.check_extension(ext)
+    kind = upload.detect_kind(data, ext)
+    upload.check_not_confidential(filename, data, kind)
+    text = upload.check_structure_and_text(data, ext, kind, settings)
+    sha = upload.content_hash(data)
+    report = upload.new_report(sha=sha, text=text, title=fields["title"], publisher=fields["publisher"],
+                               published_at=fields["published_at"], license_scope=fields["license_scope"],
+                               sharepoint_url=fields["sharepoint_url"])
+    with write_session(app.state.write_engine) as session:       # BEGIN IMMEDIATE: checks and insert are one step
+        if upload.processing_upload_id(session) is not None:
+            raise UploadError(409, "busy", BUSY_MESSAGE)
+        existing = session.scalar(select(Report.id).where(Report.url == report.url))
+        if existing is not None:
+            raise UploadError(409, "duplicate", f"這份檔案已經上傳過（#{existing}）", extra={"report_id": existing})
+        session.add(report)
+        session.flush()
+        return report.id
+
+
+async def create_upload(request: Request):
+    app = request.app
+    settings = upload.load_upload_settings()
+    form = None
+    try:
+        await run_in_threadpool(_precheck, app)
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > settings.max_file_bytes + FORM_SLACK_BYTES:
+            raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
+        form = await request.form()
+        fields = _fields(form, settings)
+        file: UploadFile = fields["file"]
+        data = await file.read(settings.max_file_bytes + 1)          # one byte over the limit is enough to refuse
+        report_id = await run_in_threadpool(_validate_and_create, app, fields, file.filename or "", data, settings)
+    except UploadError as exc:
+        await run_in_threadpool(_log, app, exc.log)
+        return _error(exc)
+    finally:
+        if form is not None:
+            await form.close()
+        data = b""                                                    # drop the original as soon as possible
+    await run_in_threadpool(_log, app, f"上傳成功 report_id={report_id}")
+    try:
+        await run_in_threadpool(app.state.upload_runner, report_id)
+    except Exception as exc:
+        message = f"無法啟動背景處理：{type(exc).__name__}"
+        with write_session(app.state.write_engine) as session:
+            row = session.get(Report, report_id)
+            row.upload_status, row.upload_error, row.summary_pending = "failed", message, True
+        print(f"[api] POST /api/uploads 背景處理無法啟動：{redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
+        _log(app, f"report_id={report_id}", error=message)
+        return JSONResponse(status_code=500, content={"detail": f"檔案已收下，但{message}（報告 #{report_id}）",
+                                                      "code": "start_failed", "report_id": report_id})
+    return JSONResponse(status_code=202, content={"id": report_id, "upload_status": "processing"})
+
+
+def list_uploads(request: Request) -> dict:
+    with Session(request.app.state.engine) as session:
+        rows = session.scalars(select(Report).where(Report.source_type == "upload")
+                               .order_by(Report.uploaded_at.desc(), Report.id.desc()).limit(LIST_LIMIT))
+        items = [{"id": r.id, "title": r.title, "uploaded_at": iso_utc(r.uploaded_at),
+                  "upload_status": r.upload_status, "upload_error": r.upload_error} for r in rows]
+    return {"items": items}
+
+
+def register(app: FastAPI) -> None:
+    app.add_api_route("/api/uploads", list_uploads, methods=["GET"], tags=["upload"],
+                      dependencies=[Depends(require_session)])
+    # login first, then the cross-site checks. No require_json: this is the one multipart route.
+    app.add_api_route("/api/uploads", create_upload, methods=["POST"], tags=["upload"], status_code=202,
+                      dependencies=[Depends(require_session), Depends(require_same_origin)])
