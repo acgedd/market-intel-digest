@@ -34,9 +34,21 @@ export function reportBadges(r: Flags): Badge[] {
   return out;
 }
 
-/** The labels of the curation page: the ordinary ones plus 「僅限內部使用」 for internal-only reports. */
+/** The labels of the curation page: the ordinary ones plus 「內部購買，僅限內部使用」 for internal-only reports. */
 export function curationBadges(r: Flags & { curation: Pick<Curation, "internal_only"> }): Badge[] {
   const out = reportBadges(r);
-  if (r.curation.internal_only) out.push({ key: "internal_only", label: "僅限內部使用", tone: "orange" });
+  if (r.curation.internal_only) out.push({ key: "internal_only", label: "內部購買，僅限內部使用", tone: "orange" });
+  return out;
+}
+
+/** Extra labels for an uploaded (internally purchased) report: D3 (AI judged it low but it was still processed) and D14. */
+export function uploadBadges(
+  r: Pick<ReportListItem, "source_type" | "relevance_level">,
+  options: { internalLabel: boolean },
+): Badge[] {
+  if (r.source_type !== "upload") return [];
+  const out: Badge[] = [];
+  if (r.relevance_level === "低") out.push({ key: "low_relevance", label: "AI 判斷相關度低", tone: "gray" });
+  if (options.internalLabel) out.push({ key: "internal_only", label: "內部購買，僅限內部使用", tone: "orange" });
   return out;
 }

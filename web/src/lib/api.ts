@@ -21,6 +21,8 @@ export interface ApiOptions {
   method?: "GET" | "POST" | "PUT";
   /** Sent as JSON with Content-Type: application/json (login and logout accept JSON only). */
   json?: unknown;
+  /** A multipart upload (POST /api/uploads). The browser sets Content-Type with its boundary; never set it here. */
+  form?: FormData;
   signal?: AbortSignal;
   /** The login call itself: a 401 there means a wrong password, not an expired session. */
   skipAuthRedirect?: boolean;
@@ -42,6 +44,7 @@ export function errorMessage(status: number, data: unknown): string {
   }
   if (status === 401) return "請先登入";
   if (status === 404) return "找不到資料";
+  if (status === 413) return "檔案太大，上限 75 MB";
   return `伺服器暫時沒有回應（HTTP ${status}），請確認後端已啟動`;
 }
 
@@ -51,12 +54,14 @@ export function isAbort(err: unknown): boolean {
 
 export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const headers = new Headers({ Accept: "application/json" });
-  let body: string | undefined;
+  let body: string | FormData | undefined;
   if (options.json !== undefined) {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(options.json);
+  } else if (options.form !== undefined) {
+    body = options.form;
   }
-  if (options.method === "PUT") headers.set("X-MIR-Request", "1");
+  if (options.method === "PUT" || options.form !== undefined) headers.set("X-MIR-Request", "1");
   const response = await sendRequest(path, {
     method: options.method ?? (body === undefined ? "GET" : "POST"),
     headers,
