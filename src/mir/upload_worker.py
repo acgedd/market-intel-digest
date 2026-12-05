@@ -13,6 +13,7 @@ returns a file name, a property value or text from the file except the extracted
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import multiprocessing
@@ -198,54 +199,46 @@ def pdf_text(data: bytes, max_pages: int, max_stream_bytes: int, max_chars: int)
 
 # ---------- PDF document properties (Confidential check) ----------
 
-XMP_TEXT_TAG = re.compile(r"<(?:dc:title|dc:subject|dc:description|pdf:Keywords|pdf:Subject)\b[^>]{0,500}>"
-                          r"|</(?:dc:title|dc:subject|dc:description|pdf:Keywords|pdf:Subject)\s*>",
-                          re.IGNORECASE)
-XMP_MSIP_NAME = re.compile(r"MSIP_Label_[^\s=<>\"']*_Name", re.IGNORECASE)
-
-
-def _decode_xmp(raw: bytes) -> list[str]:
-    """The XMP packet read the ways it can be written (UTF-8 default, UTF-16 either order, Big5)."""
-    return [raw.decode(enc, errors="replace") for enc in ("utf-8", "utf-16-le", "utf-16-be", "big5")]
-
-
-def _xmp_text_confidential(text: str) -> bool:
-    """A confidential word inside dc:title, dc:subject, dc:description, pdf:Keywords or pdf:Subject. One pass over
-    the tags (linear, whatever the packet looks like): the text from the first open tag to the next close tag is
-    searched once; an open tag that is never closed is searched to the end of the packet (the stricter way)."""
-    open_at = None
-    for tag in XMP_TEXT_TAG.finditer(text):
-        if tag.group(0).startswith("</"):
-            if open_at is not None:
-                if CONFIDENTIAL.search(text, open_at, tag.start()):
-                    return True
-                open_at = None
-        elif open_at is None:
-            open_at = tag.end()
-    return open_at is not None and CONFIDENTIAL.search(text, open_at) is not None
+XMP_ENCODINGS = ("utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be", "big5")
+XMP_FLATE_NAMES = ("/FlateDecode", "/Fl")
 
 
 def xmp_confidential_label(raw: bytes) -> str | None:
-    """Raw-bytes search of an XMP packet (no XML parser: a broken packet is still searched): a confidential word in
-    dc:title, dc:subject, dc:description or pdf:Keywords, or next to a MSIP_Label_*_Name."""
-    for text in _decode_xmp(raw):
-        if _xmp_text_confidential(text):
+    """The XMP packet as bytes, searched as plain text (no XML parser, no tag or namespace logic: whatever the
+    packet looks like, a confidential word anywhere in it is a hit). The bytes are read every plausible way (UTF-8,
+    UTF-16 and UTF-32 either order, Big5), then HTML entities (&#105; and the like) are decoded and CDATA markers
+    removed. Every step is linear in the packet size (at most 1 MiB)."""
+    for enc in XMP_ENCODINGS:
+        text = raw.decode(enc, errors="ignore")
+        if CONFIDENTIAL.search(text):
             return "XMP"
-        for match in XMP_MSIP_NAME.finditer(text):
-            if CONFIDENTIAL.search(text[match.end():match.end() + 400]):
-                return "MSIP Label"
+        for _ in range(3):                                 # &amp;#105; (escaped twice) too
+            text = html.unescape(text).replace("<![CDATA[", "").replace("]]>", "")
+            if CONFIDENTIAL.search(text):
+                return "XMP"
     return None
 
 
-def _flate_exact(stream, stored: bytes) -> bytes | None:
-    """A plain /FlateDecode stream inflated strictly and at most XMP_MAX_BYTES (+1) long: pypdf only logs a corrupt
-    or truncated deflate stream and returns what it got, which would let a damaged packet pass unchecked. Any
-    other filter setup gives None (pypdf decodes it)."""
-    filt = stream.get("/Filter")
-    if isinstance(filt, list) and len(filt) == 1:
-        filt = filt[0]
-    if filt != "/FlateDecode" or stream.get("/DecodeParms"):
-        return None
+def _resolved(value):
+    return value.get_object() if hasattr(value, "get_object") else value
+
+
+def _flate_exact(stream, stored: bytes) -> bytes:
+    """The /Metadata stream bytes. Accepted: no filter at all, or exactly /FlateDecode (or /Fl, or a one-element
+    array of it) with no /DecodeParms, inflated strictly (at most XMP_MAX_BYTES + 1, must reach the end of the
+    deflate stream). Anything else raises LimitExceeded("xmp"): it is never handed to pypdf's decoders."""
+    if "/DecodeParms" in stream or "/DP" in stream or "/F" in stream:
+        raise LimitExceeded("xmp")
+    filt = _resolved(stream["/Filter"]) if "/Filter" in stream else None
+    if isinstance(filt, list):
+        filt = [_resolved(item) for item in filt]
+        if len(filt) > 1:
+            raise LimitExceeded("xmp")
+        filt = filt[0] if filt else None
+    if filt is None:
+        return stored
+    if str(filt) not in XMP_FLATE_NAMES:
+        raise LimitExceeded("xmp")
     inflater = zlib.decompressobj()
     raw = inflater.decompress(stored, XMP_MAX_BYTES + 1)           # zlib.error: damaged, the caller rejects
     if len(raw) <= XMP_MAX_BYTES and not inflater.eof:
@@ -255,8 +248,8 @@ def _flate_exact(stream, stored: bytes) -> bytes | None:
 
 def _xmp_bytes(reader) -> bytes | None:
     """The /Metadata (XMP) stream of the catalog, at most XMP_MAX_BYTES. A catalog without /Metadata gives None.
-    A /Metadata that is there but cannot be read for any reason (too large when decompressed, a decoder limit,
-    a broken stream) raises LimitExceeded("xmp"): the file could not be checked, so it is not accepted."""
+    A /Metadata that is there but cannot be read strictly (see _flate_exact; too large, broken, unreadable) raises
+    LimitExceeded("xmp"): the file could not be checked, so it is not accepted."""
     try:
         meta = reader.trailer["/Root"].get("/Metadata")
     except Exception:  # noqa: BLE001 - no readable catalog: the structure step rejects a damaged PDF later
@@ -269,11 +262,9 @@ def _xmp_bytes(reader) -> bytes | None:
         if len(stored) > XMP_MAX_BYTES:
             raise LimitExceeded("xmp")
         raw = _flate_exact(stream, stored)
-        if raw is None:
-            raw = stream.get_data()
     except LimitExceeded:
         raise
-    except Exception:  # noqa: BLE001 - LimitReachedError, a bad filter, a missing object ...: fail closed
+    except Exception:  # noqa: BLE001 - a bad filter, a missing object, a damaged deflate stream ...: fail closed
         raise LimitExceeded("xmp") from None
     if len(raw) > XMP_MAX_BYTES:
         raise LimitExceeded("xmp")

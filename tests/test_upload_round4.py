@@ -242,9 +242,10 @@ def test_r4_an_unclosed_tag_is_searched_to_the_end_the_strict_way():
     assert upload_worker.xmp_confidential_label(xmp("<dc:title>" * 100 + "Confidential").encode()) == "XMP"
 
 
-def test_r4_a_word_outside_the_text_tags_is_not_a_hit():
+def test_r4_a_word_outside_the_text_tags_is_now_a_hit():
+    # user decision 2026-12-05: whole-text XMP scan
     packet = xmp(title("Annual report") + "<other>Confidential</other>").encode()
-    assert upload_worker.xmp_confidential_label(packet) is None
+    assert upload_worker.xmp_confidential_label(packet) == "XMP"
 
 
 # =====================================================================================================
