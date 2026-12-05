@@ -1,6 +1,19 @@
 # 目前進度
 
-最後更新：2026-12-05（s20 上傳頁 6 個決定已定，計畫與 Gherkin 例子等使用者確認；UI 深色改版設計已定，排在功能之後）
+最後更新：2026-12-05 深夜（s20 上傳頁完成、已 merge 進 main `5bb1dc7`，未 push、未部署；下一步等使用者決定 push、真檔實測、部署，見第一節）
+
+## 2026-12-05 深夜 s20 上傳頁完成（下次從這裡接，最新）
+
+- main = `5bb1dc7`（fast-forward，未 push）。全部測試通過（一次只跑一種）：pytest 36 檔 2,330 passed／2 skipped；Vitest 459；`npm audit` 0；build；e2e 60 passed／1 skipped；`verify_deploy_bundle.py --browser` 399 項全過。
+- merge 後第一次跑 e2e 找到 3 個問題並修好（`d86c00d`、`5bb1dc7`）：假 AI 相關度改「低」；上傳後品質檢查只更新那一篇（使用者決定）；鎖住的 e2e 改兩處（使用者同意：文件庫接受「自動（Internal Insight）」、四種測試檔不同內容）。細節、情境對照表、已知風險在 `s20_upload_plan.md`「完成紀錄」。
+- e2e 不穩定：WebKit 的 `curate-filters`「typing a domain…」偶爾因換頁中斷的請求失敗（s21 舊測試；重跑 5 次全過）。再出現就讓 `collectPageErrors` 忽略 WebKit 的「due to access control checks」中斷訊息。
+- 文件已更新（未 commit）：s20 計畫完成紀錄、ROADMAP、CLAUDE.md、DECISIONS、本檔、桌面 `使用步驟.md`。
+- 環境：電腦記憶體吃緊時系統會停掉背景 e2e（使用者打遊戲時發生過一次）。worktree 要跑部署包驗證，需要 `.venv`（這次用 junction 指到主目錄 `.venv`）。
+- 下一步（都要先問使用者）：
+  1. commit 文件、push。
+  2. 真檔實測：上傳一份真的購買報告（Sonnet 摘要，約 US$0.05）。
+  3. 部署 Agent37：先 `python -m mir.api migrate`（加 `reports.processing_started_at`）；部署後用約 70 MB 的檔測代理的大小上限與逾時（最壞約 2 分鐘）。
+  4. 之後：UI 深色改版（下一節），或 s24 PWA、s27 驗收、s28、s29、投稿 s30–s33。
 
 ## 2026-12-05 UI 深色改版（設計已定大半，還沒寫程式）
 
@@ -29,7 +42,58 @@
 - 原訂下一步：Claude 寫設計文件 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md` 給使用者確認 → 寫計畫（含時間、會不會花錢）→ 使用者同意才開始寫程式。
 - 另外安裝了 diagram-design skill（`~/.claude/skills/diagram-design/`，v2.6.192，MIT），裝前讀過說明與腳本；可用於投稿簡報（s31）的架構圖與流程圖。
 
-## 2026-12-05 s20 上傳頁：6 個決定已定，計畫與例子等使用者確認
+## 2026-12-05 深夜 s20 上傳頁：前後端已 merge 進 feat/s20（舊，見第一節）
+
+- `feat/s20` 現在是 `aaa2a9d`（管理用 worktree `.claude/worktrees/mgr-s20`）：前端 `bc9fefe` ＋ 後端 5 輪修正（`b1f4b35` → `2b05729` → `8f0f977` → `2fc2bdc` → `0924192`）。QA 鎖住的測試（基準 `823ecf8`）一個都沒改。
+- 第 4 輪：壓縮檔結尾目錄檢查改成看所有候選紀錄、zip64 兩個位置都看、先數 `PK\x01\x02` 筆數；PDF 抽文字改走 `upload_worker.run_isolated`（JSON 回傳、清 key、啟動失敗 503 `worker_unavailable`）。
+- 第 5 輪（使用者決定，見 DECISIONS）：XMP 改成整段解碼（UTF-8/16/32、Big5、`&#..;`、CDATA）後只要有機密字眼就拒絕；只收未壓縮或一般 Flate，其他一律拒絕。RD 自己前幾輪寫的 3 個測試預期跟著改（經理同意；不是 QA 鎖的）。
+- 已知風險（不修，記進 s20 計畫）：XMP 裡用 XML 註解或標籤把字眼切開（`Confi<!-- -->dential`）會漏查；只有故意造假才會發生。以後動到這段順手補：搜尋前移除註解、PI、標籤，有 `<!DOCTYPE`／`<!ENTITY` 就拒絕。另外：約 170 萬個空段落的 Word 會跑滿 60 秒逾時（期間其他上傳 409）；Windows 子程序沒有記憶體上限；記憶體上限測試只在 Linux 跑（還沒跑過）。
+- 前端剩 6 個 low，留到 UI 改版（見下一節）。
+- 下一步（依序，一次只跑一種測試）：
+  1. 在 `mgr-s20` 跑 pytest，一個檔一個檔（`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\<檔>`，PYTHONPATH=src；迴圈 `tests/test_*.py`、印每檔最後一行）。
+  2. `web`：`npm ci`（如需要）→ `npm test` → `npm run build` → `npm run e2e`。
+  3. `scripts\verify_deploy_bundle.py --browser`（要先 commit 乾淨）。
+  4. 全過 → merge `feat/s20` 進 main。
+  5. 文件：s20 計畫「完成紀錄」與情境對照表、已知風險、API 合約補 503 `worker_unavailable`、`config/upload.toml` 新值；ROADMAP；CLAUDE.md（`upload.py`、`upload_worker.py`、`process_upload.py`、`routes_uploads.py`、`config/upload.toml`、`MIR_FAKE_AI`、新欄位）；桌面 `使用步驟.md`。
+  6. 問使用者：push、真檔實測（約 US$0.05）、部署 Agent37（先 `python -m mir.api migrate` 加 `reports.processing_started_at`；部署後用約 70 MB 檔實測代理的大小與逾時，最壞約 2 分鐘）。
+- 清理：s20 的 worker worktree（a1708…、adc10…、a29cc…、a7ac5…）merge 進 main 後可刪；s23 的 7 個舊 worktree 還沒確認是否都已 merge，沒動。
+
+## 2026-12-05 晚 s20 上傳頁：審查幾乎完成（舊，見上一節）
+
+- 管理用 worktree：`.claude/worktrees/mgr-s20`（分支 `feat/s20`）。
+- 鎖住的測試基準改成 `823ecf8`（經理照 D14 更新兩個舊測試：`test_curate_api.py` 匯出多「來源類型」「授權範圍」兩欄、`test_newsletter.py` 標示改「內部購買，僅限內部使用」）。核對指令：`git diff --diff-filter=MD --name-only 823ecf8 <分支> -- tests web` 要是空的。
+- 前端：已 merge 進 `feat/s20`（`bc9fefe`，含審查修正 `6282f47`：清單重試、瀏覽器先檢查檔案、U-08「AI 判斷相關度低」）。複審 0 high／medium；剩 6 個 low 留到 UI 改版一起修（重複錯誤訊息、換檔後舊錯誤沒清、501／503 也出現「確認沒送出」提示、狀態文字 live region、日期今天邊界沒測）。
+- 後端：分支 `worktree-agent-a17083124153cbb00`，三輪修正 `b1f4b35` → `2b05729` → `8f0f977`。修了：U-01 文件庫、分段上傳大小上限、壓縮炸彈先查、D10 每週重試失敗上傳（計入花費、每月上限算 error）、卡住的「處理中」自動清、Office／PDF 解析搬到隔離子程序（逾時、Linux 記憶體上限、JSON 回傳、清掉 key 環境變數）、Confidential 屬性壞掉改看原始文字、PDF Purview 標籤與 XMP、壓縮檔先看目錄大小。新測試檔：`test_upload_fixes.py`、`test_upload_hardening.py`、`test_upload_final.py`。第三輪的唯讀資安複審跑中；過了才 merge。
+- 部署要記得：新欄位 `reports.processing_started_at` → 伺服器先跑 `python -m mir.api migrate`；Windows 子程序只有逾時沒有記憶體上限；Agent37 代理的上傳大小與逾時不知道，部署後用約 70 MB 的檔實測（最壞約 2 分鐘）。新 503 代碼 `worker_unavailable` 要補進 API 合約。
+- 下一步：複審過 → merge 後端進 `feat/s20` → 依序 pytest（一個檔一個檔）→ Vitest → build → e2e → `verify_deploy_bundle.py --browser` → merge main → 更新 s20 計畫完成紀錄、ROADMAP、CLAUDE.md（`upload.py`、`upload_worker.py`、`process_upload.py`、`routes_uploads.py`、`config/upload.toml`、`MIR_FAKE_AI`）、桌面 `使用步驟.md` → 問使用者 push、真檔實測（約 US$0.05）、部署。
+- 可以清掉的舊 worktree（s23 的 7 個）還沒確認是否都已 merge，沒動。
+
+## 2026-12-05 s20 上傳頁：實作中（舊，見上一節）
+
+使用者說「可以 開始做」（例子、D1–D17、API 合約都確認）。執行計畫：`C:\Users\acgeddzzz\.claude\plans\idempotent-floating-axolotl-of-23d49d92-a8f8-4ba5-9791-5efa1aba8575.md`。
+
+- main（沒 push）：`ddc58b5` 文件、`771dc4b` 鎖套件版本（python-pptx 1.0.2、python-docx 1.2.0、python-multipart 0.0.34，已裝進 .venv）、之後一個計畫補充（假 AI 只跳過上傳的 501）。
+- 分支 `feat/s20`：從 main 開，merge 兩個 QA 分支，**鎖住的測試 commit `4f142da`**。`tests/test_s20_coverage.py` 在 `4f142da` 已通過（U-01～U-39 都有測試）。
+  - QA-back（`worktree-agent-a7ac55ab3550b30c4`，`a3535d7`）：pytest 176 個（`tests/test_upload.py`、`test_upload_api.py`、`upload_support.py`、`test_s20_coverage.py`、`WRITE_ROUTES`）。
+  - QA-front（`worktree-agent-a29cc545edb74c793`，`154b15d`）：Vitest 32 個、e2e `web/e2e/upload.spec.ts`、`e2e_seed.py` 加 fixtures／purge-uploads、`playwright.config.ts` 加 `MIR_FAKE_AI=1`。
+- RD-front 完成（還沒 merge）：分支 `worktree-agent-adc10011dd51c08a2`，commit `5de25c5`，只改 7 個 `web/src` 檔。Vitest 439 全過、build 過；經理已確認 `git diff 4f142da` 測試檔為空。e2e 還沒跑（要後端）。
+- RD-back 寫完但沒驗證完（還沒 merge）：分支 `worktree-agent-a17083124153cbb00`，commit `0b81e2e`。新增 `src/mir/upload.py`、`process_upload.py`、`api/routes_uploads.py`、`config/upload.toml`；改 `__main__`、`app.py`、`routes_reports.py`、`db.py`、`export.py`、`llm.py`、`newsletter.py`、`quality.py`。`test_upload_api.py` 150 過；**完整 pytest 因電腦記憶體不足被系統停掉，其他測試檔還沒跑**。worker 說測試檔沒改（經理還沒自己核對）。
+- 合併前要修（交給 RD-back，不能改鎖住的測試）：
+  1. 大小上限可繞過（自動資安檢查 MEDIUM）：沒有 Content-Length（分段傳送）時 `request.form()` 會整份收完才檢查。改成邊收邊數、超過 75 MiB＋表單餘量就 413；`request.form(max_files=1, max_fields=…)`。
+  2. 壓縮炸彈檢查太晚（自動資安檢查 MEDIUM）：`detect_kind`、`check_not_confidential` 先 `z.read()` 才跑 `check_zip_limits`。改成確認是 zip 就先檢查，讀單一項目用有上限的串流、項目太大就拒絕。
+  3. D10 漏洞：相關度「低／無關」的上傳摘要失敗後，每週排程不補（摘要只挑高、中）；補做成功後 `upload_status` 仍是 failed。
+  4. 給 security-reviewer 看：PDF 屬性檢查在主程序用 pypdf 開檔；python-docx／pptx／openpyxl 的 XML 安全設定；runner 啟動失敗回 500 `start_failed`（沒有測試）。
+- 下一步順序：
+  1. 記憶體夠時在 RD-back worktree 一個檔一個檔跑 pytest（`.venv\Scripts\python.exe -m pytest -q tests\<檔>`，PYTHONPATH=src）。
+  2. 修上面 1–3（RD-back，Sonnet，最多 5 輪）。
+  3. 經理核對兩個 RD 分支 `git diff 4f142da -- tests web/e2e web/playwright.config.ts web/src/test 'web/src/**/*.test.*'` 為空。
+  4. 唯讀 reviewer（前端、後端各一）＋ security-reviewer（後端、`MIR_FAKE_AI`）；沒有 high／medium 才 merge 進 `feat/s20`。
+  5. `feat/s20` 依序跑 pytest → Vitest → build → e2e → `verify_deploy_bundle.py --browser`；過了再 merge 進 main。
+  6. 對照表寫進 `s20_upload_plan.md`「完成紀錄」；更新 ROADMAP、CLAUDE.md（新檔、新路由、`MIR_FAKE_AI`、`config/upload.toml`）、桌面 `使用步驟.md`。
+  7. 問使用者：push、真檔實測（約 US$0.05）、部署 Agent37。
+- 電腦記憶體不足：系統停過完整 pytest 和 UI 樣張伺服器（visual companion，s20 用不到，沒重開）。
+
+## 2026-12-05 s20 上傳頁：6 個決定已定，計畫與例子等使用者確認（已確認，見上一節）
 
 - 使用者回覆 6 個決定（見 DECISIONS 2026-12-05）：支援 Excel；原始檔不留；沒有連結顯示「內部購買（無公開連結）」；必勾「確認不是 Confidential」加程式查檔名與文件屬性；可送 Claude 摘要並填授權範圍；上限 75 MB（Claude 原建議 50 MB）。
 - Claude 寫好：`docs/planning/s20_upload_plan.md`（D1–D17 小決定、和規格書不同的兩處、工作分配、估時）、`docs/features/s20_upload.feature`（U-01～U-39）。

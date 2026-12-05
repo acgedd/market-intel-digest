@@ -1,6 +1,6 @@
 # s20 上傳頁 計畫
 
-狀態：使用者 2026-12-05 確認（例子、D1–D17、API 合約），開始實作。
+狀態：2026-12-05 完成（本機，未 push、未部署），見最後「完成紀錄」。使用者 2026-12-05 確認例子、D1–D17、API 合約。
 
 開發方法：AI x BDD（CLAUDE.md「開發方法」）。例子在 `docs/features/s20_upload.feature`，每個情境有編號 U-xx。
 
@@ -120,4 +120,75 @@ pytest、Vitest、e2e 要一個跑完再跑下一個。
 
 ## 完成紀錄
 
-（完成後填：情境編號對測試的對照表、merge 的 commit、測試數字。）
+2026-12-05 完成，`feat/s20` merge 進 main（fast-forward 到 `5bb1dc7`，未 push）。
+
+過程：QA 測試鎖在 `823ecf8`（前身 `4f142da`）；RD-front `bc9fefe`；RD-back 5 輪審查修正（`b1f4b35`、`2b05729`、`8f0f977`、`2fc2bdc`、`0924192`）；merge `aaa2a9d`。merge 後第一次跑 e2e 找到 3 個問題，修在 `d86c00d`、`5bb1dc7`：
+
+1. `MIR_FAKE_AI` 的假相關度回「中」卻沒有主題 ID，相關度判斷一定失敗。改回「低」（D3：上傳的報告照樣摘要）。
+2. 上傳處理完會對所有報告重跑品質檢查，改到別篇（e2e 的假報告被標成內容不足）。使用者決定：`run_quality(only_ids=[上傳那篇])` 只寫這一篇；近似重複仍和全部報告比對；其他報告等每週流程。新增 `tests/test_quality.py::test_only_ids_changes_only_those_reports_but_compares_against_all`。
+3. 鎖住的測試改了兩處（使用者同意）：U-01 e2e 的文件庫選單接受「自動（Internal Insight）」（s21 的做法，選單裡不能有 Public source）；`tests/e2e_seed.py` 四種格式的測試檔改成不同內容（原本重疊 98–99%，後上傳的被正確標成近似重複而隱藏）。其他判斷沒放寬。
+
+測試數字（一次只跑一種）：pytest 36 個檔 2,330 passed、2 skipped（真實關鍵字檔；Linux 記憶體上限）；Vitest 459 passed；`npm audit` 0；build 成功；e2e（Chromium、WebKit）60 passed、1 skipped。WebKit 的 `curate-filters`「typing a domain…」偶爾因換頁中斷的請求失敗（s21 的舊測試，重跑 5 次 15/15 通過），記為不穩定。
+
+### 情境編號對測試
+
+| 情境 | pytest | 前端單元測試（Vitest） | e2e |
+|---|---|---|---|
+| U-01 四種格式 | test_upload_api | UploadPage、CuratePage | upload.spec（pdf、pptx、docx、xlsx） |
+| U-02 表格、備忘稿的數字 | test_upload | | |
+| U-03 詳細頁標示 | test_curate_api | ReportDetailUpload、badges | upload.spec |
+| U-04 SharePoint 連結 | | ReportDetailUpload | upload.spec |
+| U-05 不能移到 Public source | test_upload_api | | |
+| U-06 匯出 | test_upload | | |
+| U-07 電子報 | test_upload | | |
+| U-08 相關度低仍處理 | test_upload | UploadPage.fixes | |
+| U-09 檔名機密 | test_upload_api | UploadPage | |
+| U-10 屬性機密 | test_upload_api | | |
+| U-11 內文有 Confidential | test_upload_api | | |
+| U-12 沒勾確認 | test_upload_api | UploadPage | upload.spec |
+| U-13 紀錄不留機密 | test_upload_api | | |
+| U-14 必填欄位 | test_upload_api | UploadPage | upload.spec |
+| U-15 未來日期 | test_upload_api | UploadPage | |
+| U-16 授權範圍太長 | test_upload_api | UploadPage | |
+| U-17 SharePoint 網址 | test_upload_api | UploadPage | |
+| U-18 超過 75 MB | test_upload_api | UploadPage | |
+| U-19 75 MB 以內 | test_upload_api | | |
+| U-20 不支援格式 | test_upload_api | UploadPage | |
+| U-21 副檔名不符 | test_upload_api | | |
+| U-22 加密 | test_upload_api | | |
+| U-23 壓縮炸彈 | test_upload_api | | |
+| U-24 超過 300 頁 | test_upload_api | | |
+| U-25 抽不到文字 | test_upload_api | | |
+| U-26 空檔案 | test_upload_api | | |
+| U-27 重複上傳 | test_upload_api | UploadPage | |
+| U-28 奇怪檔名 | test_upload_api | | |
+| U-29 上一份處理中 | test_upload_api | UploadPage | |
+| U-30 沒有 AI key | test_upload_api | UploadPage | |
+| U-31 本月上限 | test_upload_api | UploadPage | |
+| U-32 處理途中失敗 | test_upload_api | | |
+| U-33 原檔不留 | test_upload_api | | |
+| U-34 最近上傳清單 | test_upload_api | UploadPage | upload.spec |
+| U-35 沒登入 | test_upload_api | | |
+| U-36 跨站請求 | test_upload_api | | |
+| U-37 讀不到全文 | test_upload_api | | |
+| U-38 每次都有紀錄 | test_upload_api | | |
+| U-39 選單可點 | | UploadPage、Sidebar | upload.spec |
+
+`tests/test_s20_coverage.py` 檢查每個編號都有測試。另有 RD 與審查加的資安測試：`test_upload_hardening.py`、`test_upload_fixes.py`、`test_upload_final.py`、`test_upload_round4.py`、`test_upload_round5.py`。
+
+### API 合約補充
+
+- 503 `worker_unavailable`：抽文字的子程序（`upload_worker.run_isolated`）啟動失敗。
+- `config/upload.toml`：`max_file_mb` 75、`max_unzipped_mb` 300、`form_slack_mb` 2、`max_zip_entries` 5000、`max_central_dir_kb` 5120、`max_license_chars` 500、`max_title_chars` 500、`max_publisher_chars` 200、`stale_processing_hours` 2、`isolated_timeout_seconds` 60、`isolated_max_memory_mb` 1024（只有 Linux）、`max_extracted_chars` 5,000,000、`max_office_cells` 5,000,000。
+- 新欄位 `reports.processing_started_at`（部署前 `python -m mir.api migrate`）。
+
+### 已知風險（不修）
+
+- XMP 裡用 XML 註解或標籤把字眼切開（例如 `Confi<!-- -->dential`）會漏查；只有故意造假才會發生。以後動到這段：搜尋前移除註解、PI、標籤，有 `<!DOCTYPE`／`<!ENTITY` 就拒絕。
+- 約 170 萬個空段落的 Word 會跑滿 60 秒逾時，期間其他上傳回 409。
+- Windows 的子程序沒有記憶體上限（只有逾時）；記憶體上限的測試只在 Linux 跑，還沒在 Linux 跑過。
+- 前端 6 個 low 留到 UI 改版：重複錯誤訊息、換檔後舊錯誤沒清、501／503 也出現「確認沒送出」、狀態文字 live region、日期「今天」邊界沒測。
+
+### 還沒做（要先問使用者）
+
+- push、用一份真的購買報告實測（約 US$0.05）、部署到 Agent37（先 migrate；用約 70 MB 的檔測代理的大小上限與逾時）。

@@ -25,7 +25,7 @@
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
 - s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
-- s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定；D1–D17 等確認）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`
+- s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
@@ -119,6 +119,7 @@ config/
   quality.toml            品質檢查設定（近似重複門檻、轉售與轉載網站、內容不足的字數）
   schedule.toml           s23 排程預設（時區、預設關閉、每週一 03:00、每月 AI 上限 US$10、每次搜尋與花費上限、預設主題 P1、擷取重試次數）；設定頁存的值蓋過它
   newsletter.toml         s22 電子報設定（四份 prompt 檔名、每份最多篇數、每 24 小時花費上限、本期重點點數、目標字數（給 AI）與字數上限（檢查用））
+  upload.toml             s20 上傳的上限（檔案 75 MB、解壓 300 MB、zip 筆數、授權範圍字數、子程序逾時 60 秒與記憶體上限、抽出文字上限、處理中多久算卡住）
 src/mir/
   keywords.py             讀關鍵字清單 Excel（含查詢組合規則）；s23：轉成 keywords.json（write_keyword_json）與讀回；load_pipeline_keywords() 有 MIR_KEYWORDS 就讀 JSON，否則讀 Excel
   db.py                   SQLite：reports、activity_log、s21／s22／s23 的表（app_settings、scheduled_runs 等）；log_activity()
@@ -141,7 +142,10 @@ src/mir/
   budget.py               s23：本月 AI 花費（只算 source 是 claude- 開頭的紀錄）與每月上限；llm.py 每次呼叫前檢查
   scheduler.py            s23：時間點計算、SchedulerLoop 背景執行緒、start_run、reap_stale、spawn_scheduled_run
   scheduled_run.py        s23：python -m mir scheduled-run --row N（排程或立即執行開的子程序；整條流程加重試）
-  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT、s22 電子報的兩個 PUT、s23 設定的兩個 PUT（PUT /api/settings、PUT /api/settings/run-now））
+  upload.py               s20：上傳檔案的檢查（大小、格式、Confidential 檔名與屬性、壓縮炸彈、加密、頁數）、抽文字、建報告；process_upload() 做相關度、摘要、品質檢查（只更新這一篇）
+  upload_worker.py        s20：讀不可信檔案的部分在子程序跑（run_isolated：逾時、Linux 記憶體上限、清 key、JSON 回傳）
+  process_upload.py       s20：python -m mir process-upload --id N（上傳路由開的子程序；紀錄寫 upload_process.log，先遮蔽 key）
+  api/                    階段 2 後端 API（FastAPI；寫入只有登入、登出、s21 的兩個 PUT、英文版的 PUT、s22 電子報的兩個 PUT、s23 設定的兩個 PUT（PUT /api/settings、PUT /api/settings/run-now）、s20 的 POST /api/uploads）
     config.py             讀 .env 的 API 設定並驗證（沒設帳號就不啟動）
     database.py           開報告資料庫（MIR_DB_PATH），檢查結構（缺 s21 的表要先 migrate）、拒絕 data/backups/；寫入專用 engine
     passwords.py          內建 scrypt 密碼雜湊
@@ -154,6 +158,7 @@ src/mir/
     routes_english.py     PUT /api/reports/{id}/english：第一次呼叫 Sonnet 寫英文版並存起來，之後回傳已存的
     routes_settings.py    s23：GET /api/settings、PUT /api/settings（設定與主題開關）、PUT /api/settings/run-now（立即執行一次）
     routes_newsletter.py  s22：GET /api/newsletter、PUT /api/newsletter/{key}/generate、PUT /api/newsletter/{key}（key = sales、rd、pm、ceo）
+    routes_uploads.py     s20：POST /api/uploads（multipart，唯一不是 JSON 的寫入路由）、GET /api/uploads（最近 20 筆）
     routes_web.py         正式模式（MIR_WEB_DIST）才掛：前端頁面與 /assets/（明確路由，不用 StaticFiles）
     app.py                create_app()：所有路由直接掛在 app 上（路由清單測試看得到）
     cli.py                python -m mir api／hash-password／fake-activity／migrate
@@ -170,7 +175,7 @@ web/                      階段 2 前端（React、TypeScript、Vite、Tailwind
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
   src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
-  src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、SettingsPage（s23 設定：排程、上限、主題、立即執行一次、最近執行）、BudgetBanner（超過每月上限的紅字，設定頁與即時動態頁共用）、NotOpenPage
+  src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、SettingsPage（s23 設定：排程、上限、主題、立即執行一次、最近執行）、UploadPage（s20 上傳：表單與最近上傳）、BudgetBanner（超過每月上限的紅字，設定頁與即時動態頁共用）、NotOpenPage
   src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurationPanel、ReportFilterBar、ExportButton 等
   src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
@@ -250,6 +255,8 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
 - s23 每月 AI 花費上限在 `llm.py` 每次呼叫前檢查（`budget.py`）：台灣時間每月 1 日 00:00 起算，只加總 `activity_log.source` 是 `claude-` 開頭的紀錄（步驟合計列不算，避免重複）；每月上限填 0 = 停止所有 AI 呼叫；超過回 `MonthlyBudgetExceeded`，英文版與電子報回 429。
 - s23 排程器只在 API 程序裡、`MIR_SCHEDULER=true` 才啟動（預設 false；e2e 與測試不開）。`scheduled_runs.status`：running、ok、error、interrupted（重開或程序被殺；running 超過 12 小時也當作已死）、skipped（那個時間點因前一次在跑、少 key、超過每月上限沒執行；時間點作廢，之後不補跑）。每次上限（花費、搜尋）停下來算 ok 並附註「達到每次上限，剩下的下次繼續」；達到每月上限算 error。設定剛打開或改時間時只跑之後才到的時間點；睡醒只補最近一個。
+- s20 上傳：檢查順序和錯誤代碼照 `s20_upload_plan.md` 的 API 合約，不要調換；Confidential 只由程式看檔名與文件屬性（不看內文、不問 AI），被擋下時紀錄不留檔名、屬性內容、文字。原檔不存，只存抽出的文字；讀 Office 檔與 PDF 屬性一律走 `upload_worker.run_isolated`。上傳的報告不看相關度（D3），標「內部購買，僅限內部使用」、固定 Internal Insight。上傳後的品質檢查用 `run_quality(only_ids=[那篇])`，不改其他報告。新欄位 `reports.processing_started_at`，伺服器要先 `python -m mir.api migrate`。
+- e2e 的假 AI：`MIR_FAKE_AI=1` 讓 `llm.py` 回固定結果（相關度「低」、不花錢），只在 `ANTHROPIC_API_KEY` 空、`MIR_DB_PATH` 在系統暫存資料夾、沒設 `MIR_WEB_DIST` 時才准啟動；只有上傳路由的 501 檢查視為通過。
 - s23「立即執行一次」要同時有：`MIR_SCHEDULER=true`、Tavily key、AI key、本月沒超過上限，否則 501／429；已有一次在跑回 409。排程主題只存和預設（優先級 P1）不同的開關。獨立的命令列（filter、summarize、quality、search、review）仍讀 Excel，只有 pipeline 與排程用 `MIR_KEYWORDS`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
 - 用 bash heredoc 寫 Python 時不要放反斜線（`\b` 會變成退格字元）；含正規表示式的修改用 Edit 工具。
