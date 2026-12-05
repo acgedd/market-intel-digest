@@ -115,7 +115,7 @@ test("a row that leaves the 決定 filter after a save stays faded until the pag
   await expect(row).toBeVisible();
   await adopt(row).click();
   await expect(row.getByTestId("off-filter-note")).toHaveText("已採用");
-  await expect(row).toHaveClass(/opacity-60/);
+  await expect(row).toHaveClass(/opacity-75/);
   await expect(row).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("curate-total")).toBeVisible();

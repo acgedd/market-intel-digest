@@ -29,7 +29,7 @@ import sqlite3
 import sys
 import tempfile
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +80,24 @@ NUMBER_TEXT = ("根據 2026 年調查，全球工業乙太網路交換器市場�
 CAP_FIRST = "甲公司年營收達 1,250 億元。"
 CAP_SECOND = "乙公司年出貨 3,400 台交換器。"
 CAP_TEXT = CAP_FIRST + CAP_SECOND + "其他段落與數字無關。" * 6
+
+# For web/e2e/ui-curate.spec.ts (docs/features/ui_curate.feature; checked by tests/test_e2e_seed.py).
+# - 本週新增 = 2: reports 10 and 11 are "found" in the current Taiwan week (created_at is set when the seed is made).
+# - Report 15 is 低 and has a 120-character title with no spaces (UC-12, a 375 px wide screen). Reports 16-35 are 低 too,
+#   so that 相關度 低 has two pages (24 reports, UC-11). All of them are 低: the counts of 高 and 中 reports do not change.
+TAIPEI = timezone(timedelta(hours=8))          # Taiwan has no daylight saving time
+LONG_TITLE = ("SupercalifragilisticIndustrialEthernetSwitchMarketOutlook" * 3)[:120]
+PAGING_IDS = range(16, 36)
+
+
+def found_this_week(minutes: int) -> datetime:
+    """A "found" time inside the current Taiwan week. It is the Monday of that week at 00:00 plus a few minutes, written
+    as the naive UTC time the database holds. That is inside the week when counted in Taipei time (Monday 08:00) and
+    also passes the list API's filter (created_at >= the Monday date at 00:00), so the seed is right whichever way
+    the page and the API draw the line. It can be a few hours in the future early on a Monday, which nothing checks."""
+    today = datetime.now(TAIPEI).date()
+    monday = today - timedelta(days=today.weekday())
+    return datetime(monday.year, monday.month, monday.day) + timedelta(minutes=minutes)
 
 
 def _reports() -> list[dict]:
@@ -150,10 +168,11 @@ def _reports() -> list[dict]:
              status="excluded", status_reason="社群網站排除"),
         dict(title="E2E 10 競爭者動態", keyword_id="CP-02", topic_ids="CP-02", relevance_level="中",
              category="Competitors", primary_reader="主管", source_domain="example-research.com",
-             published_at=date(2026, 8, 1), summary="競爭者推出新產品。", **full),
+             published_at=date(2026, 8, 1), summary="競爭者推出新產品。", created_at=found_this_week(1), **full),
         dict(title="E2E 11 待摘要的高相關報告", keyword_id="TE-02", topic_ids="TE-02", relevance_level="高",
              source_domain="tech-news.example.org", published_at=date(2026, 11, 1),
-             summary_pending=True, extract_status="ok", extracted_text="尚未摘要的全文。"),
+             summary_pending=True, extract_status="ok", extracted_text="尚未摘要的全文。",
+             created_at=found_this_week(2)),
         dict(title="E2E 12 還沒篩選的報告", keyword_id="TE-02", topic_ids="TE-02", relevance_level=None,
              source_domain="unfiltered.example.net", published_at=None),
         # 13 and 14 are 低, so the list counts of 高 and 中 reports stay the same
@@ -167,13 +186,23 @@ def _reports() -> list[dict]:
              category="Market Trend", source_domain="short-article.example.com",
              published_at=date(2026, 5, 4), summary="丙公司毛利為 7,777 億元。",
              extracted_text=CAP_TEXT, **full),
+        # 15 is for web/e2e/ui-curate.spec.ts (UC-12): a title that is one long word. Also 低.
+        dict(title=LONG_TITLE, keyword_id="MT-02", topic_ids="MT-02", relevance_level="低",
+             category="Market Trend", primary_reader="PM", source_domain="long-title.example.com",
+             published_at=date(2026, 5, 5), summary="標題很長的報告，用來檢查窄螢幕的版面。", **full),
     ]
+    # 16-35: 低 reports that only make 相關度 低 longer than one page (UC-11); they are older than every other report
+    rows += [dict(title=f"E2E {n} 分頁用的相關度低報告", keyword_id="MT-02", topic_ids="MT-02", relevance_level="低",
+                  category="Market Trend", source_domain="paging.example.com", published_at=date(2026, 4, 1),
+                  created_at=BASE_TIME - timedelta(hours=n))
+             for n in PAGING_IDS]
     out = []
     for i, row in enumerate(rows, 1):
         row = dict(row)
         row.setdefault("status", "summarized" if row.get("summary") else "new")
+        created = row.pop("created_at", BASE_TIME + timedelta(hours=i))
         row.update(id=i, url=f"https://{row['source_domain']}/e2e/{i}",
-                   created_at=BASE_TIME + timedelta(hours=i), updated_at=BASE_TIME + timedelta(hours=i))
+                   created_at=created, updated_at=BASE_TIME + timedelta(hours=i))
         if row.get("summary"):
             row.setdefault("summarized_at", BASE_TIME + timedelta(hours=i, minutes=5))
         out.append(row)
