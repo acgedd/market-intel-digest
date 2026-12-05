@@ -25,7 +25,8 @@
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
 - s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
-- s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`
+- s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成並部署到 Agent37，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`；真實 AI 實測證據：`docs/evidence/s20_realtest_20261205.md`
+- UI 深色改版設計文件（使用者 2026-12-05 確認，還沒寫計畫、還沒實作）：`docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
@@ -255,7 +256,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 讀者理由的禁用句清單在 `config/summarize.toml` 的 `banned_reason_phrases`；命中只重寫理由一次，仍命中記在 `reader_reason_flag`。
 - s23 每月 AI 花費上限在 `llm.py` 每次呼叫前檢查（`budget.py`）：台灣時間每月 1 日 00:00 起算，只加總 `activity_log.source` 是 `claude-` 開頭的紀錄（步驟合計列不算，避免重複）；每月上限填 0 = 停止所有 AI 呼叫；超過回 `MonthlyBudgetExceeded`，英文版與電子報回 429。
 - s23 排程器只在 API 程序裡、`MIR_SCHEDULER=true` 才啟動（預設 false；e2e 與測試不開）。`scheduled_runs.status`：running、ok、error、interrupted（重開或程序被殺；running 超過 12 小時也當作已死）、skipped（那個時間點因前一次在跑、少 key、超過每月上限沒執行；時間點作廢，之後不補跑）。每次上限（花費、搜尋）停下來算 ok 並附註「達到每次上限，剩下的下次繼續」；達到每月上限算 error。設定剛打開或改時間時只跑之後才到的時間點；睡醒只補最近一個。
-- s20 上傳：檢查順序和錯誤代碼照 `s20_upload_plan.md` 的 API 合約，不要調換；Confidential 只由程式看檔名與文件屬性（不看內文、不問 AI），被擋下時紀錄不留檔名、屬性內容、文字。原檔不存，只存抽出的文字；讀 Office 檔與 PDF 屬性一律走 `upload_worker.run_isolated`。上傳的報告不看相關度（D3），標「內部購買，僅限內部使用」、固定 Internal Insight。上傳後的品質檢查用 `run_quality(only_ids=[那篇])`，不改其他報告。新欄位 `reports.processing_started_at`，伺服器要先 `python -m mir.api migrate`。
+- s20 上傳：檢查順序和錯誤代碼照 `s20_upload_plan.md` 的 API 合約，不要調換；Confidential 只由程式看檔名與文件屬性（不看內文、不問 AI），被擋下時紀錄不留檔名、屬性內容、文字。原檔不存，只存抽出的文字；讀 Office 檔與 PDF 屬性一律走 `upload_worker.run_isolated`。上傳的報告不看相關度（D3），標「內部購買，僅限內部使用」、固定 Internal Insight；它的原文連結（詳細頁、電子報、匯出）一律是 SharePoint 連結，沒填就寫「內部購買（無公開連結）」，不用 `upload://` 網址。上傳後的品質檢查用 `run_quality(only_ids=[那篇])`，不改其他報告。新欄位 `reports.processing_started_at`，伺服器要先 `python -m mir.api migrate`。
 - e2e 的假 AI：`MIR_FAKE_AI=1` 讓 `llm.py` 回固定結果（相關度「低」、不花錢），只在 `ANTHROPIC_API_KEY` 空、`MIR_DB_PATH` 在系統暫存資料夾、沒設 `MIR_WEB_DIST` 時才准啟動；只有上傳路由的 501 檢查視為通過。
 - s23「立即執行一次」要同時有：`MIR_SCHEDULER=true`、Tavily key、AI key、本月沒超過上限，否則 501／429；已有一次在跑回 409。排程主題只存和預設（優先級 P1）不同的開關。獨立的命令列（filter、summarize、quality、search、review）仍讀 Excel，只有 pipeline 與排程用 `MIR_KEYWORDS`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。
