@@ -463,8 +463,8 @@ def pdf_with_xmp(packet: bytes, *, flate: bool = False) -> bytes:
     ('<dc:subject><rdf:Bag><rdf:li>internal</rdf:li><rdf:li>CONFIDENTIAL</rdf:li></rdf:Bag></dc:subject>', "XMP"),
     ("<pdf:Keywords>market, confidential</pdf:Keywords>", "XMP"),
     ("<dc:description><rdf:Alt><rdf:li>Confidential draft</rdf:li></rdf:Alt></dc:description>", "XMP"),
-    ("<pdfx:MSIP_Label_0123abcd_Name>Confidential</pdfx:MSIP_Label_0123abcd_Name>", "MSIP Label"),
-    ('<rdf:Description MSIP_Label_0123abcd_Name="Confidential - Internal" />', "MSIP Label"),
+    ("<pdfx:MSIP_Label_0123abcd_Name>Confidential</pdfx:MSIP_Label_0123abcd_Name>", "XMP"),  # user decision 2026-12-05: whole-text XMP scan
+    ('<rdf:Description MSIP_Label_0123abcd_Name="Confidential - Internal" />', "XMP"),  # user decision 2026-12-05: whole-text XMP scan
 ], ids=["title", "title-cjk", "subject", "keywords", "description", "msip-element", "msip-attribute"])
 def test_f9_confidential_in_xmp_is_found(inner, label):
     assert upload_worker.pdf_confidential_property(pdf_with_xmp(xmp(inner).encode("utf-8"))) == label
