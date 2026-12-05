@@ -1,0 +1,123 @@
+# s20 上傳頁 計畫
+
+狀態：使用者 2026-12-05 確認（例子、D1–D17、API 合約），開始實作。
+
+開發方法：AI x BDD（CLAUDE.md「開發方法」）。例子在 `docs/features/s20_upload.feature`，每個情境有編號 U-xx。
+
+## 目標
+
+整理人在「上傳」頁上傳公司內部購買的產業報告（PDF、PowerPoint、Word、Excel）。系統取出文字，像自動蒐集的報告一樣做相關度判斷、摘要、分類、讀者建議，然後出現在「挑選與歸類」。這類報告在每個地方都標「內部購買，僅限內部使用」，文件庫固定是 Internal Insight。
+
+完成標準（PROMPTS s20）：上傳後出現在報告清單；Confidential 的測試通過。
+
+## 規格來源
+
+- 需求規格書第 4.1 節「手動加入內部購買報告」、第 4.4 節「內部購買報告的特別處理」、第 4.5 節「內部購買報告在電子報中的處理」。
+- 路線圖 v2 第 7 節「上傳」列；PROMPTS s20。
+- 硬性規則 1、2、3、8。
+
+## 使用者的決定（2026-12-05）
+
+1. 支援 Excel（規格書有寫，路線圖原本沒寫）。
+2. 原始檔不留：只取出文字送去摘要，原始檔處理完馬上刪。原始檔由 client 自己放 SharePoint。
+3. 沒有原文連結：顯示「內部購買（無公開連結）」；上傳時可以選填 SharePoint 連結。
+4. 擋 Confidential：表單一定要勾「確認不是 Confidential」。另外由程式（不是 AI）檢查檔名和文件屬性，有 Confidential 或「機密」就拒絕，內容不存、不記錄。
+5. 購買的報告可以送 Claude 摘要。上傳時要填授權範圍。報告自動標「僅限內部」、歸 Internal Insight，電子報上加標示。
+6. 檔案大小上限 75 MB；PDF 沿用 300 頁上限。
+
+## 和規格書不一樣的地方
+
+| 規格書 | 這次的做法 | 原因 |
+|---|---|---|
+| 4.4「內部購買報告的原始檔案一律保存」 | 系統不存原檔，原檔由 client 放在 SharePoint | 決定 2。SharePoint 本來就是 client 手動上傳（DECISIONS 2026-11-11），所以原檔還是有保存，只是存在 SharePoint |
+| 4.5「不得附上可轉寄給外部的連結」 | 電子報只放 SharePoint 連結（要有權限才打得開）；沒填就寫「內部購買（無公開連結）」 | SharePoint 連結要登入公司帳號才能打開，不算對外連結 |
+
+## Claude 的建議（小決定，請使用者確認或修改）
+
+| # | 選擇 | 建議 | 原因 |
+|---|---|---|---|
+| D1 | 上傳後怎麼處理 | 存好文字就回應「處理中」，摘要在背景跑（和「立即執行一次」一樣開子程序）。上傳頁下方列出最近上傳，處理中時每 5 秒更新 | 摘要要 30–60 秒，網頁不能一直等 |
+| D2 | 同時處理幾份 | 一次一份；有一份還在處理時再上傳，回「上一份還在處理，請稍候」 | 簡單，也不會同時花很多錢 |
+| D3 | AI 判斷相關度「低」 | 仍然摘要，也可以放進電子報；畫面標出「AI 判斷相關度低」 | client 特地上傳，代表他覺得有用；相關度只當參考 |
+| D4 | 發布日期 | 必填、不能是未來；不因為太舊而排除 | 同 D3 |
+| D5 | 同一份檔案上傳兩次 | 檔案內容完全相同就拒絕，告訴是哪一篇（#編號）；文字很像但檔案不同的，照現有「近似重複」規則標記 | 避免重複花錢 |
+| D6 | 不收的檔案 | 舊格式 .doc、.ppt、.xls（提示「請另存成 .docx、.pptx、.xlsx」）；含巨集的 .docm、.pptm、.xlsm；有密碼或加密的檔；副檔名和內容不符的檔 | 安全，也避免解析失敗 |
+| D7 | 各格式讀哪些文字 | PowerPoint：投影片文字、表格、備忘稿；Word：內文、表格、頁首頁尾；Excel：看得到的工作表的儲存格值（不讀隱藏工作表、公式算式） | 數字檢查需要表格裡的數字 |
+| D8 | 抽不到文字 | 少於 200 字（例如掃描成圖片的 PDF）就拒絕，說明「目前不支援掃描檔」 | 沿用 `extract.toml` 的 `min_text_chars`；不做 OCR |
+| D9 | 上傳前的檢查 | 伺服器要有 AI key、本月沒超過 AI 上限，否則拒絕上傳、什麼都不存 | 不會留下一篇永遠沒摘要的報告；不需要 `MIR_SCHEDULER` |
+| D10 | 處理途中失敗 | 報告留著，標「待摘要」，上傳清單和即時動態顯示失敗原因；下次每週排程自動補做 | 硬性規則 8；不用多做「重試」按鈕 |
+| D11 | 文件屬性檢查哪些欄位 | Office：標題、主旨、關鍵字、類別、註解、自訂屬性、敏感度標籤（MSIP_Label）名稱；PDF：Title、Subject、Keywords。大小寫不分，找「confidential」和「機密」（「極機密」也算） | 不讀內文：很多購買報告每頁頁尾都有「Confidential」字樣，讀內文會全部擋掉 |
+| D12 | 被擋下時說什麼 | 告訴是「檔名」還是「文件屬性（哪個欄位）」，不顯示內容；動態紀錄只記「拒絕：標示機密」，不記檔名 | 使用者知道怎麼處理；紀錄不留機密資訊 |
+| D13 | 授權範圍、SharePoint 連結 | 授權範圍必填，文字，最多 500 字。SharePoint 連結選填，只接受 `https://` 而且網域是 `sharepoint.com` | 授權範圍是規格書要的；限定網域避免放成公開連結 |
+| D14 | 標示文字 | 挑選頁、詳細頁、匯出、電子報一律「內部購買，僅限內部使用」（現在電子報寫「僅限內部使用」，改成這個）；匯出的 .md 檔名前面加「[內部購買]」；metadata.csv 加「來源類型」「授權範圍」兩欄 | 規格書 4.4、4.5 |
+| D15 | 存什麼 | 取出的文字存資料庫（數字檢查和原文對照要用），API 不回傳全文，匯出不含全文（和現在一樣）。原檔只在記憶體和暫存檔，處理完（不論成功失敗）立刻刪 | 決定 2 |
+| D16 | 上傳 API 的格式 | 用 multipart 表單（新增套件 `python-multipart`，鎖版本）。這是第一個不是 JSON 的寫入路由；其他檢查照舊（登入、同源、`X-MIR-Request`、寫入鎖、動態紀錄） | 標準做法；只有這條路由例外 |
+| D17 | Office 檔的炸彈防護 | .docx、.pptx、.xlsx 其實是 zip：解壓後總大小上限 300 MB、檔案數上限 5,000，超過就拒絕；XML 用安全的解析方式 | 小檔解壓成幾 GB 會把伺服器弄掛 |
+
+## 架構
+
+- 後端：
+  - 新模組 `src/mir/upload.py`：檢查檔案（大小、格式、Confidential、炸彈）、抽文字（PDF 用現有的 `parse_pdf_isolated`；新增 `python-pptx`、`python-docx`；Excel 用已有的 `openpyxl`）、建報告。
+  - 報告欄位：`source_type = "upload"`，`url = "upload://<內容雜湊>"`（`url` 欄位必須唯一），`internal_only = true`，`library = "Internal Insight"`。新增可為空的欄位 `license_scope`（授權範圍）、`sharepoint_url`、`upload_status`、`upload_error`。
+  - 背景處理：新命令 `python -m mir process-upload --id N`（子程序），跑相關度判斷、摘要、品質檢查，每一步寫動態紀錄。
+  - 新路由：`POST /api/uploads`（multipart）、`GET /api/uploads`（最近上傳與狀態）。`tests/test_api.py` 的寫入路由清單要更新。
+  - `newsletter_eligible()`：上傳的報告不看相關度（D3）。標示文字改成 D14。
+  - 匯出：檔名前綴與兩個新欄位（D14）。
+  - 要確認：每週排程補摘要時，也會補做上傳報告還沒做的相關度判斷（D10）。
+- 前端：
+  - 選單「上傳」改成可以點；新頁 `UploadPage`：表單（檔案、標題、發布單位、發布日期、授權範圍、SharePoint 連結、確認不是 Confidential）、最近上傳清單。
+  - 詳細頁：來源類型「內部購買」、授權範圍；沒有連結時顯示「內部購買（無公開連結）」。
+  - 挑選頁標籤從「僅限內部使用」改成「內部購買，僅限內部使用」。
+- 部署：新套件要加進 `requirements.txt` 並鎖版本；`pip-audit` 檢查。Agent37 前面的代理可能有上傳大小上限（不知道），部署後用約 70 MB 的檔案實測一次。
+
+## API 合約（經理定，2026-12-05 使用者核准；worker 不能改）
+
+- `POST /api/uploads`（multipart/form-data）。欄位：`file`、`title`、`publisher`、`published_at`（`YYYY-MM-DD`）、`license_scope`、`sharepoint_url`（選填）、`confirm_not_confidential`（值為 `"true"`）。
+  - 依序 `require_session`、`require_same_origin`（含 `X-MIR-Request: 1`）。不套 `require_json`（全站唯一例外，只有這條）。
+  - 成功：202 `{"id": <report_id>, "upload_status": "processing"}`。
+  - 錯誤一律 `{"detail": "<中文訊息>", "code": "<代碼>"}`：
+    - 413 `too_large`
+    - 415 `unsupported_type`、`old_format`、`macro`、`type_mismatch`
+    - 422 `missing_field`、`invalid_field`、`future_date`、`not_confirmed`、`bad_sharepoint_url`、`confidential_filename`、`confidential_property`、`encrypted`、`bad_structure`、`too_many_pages`、`no_text`、`empty`
+    - 409 `duplicate`（另帶 `"report_id": <int>`）、`busy`
+    - 429 `monthly_budget`
+    - 501 `no_ai_key`
+  - 檢查順序：登入 → 同源 → AI key（501）→ 每月上限（429）→ 是否有處理中（409 busy）→ 表單欄位與勾選（422）→ 大小（413，串流讀取，超過就停）→ 副檔名與內容（415）→ Confidential 檔名、屬性（422）→ 結構、加密、頁數、文字（422）→ 重複（409）→ 建報告、開背景處理（202）。
+  - 被 Confidential 擋下：不建報告、不存內容；動態紀錄只寫「拒絕：標示機密」（不含檔名、屬性內容）。
+- `GET /api/uploads`（要登入）：最近 20 筆上傳，新的在前。`{"items": [{"id", "title", "uploaded_at", "upload_status", "upload_error"}]}`；`upload_status` 為 `processing`、`done`、`failed`；`uploaded_at` 用 `iso_utc`。
+- 報告詳細（`/api/reports/{id}`）與挑選清單每篇多回傳 `source_type`、`license_scope`、`sharepoint_url`。標示文字統一「內部購買，僅限內部使用」。
+- 報告欄位：`source_type = "upload"`、`url = "upload://<sha256>"`、`content_hash` = 原檔 sha256、`internal_only = true`、`library = "Internal Insight"`；新增可為空的欄位 `license_scope`、`sharepoint_url`、`upload_status`、`upload_error`、`uploaded_at`。
+- 背景處理：`python -m mir process-upload --id N` 子程序（相關度判斷 → 摘要 → 品質檢查，每步寫動態紀錄）。API 透過 `app.state` 上可替換的 runner 啟動；pytest 換成同步執行並用 FakeClient。
+- e2e 的假 AI：環境變數 `MIR_FAKE_AI=1` 讓 `llm.py` 回固定的假結果。必須同時符合：`ANTHROPIC_API_KEY` 是空的、`MIR_DB_PATH` 在系統暫存資料夾、沒有設 `MIR_WEB_DIST`（不是正式模式）；不符合就拒絕啟動並說明原因。`MIR_FAKE_AI` 時 AI key 檢查（501）視為通過。
+
+## 工作分配（使用者確認後）
+
+照 CLAUDE.md 硬性規則 9：經理 Claude 只分配、審查、merge；worker 用 Sonnet，各自在 worktree；最多同時 3 個。
+
+| 步驟 | 誰 | 做什麼 | 估時 |
+|---|---|---|---|
+| 1 | 經理 | 使用者確認例子與 D1–D17 | 等使用者 |
+| 2 | QA worker | 照 `.feature` 寫測試：pytest（API 層，資安與邊界）、Playwright e2e（主要流程）；測試名稱帶 U-xx；另寫「每個編號都有測試」的檢查。寫完應全部失敗，經理確認後鎖住 | 半天到一天 |
+| 3 | RD worker（後端） | `upload.py`、路由、背景處理、資料庫欄位、電子報與匯出改動，直到後端測試全過（最多 5 輪） | 一天 |
+| 4 | RD worker（前端） | 上傳頁、選單、詳細頁與標籤，直到 Vitest 與 e2e 全過（最多 5 輪） | 半天到一天 |
+| 5 | reviewer、security-reviewer | 唯讀審查；用 `git diff` 確認 QA 的測試檔沒被改 | 半天 |
+| 6 | 經理 | 情境編號對測試的對照表寫進本文件最後；更新 STATUS、ROADMAP | 一小時 |
+| 7 | 使用者同意後 | 用一份真的購買報告實測（約 US$0.05）；部署到 Agent37（連線前先問） | 半天 |
+
+pytest、Vitest、e2e 要一個跑完再跑下一個。
+
+## 花費
+
+- 開發與測試：不花錢（測試用假檔案與假 AI client；e2e 的 AI key 強制為空）。
+- 實測：一份真檔約 US$0.05，先問使用者。
+
+## 不做
+
+- OCR（掃描成圖片的 PDF）。
+- 系統自動上傳到 SharePoint（DECISIONS 2026-11-11：client 手動上傳）。
+- Confidential 的特別報告通知（規格書 4.5，不在 s20）。
+- 刪除已上傳的報告（報告一律不刪，和自動蒐集的一樣）。
+
+## 完成紀錄
+
+（完成後填：情境編號對測試的對照表、merge 的 commit、測試數字。）

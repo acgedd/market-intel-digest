@@ -1,6 +1,6 @@
 # 目前進度
 
-最後更新：2026-12-05（UI 深色改版設計大致決定，規範寫進 CLAUDE.md；s20 上傳頁仍等 6 個決定）
+最後更新：2026-12-05（s20 上傳頁 6 個決定已定，計畫與 Gherkin 例子等使用者確認；UI 深色改版設計已定，排在功能之後）
 
 ## 2026-12-05 UI 深色改版（設計已定大半，還沒寫程式）
 
@@ -29,7 +29,14 @@
 - 原訂下一步：Claude 寫設計文件 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md` 給使用者確認 → 寫計畫（含時間、會不會花錢）→ 使用者同意才開始寫程式。
 - 另外安裝了 diagram-design skill（`~/.claude/skills/diagram-design/`，v2.6.192，MIT），裝前讀過說明與腳本；可用於投稿簡報（s31）的架構圖與流程圖。
 
-## 2026-12-05 下一步：s20 上傳頁（AI x BDD，還沒開始）
+## 2026-12-05 s20 上傳頁：6 個決定已定，計畫與例子等使用者確認
+
+- 使用者回覆 6 個決定（見 DECISIONS 2026-12-05）：支援 Excel；原始檔不留；沒有連結顯示「內部購買（無公開連結）」；必勾「確認不是 Confidential」加程式查檔名與文件屬性；可送 Claude 摘要並填授權範圍；上限 75 MB（Claude 原建議 50 MB）。
+- Claude 寫好：`docs/planning/s20_upload_plan.md`（D1–D17 小決定、和規格書不同的兩處、工作分配、估時）、`docs/features/s20_upload.feature`（U-01～U-39）。
+- 下一步：使用者看例子和 D1–D17，確認或修改 → Claude 開 QA worker 寫測試（先全部失敗、鎖住）→ RD worker 後端、前端 → reviewer、security-reviewer → 實測與部署前先問。
+- 要特別請使用者看的：D3（相關度「低」仍摘要、可進電子報）、D11（只查檔名與文件屬性，不讀內文，因為購買報告頁尾常有 Confidential）、D13（SharePoint 連結只收 sharepoint.com）。
+
+## 2026-12-05 （舊）s20 上傳頁開始前的 6 個問題
 
 - 使用者決定先做 s20，開發方法改用 AI x BDD（寫進 CLAUDE.md「開發方法」一節）：先寫 Gherkin 例子給使用者確認 → QA worker 寫測試（先全部失敗、鎖住）→ RD worker 寫程式直到全過（最多 5 輪）→ reviewer 與 security-reviewer 審過才 merge。
 - 和現在做法比的好處：驗收標準由使用者看例子確認；測試由另一個 worker 先寫，寫程式的 worker 不能改；「完成」有客觀標準；情境對測試的對照表可直接當 s27 驗收與投稿證據。限制：前面多花約半天；例子漏掉的情況 AI 也會漏；摘要、電子報品質不適用（用評估集）。
