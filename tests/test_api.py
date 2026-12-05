@@ -800,6 +800,30 @@ def test_report_filters(authed, reports, query, expected):
     assert ids(authed, query) == expected
 
 
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+def test_found_date_filter_uses_taipei_days(authed, app, path):
+    """The dashboard shows dates in Taipei time (UTC+8), so 找到日期 days start at 16:00 UTC the day before.
+    A report found Monday 03:00 Taipei (Sunday 19:00 UTC, when the weekly schedule runs) belongs to Monday."""
+    from datetime import datetime as dt
+    e = app.state.engine
+    add_report(e, 1, relevance_level="高", created_at=dt(2026, 12, 6, 19, 0))     # Taipei Monday 12-07 03:00
+    add_report(e, 2, relevance_level="高", created_at=dt(2026, 12, 6, 15, 59))    # Taipei Sunday 12-06 23:59
+    add_report(e, 3, relevance_level="高", created_at=dt(2026, 12, 6, 16, 0))     # Taipei Monday 12-07 00:00
+
+    def found(query: str) -> list[int]:
+        r = authed.get(f"{path}?date_field=found&{query}")
+        assert r.status_code == 200, r.text
+        return sorted(x["id"] for x in r.json()["items"])
+
+    assert found("date_from=2026-12-07") == [1, 3]                  # from Monday: the 03:00 report is in
+    assert found("date_to=2026-12-06") == [2]                       # up to Sunday: it is not
+    assert found("date_from=2026-12-06&date_to=2026-12-06") == [2]
+    assert found("date_from=2026-12-07&date_to=2026-12-07") == [1, 3]
+    assert found("date_from=2026-12-06&date_to=2026-12-07") == [1, 2, 3]
+    # the published-date filter is not touched
+    assert authed.get(f"{path}?date_from=2026-12-07").json()["total"] == 0
+
+
 def test_report_paging(authed, reports):
     """15."""
     pages = [authed.get(f"/api/reports?page_size=3&page={p}").json() for p in (1, 2, 3)]
