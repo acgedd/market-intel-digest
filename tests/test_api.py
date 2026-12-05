@@ -31,7 +31,8 @@ WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
                 ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification"),
                 ("PUT", "/api/reports/{report_id}/english"),
                 ("PUT", "/api/newsletter/{reader_key}/generate"), ("PUT", "/api/newsletter/{reader_key}"),
-                ("PUT", "/api/settings"), ("PUT", "/api/settings/run-now")}
+                ("PUT", "/api/settings"), ("PUT", "/api/settings/run-now"),
+                ("POST", "/api/uploads")}
 
 TEST_USER = "client"
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -680,7 +681,7 @@ def test_docs_can_be_switched_off(mir_db, tmp_path, clock, sleeps):
 
 
 def test_only_known_routes_write(app):
-    """27. Login, logout, the s21 curation writes, the English summary, the s22 newsletter and the s23 settings; any other write route fails here."""
+    """27. Login, logout, the s21 curation writes, the English summary, the s22 newsletter, the s23 settings and the s20 upload; any other write route fails here."""
     writes = {(m, p) for m, p in get_routes(app) if m not in ("GET", "HEAD")}
     assert writes == WRITE_ROUTES
 
