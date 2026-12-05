@@ -43,6 +43,8 @@ describe("notices", () => {
     expect(notices).toHaveLength(2);
     expect(notices[0]).toHaveTextContent("報告 #3 儲存失敗：不行");
     expect(notices[1]).toHaveTextContent("報告 #4 儲存失敗：壞了");
+    // the failed-save notice uses the danger colours of the theme
+    expect(notices[0]).toHaveClass("text-danger", "bg-danger-base/20");
     await userEvent.click(within(notices[0]).getByRole("button", { name: "關閉報告 #3 的通知" }));
     expect(screen.getAllByTestId("app-notice")).toHaveLength(1);
     expect(screen.getByTestId("app-notice")).toHaveTextContent("報告 #4");
