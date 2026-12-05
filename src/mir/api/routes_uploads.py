@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException
 
 from mir import llm, upload
 from mir.api.database import write_session
@@ -30,7 +31,7 @@ from mir.db import PROJECT_ROOT, Report, log_activity, redact
 from mir.upload import UploadError
 
 LIST_LIMIT = 20
-FORM_SLACK_BYTES = 2 * upload.MIB          # multipart overhead and the text fields
+FORM_MAX_FIELDS = 12                       # the real form has 6 text fields; one file only
 BUSY_MESSAGE = "上一份還在處理，請稍候"
 STEP = "upload"
 
@@ -51,6 +52,26 @@ def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = Non
                                 cwd=PROJECT_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, **detach)
     return proc.pid
+
+
+class _BodyTooLarge(Exception):
+    """Raised from the receive wrapper as soon as the streamed body passes the limit."""
+
+
+def _counting_receive(receive, limit: int):
+    """Wrap the ASGI receive: count body bytes as they arrive (works without Content-Length, e.g. chunked)."""
+    total = 0
+
+    async def wrapped():
+        nonlocal total
+        message = await receive()
+        if message.get("type") == "http.request":
+            total += len(message.get("body", b""))
+            if total > limit:
+                raise _BodyTooLarge
+        return message
+
+    return wrapped
 
 
 def _error(exc: UploadError) -> JSONResponse:
@@ -100,8 +121,8 @@ def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
         raise UploadError(422, "empty", "檔案是空的")
     ext = upload.file_extension(filename)
     upload.check_extension(ext)
-    kind = upload.detect_kind(data, ext)
-    upload.check_not_confidential(filename, data, kind)
+    kind = upload.detect_kind(data, ext, settings)
+    upload.check_not_confidential(filename, data, kind, settings)
     text = upload.check_structure_and_text(data, ext, kind, settings)
     sha = upload.content_hash(data)
     report = upload.new_report(sha=sha, text=text, title=fields["title"], publisher=fields["publisher"],
@@ -125,9 +146,17 @@ async def create_upload(request: Request):
     try:
         await run_in_threadpool(_precheck, app)
         declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > settings.max_file_bytes + FORM_SLACK_BYTES:
-            raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
-        form = await request.form()
+        too_large = UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
+        if declared.isdigit() and int(declared) > settings.max_body_bytes:
+            raise too_large
+        # a second Request over the same scope, whose receive counts bytes while the form is parsed
+        counted = Request(request.scope, _counting_receive(request.receive, settings.max_body_bytes))
+        try:
+            form = await counted.form(max_files=1, max_fields=FORM_MAX_FIELDS)
+        except _BodyTooLarge:
+            raise too_large from None
+        except HTTPException:                                          # too many parts, malformed multipart
+            raise UploadError(400, "bad_form", "表單格式不正確") from None
         fields = _fields(form, settings)
         file: UploadFile = fields["file"]
         data = await file.read(settings.max_file_bytes + 1)          # one byte over the limit is enough to refuse

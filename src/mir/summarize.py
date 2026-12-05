@@ -697,6 +697,7 @@ def main_topic_id(r: Report) -> str | None:
 
 
 COMPETITOR_CATEGORY = "Key Competitor"
+INTERNAL_LIBRARY = "Internal Insight"   # internal_only reports (s20 uploads) never leave this library
 
 
 def sharepoint_category(topic_id: str | None, config: KeywordConfig,
@@ -902,8 +903,9 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.readers = json.dumps([x.model_dump() for x in out.readers], ensure_ascii=False)
         r.primary_reader = getattr(out, "primary_reader", None)
         r.reader_reason_flag = row.reason_flag
-        r.library, r.category, r.subcategory, r.category_note = (cat.library, cat.subfolder,
-                                                                  cat.subcategory, cat.note)
+        r.library, r.category, r.subcategory, r.category_note = (
+            INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
+            cat.subcategory, cat.note)
         r.summary_basis = row.basis
         r.summary_check = row.check
         r.summary_check_note = "；".join(row.problems) or None
@@ -1075,7 +1077,9 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
             r.status = "new"
             r.summary = r.key_points = r.cited_numbers = r.readers = None
             r.primary_reader = r.reader_reason_flag = None
-            r.category = r.subcategory = r.library = r.category_note = None
+            r.category = r.subcategory = r.category_note = None
+            if not r.internal_only:
+                r.library = None
             r.summary_basis = r.summary_check = r.summary_check_note = None
             r.summary_prompt_version = r.summarized_at = r.summary_error = None
             clear_english(r)

@@ -40,7 +40,7 @@ from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
-from mir.summarize import (OUTPUT_SPECS, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
+from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
                            SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
                            main_topic_id, report_input, select_key_numbers, sharepoint_category,
                            summary_subject_texts)
@@ -226,8 +226,9 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
             if cat.subfolder != r.category:
                 s.recategorized.append((r.id, r.category or "-", cat.subfolder or "-"))
                 notes.append(f"category {r.category} -> {cat.subfolder}")
-            r.library, r.category, r.subcategory, r.category_note = (cat.library, cat.subfolder,
-                                                                      cat.subcategory, cat.note)
+            r.library, r.category, r.subcategory, r.category_note = (
+                INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
+                cat.subcategory, cat.note)
             # 4. 內容不足
             snippet_only = r.summary_basis == BASIS_SNIPPET_ONLY
             short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars

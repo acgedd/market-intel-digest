@@ -45,6 +45,7 @@ from mir.quality import run_quality
 from mir.search import pick_topics, run_search
 from mir.settings import load_summarize_settings
 from mir.summarize import mark_summary_pending, pick_summary_sample, summarize_reports
+from mir.upload import retry_failed_uploads
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
@@ -236,6 +237,15 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
                 s.steps.append(skipped)
                 _log_step(skipped, s.run_id, engine)
             break
+
+    # D10: the weekly run also retries failed uploads (any relevance level). Skipped when an earlier step
+    # stopped for an error or a cap, so a stopped run does not spend more.
+    capped = max_cost is not None and spent() >= max_cost
+    if not any(x.error for x in s.steps) and not capped:
+        retry = retry_failed_uploads(engine, state.get("config") or config_in, llm_client, run_id=s.run_id,
+                                     echo=echo)
+        if retry.found:
+            s.steps.append(StepResult("重試失敗的上傳", count=retry.found, detail=retry.detail))
 
     log_activity(STEP_RUN, run_id=s.run_id, result_count=len(new_ids), cost_usd=s.cost_usd or None,
                  reason=(" | ".join(f"{x.name}: {x.count}, failed {x.failed}" for x in s.steps)
