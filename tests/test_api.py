@@ -945,6 +945,35 @@ def test_article_without_any_sentence_end_is_not_returned_whole(authed, app):
     assert "述述述" not in r.text
 
 
+UPLOAD_SHAREPOINT = "對照省略：請看 SharePoint 上的原檔"
+UPLOAD_NO_PUBLIC = "對照省略：內部購買報告，沒有公開原文"
+
+
+@pytest.mark.parametrize("fields, expected", [
+    (dict(source_type="upload", sharepoint_url="https://contoso.sharepoint.com/sites/r/a.pdf"), UPLOAD_SHAREPOINT),
+    (dict(source_type="upload", sharepoint_url=None), UPLOAD_NO_PUBLIC),
+    (dict(source_type="upload", sharepoint_url=""), UPLOAD_NO_PUBLIC),
+    (dict(source_type="search"), OMITTED),
+    (dict(source_type=None), OMITTED),
+], ids=["upload with link", "upload no link", "upload empty link", "collected", "no source type"])
+def test_omitted_reason_depends_on_where_the_report_came_from(authed, app, fields, expected):
+    """omit-wording: an uploaded report has no public original, so its reason points to SharePoint or says so."""
+    article_report(app, "公司營收達1,250億元" + "述" * 220, "營收 1,250 億元", **fields)
+    [evidence] = authed.get("/api/reports/1").json()["number_evidence"]
+    assert evidence["omitted"] is True and evidence["omitted_reason"] == expected
+
+
+def test_omitted_reason_of_quote_items_follows_the_same_rule(authed, app):
+    """cited_numbers / key_numbers quotes that are left out use the same helper as the evidence table."""
+    quote = "營收達1,250億元" + "述" * 300
+    article_report(app, "營收達1,250億元。" + "結語" * 60 + "。", "營收 1,250 億元", source_type="upload",
+                   sharepoint_url=None, cited_numbers=_json([{"number": "1,250", "quote": quote}]),
+                   key_numbers=_json([{"value": "1,250 億元", "quote": "x" * 2500}]))
+    body = authed.get("/api/reports/1").json()
+    reasons = {i["omitted_reason"] for i in body["cited_numbers"] + body["key_numbers"] if i["omitted"]}
+    assert reasons == {UPLOAD_NO_PUBLIC}
+
+
 @pytest.mark.parametrize("sentences, limit", [(70, 1260), (400, 2000)], ids=["30 percent", "2000 characters"])
 def test_evidence_total_is_capped(authed, app, sentences, limit):
     """A number in every sentence: together they would be the whole article."""
