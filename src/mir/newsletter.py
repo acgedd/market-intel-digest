@@ -52,7 +52,8 @@ READER_KEYS = {"sales": "業務", "rd": "研發", "pm": "PM", "ceo": "主管"}
 READER_TITLES = {"業務": "業務", "研發": "研發（R&D）", "PM": "產品經理（PM）", "主管": "高階主管"}
 KEY_OF_READER = {name: key for key, name in READER_KEYS.items()}
 SNIPPET_LABEL = "僅依搜尋摘要"
-INTERNAL_LABEL = "僅限內部使用"
+INTERNAL_LABEL = "內部購買，僅限內部使用"
+UPLOAD_NO_LINK = "內部購買（無公開連結）"
 EMPTY_NOTE = "本期沒有適合這類讀者的採用報告。"
 NOT_MARKED = "未標示"
 NO_LINK_NOTE = "原文連結：網址不是 http/https，未附連結"
@@ -252,9 +253,13 @@ def render_markdown(reader: str, issue_date: date, highlights: list[str],
         labels = _labels(report)
         if labels:
             blocks.append(f"標示：{labels}")
-        link = report_link(report)
-        blocks += [f"**為什麼要看：**{_line(why)}", _line(summary),
-                   f"[原文連結]({link})" if link else NO_LINK_NOTE]
+        if report.source_type == "upload":                # internal purchase: only a SharePoint link, never upload://
+            link = safe_link(report.sharepoint_url)
+            tail = f"[原文連結]({link})" if link else UPLOAD_NO_LINK
+        else:
+            link = report_link(report)
+            tail = f"[原文連結]({link})" if link else NO_LINK_NOTE
+        blocks += [f"**為什麼要看：**{_line(why)}", _line(summary), tail]
     return "\n\n".join(blocks) + "\n"
 
 

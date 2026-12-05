@@ -11,8 +11,12 @@ Run `python -m mir.llm` for a minimal Haiku call that checks the API key.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,9 +72,60 @@ class LLMResult:
 _client: anthropic.Anthropic | None = None
 
 
+FAKE_VERDICT = json.dumps({"relevance": "中", "reason": "fake AI（測試用）", "topic_ids": [],
+                           "product_lines": [], "report_type": "研究報告"}, ensure_ascii=False)
+FAKE_SUMMARY = json.dumps({
+    "summary": "這是測試用假 AI 產生的摘要，不含任何資料型數字。",
+    "key_points": ["測試重點一", "測試重點二", "測試重點三"],
+    "cited_numbers": [],
+    "readers": [{"reader": "業務", "score": 1, "reason": "測試用理由"},
+                {"reader": "研發", "score": 3, "reason": "測試用理由"},
+                {"reader": "PM", "score": 1, "reason": "測試用理由"},
+                {"reader": "主管", "score": 1, "reason": "測試用理由"}],
+    "primary_reader": "研發"}, ensure_ascii=False)
+
+
+class _FakeMessages:
+    def __init__(self, text: str):
+        self._text = text
+
+    def create(self, **_kwargs):
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=self._text)], model=None, stop_reason="end_turn",
+            stop_details=None, usage=SimpleNamespace(input_tokens=0, output_tokens=0, cache_read_input_tokens=0,
+                                                     cache_creation_input_tokens=0))
+
+
+class FakeAIClient:
+    """MIR_FAKE_AI=1 (end-to-end tests only): canned valid answers, cost 0, no network."""
+
+    def __init__(self):
+        self.messages = _FakeMessages(FAKE_VERDICT)
+        self.beta = SimpleNamespace(messages=_FakeMessages(FAKE_SUMMARY))
+
+
+def fake_ai_enabled() -> bool:
+    return os.environ.get("MIR_FAKE_AI", "").strip() == "1"
+
+
+def _check_fake_ai_allowed() -> None:
+    """The fake AI may only run against a throw-away database in the OS temp folder, never with a real key."""
+    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        raise LLMError("MIR_FAKE_AI=1 不能和 ANTHROPIC_API_KEY 一起用：請清空 ANTHROPIC_API_KEY")
+    raw = os.environ.get("MIR_DB_PATH", "").strip()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if not raw or not Path(raw).resolve().is_relative_to(temp):
+        raise LLMError("MIR_FAKE_AI=1 只能用在系統暫存資料夾裡的資料庫：請把 MIR_DB_PATH 設到暫存資料夾")
+    if os.environ.get("MIR_WEB_DIST", "").strip():
+        raise LLMError("MIR_FAKE_AI=1 不能用在正式模式：請不要設定 MIR_WEB_DIST")
+
+
 def get_client() -> anthropic.Anthropic:
     """Lazily build the client. The key comes from .env and is never printed."""
     global _client
+    if fake_ai_enabled():
+        _check_fake_ai_allowed()
+        return FakeAIClient()           # type: ignore[return-value]
     if _client is None:
         load_dotenv(PROJECT_ROOT / ".env")
         _client = anthropic.Anthropic()

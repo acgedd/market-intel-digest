@@ -23,10 +23,11 @@ from sqlalchemy import Engine, create_engine
 from starlette.concurrency import run_in_threadpool
 
 from mir.api import (routes_activity, routes_auth, routes_curate, routes_english, routes_newsletter, routes_reports,
-                     routes_settings, routes_web)
+                     routes_settings, routes_uploads, routes_web)
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
+from mir import upload
 from mir.db import log_activity, redact
 from mir.scheduler import SchedulerLoop, reap_stale, spawn_scheduled_run
 from mir.settings import load_schedule_settings
@@ -144,6 +145,12 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     app.state.sleep = sleep
     app.state.auth = AuthStore(settings, clock)
     _setup_scheduler(app, settings, engine)
+    db_path = Path(engine.url.database).resolve()
+    app.state.upload_runner = lambda report_id: routes_uploads.spawn_upload(report_id, db_path, settings.keywords_path)
+    try:
+        upload.reap_stale_uploads(app.state.write_engine, upload.load_upload_settings())
+    except Exception as exc:                    # never silent, but a busy database must not stop the server
+        log_api_error(app, "start-up reap_stale_uploads", exc)
     app.add_middleware(NoSlashRedirect, pages=settings.web_dist is not None)  # first: SecurityHeaders wraps it
     app.add_middleware(SecurityHeaders)
 
@@ -181,6 +188,7 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     routes_english.register(app)
     routes_newsletter.register(app)
     routes_settings.register(app)
+    routes_uploads.register(app)
     if settings.web_dist is not None:
         routes_web.register(app)           # production only: pages and assets on the same address
     return app

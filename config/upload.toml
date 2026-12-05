@@ -1,0 +1,8 @@
+# s20 upload (internal purchase reports). Numbers the upload checks use; change here, not in the code.
+max_file_mb = 75              # one uploaded file (413 over this)
+max_unzipped_mb = 300         # Office files are zips: total size after unzipping (zip bomb limit)
+max_zip_entries = 5000        # Office files: number of entries in the zip
+max_license_chars = 500       # length of the licence scope text
+max_title_chars = 500
+max_publisher_chars = 200
+stale_processing_hours = 2    # at start-up a "processing" upload older than this is marked failed
