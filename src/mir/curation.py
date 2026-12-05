@@ -19,8 +19,8 @@ from datetime import datetime
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer
 
-from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, STATUS_EXCLUDED, CurationHistory, Report,
-                    ReportCuration)
+from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, INTERNAL_LIBRARY, STATUS_EXCLUDED,
+                    CurationHistory, Report, ReportCuration)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
@@ -29,7 +29,6 @@ FIELD_CATEGORY = "category"
 # what the client can classify, with the only values accepted
 ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS}
 PUBLIC_LIBRARY = "Public source"
-INTERNAL_LIBRARY = "Internal Insight"
 HISTORY_LIMIT = 100
 
 

@@ -104,15 +104,21 @@ class FakeAIClient:
         self.beta = SimpleNamespace(messages=_FakeMessages(FAKE_SUMMARY))
 
 
-def fake_ai_enabled() -> bool:
-    return os.environ.get("MIR_FAKE_AI", "").strip() == "1"
+def fake_ai_enabled(db_path: str | os.PathLike | None = None) -> bool:
+    """The single gate for the fake AI: False unless MIR_FAKE_AI=1; when it is 1 the safety conditions are checked
+    every time and a misconfiguration raises LLMError (never silently falls back to the real AI or to fake
+    answers). db_path: the database actually opened (default: MIR_DB_PATH)."""
+    if os.environ.get("MIR_FAKE_AI", "").strip() != "1":
+        return False
+    _check_fake_ai_allowed(db_path)
+    return True
 
 
-def _check_fake_ai_allowed() -> None:
+def _check_fake_ai_allowed(db_path: str | os.PathLike | None = None) -> None:
     """The fake AI may only run against a throw-away database in the OS temp folder, never with a real key."""
     if os.environ.get("ANTHROPIC_API_KEY", "").strip():
         raise LLMError("MIR_FAKE_AI=1 不能和 ANTHROPIC_API_KEY 一起用：請清空 ANTHROPIC_API_KEY")
-    raw = os.environ.get("MIR_DB_PATH", "").strip()
+    raw = str(db_path).strip() if db_path else os.environ.get("MIR_DB_PATH", "").strip()
     temp = Path(tempfile.gettempdir()).resolve()
     if not raw or not Path(raw).resolve().is_relative_to(temp):
         raise LLMError("MIR_FAKE_AI=1 只能用在系統暫存資料夾裡的資料庫：請把 MIR_DB_PATH 設到暫存資料夾")
@@ -124,7 +130,6 @@ def get_client() -> anthropic.Anthropic:
     """Lazily build the client. The key comes from .env and is never printed."""
     global _client
     if fake_ai_enabled():
-        _check_fake_ai_allowed()
         return FakeAIClient()           # type: ignore[return-value]
     if _client is None:
         load_dotenv(PROJECT_ROOT / ".env")

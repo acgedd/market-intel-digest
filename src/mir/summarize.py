@@ -53,7 +53,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK,
-                    STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity, new_run_id)
+                    INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
@@ -697,7 +697,6 @@ def main_topic_id(r: Report) -> str | None:
 
 
 COMPETITOR_CATEGORY = "Key Competitor"
-INTERNAL_LIBRARY = "Internal Insight"   # internal_only reports (s20 uploads) never leave this library
 
 
 def sharepoint_category(topic_id: str | None, config: KeywordConfig,

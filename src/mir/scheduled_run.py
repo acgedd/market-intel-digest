@@ -135,6 +135,14 @@ def _execute(engine, row_id: int, run_id: str, echo) -> tuple[str, str]:
              f"摘要 {len(summary.summarized_ids)} 篇", f"花費 US${summary.cost_usd:.2f}",
              f"流程失敗 {summary.failed}",
              f"重試擷取 {retry.total} 篇（仍失敗 {retry.counts[EXTRACT_FAILED]}）"]
+    failed_uploads = getattr(summary, "upload_retry", None)
+    if failed_uploads is not None:                       # s20: uploads that failed earlier are retried at the end
+        if failed_uploads.still_failed or failed_uploads.not_tried:
+            parts.append(f"重試失敗的上傳 {failed_uploads.found} 份（仍失敗 {failed_uploads.still_failed}、"
+                         f"未重跑 {failed_uploads.not_tried}）")
+        if failed_uploads.budget_stop:
+            parts.append(f"{MONTHLY_CAP_TEXT}，上傳重試停止")
+        limited = limited or failed_uploads.cap_stop
     if limited:
         parts.append(LIMIT_NOTE)
     if step_errors:
