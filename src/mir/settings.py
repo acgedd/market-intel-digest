@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mir.db import PROJECT_ROOT
+from mir.db import INTERNAL_LIBRARY, PROJECT_ROOT
 
 SEARCH_SETTINGS_PATH = PROJECT_ROOT / "config" / "search.toml"
 EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
@@ -28,7 +28,7 @@ QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
 NEWSLETTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "newsletter.toml"
 NEWSLETTER_READERS = ("業務", "研發", "PM", "主管")
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
-LIBRARIES = ("Public source", "Internal Insight")   # SharePoint document libraries (top folder level)
+LIBRARIES = ("Public source", INTERNAL_LIBRARY)   # SharePoint document libraries (top folder level)
 EFFORT_LEVELS = ("low", "medium", "high")
 MIN_POLITE_INTERVAL = 1.0  # seconds between requests to the same site; never lower
 

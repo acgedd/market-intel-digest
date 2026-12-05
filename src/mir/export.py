@@ -92,7 +92,7 @@ _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None
 
 CSV_COLUMNS = ("編號", "檔案路徑", "標題", "原文連結", "來源網域", "發布者", "發布日期", "系統找到時間(UTC)", "文件庫",
                "子資料夾", "分類方式", "系統子題", "主題ID", "相關度", "主要讀者", "讀者分數", "摘要依據", "數字檢查",
-               "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)")
+               "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)", "來源類型", "授權範圍")
 
 
 class ExportError(RuntimeError):
@@ -514,8 +514,8 @@ def _flags(r: Report, link: str | None, cited: list) -> list[str]:
     if (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY:
         flags.append("僅依搜尋摘要")
     if r.internal_only:
-        flags.append("僅限內部使用")
-    if link is None:
+        flags.append("內部購買，僅限內部使用" if r.source_type == "upload" else "僅限內部使用")
+    if link is None and r.source_type != "upload":     # an upload has no public link on purpose (D14)
         flags.append("沒有可用的原文連結")
     return flags
 
@@ -530,7 +530,10 @@ def _filed_by(r: Report, row: ReportCuration) -> str:
 def _entry(r: Report, row: ReportCuration) -> _Entry:
     library, category = folder_names(effective_value(r, FIELD_LIBRARY, row.user_library),
                                      effective_value(r, FIELD_CATEGORY, row.user_category))
-    path = "/".join(check_segment(s) for s in (library, category, safe_filename(r.id, r.title)))
+    name = safe_filename(r.id, r.title)
+    if r.source_type == "upload":
+        name = "[內部購買]" + name
+    path = "/".join(check_segment(s) for s in (library, category, name))
     link = safe_url(r.url)
     bad: list[str] = []
     points = _entries(r.key_points, str, bad)
@@ -578,7 +581,8 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
               _filed_by(r, row), one_line(r.subcategory),
               one_line(topics), one_line(r.relevance_level), one_line(r.primary_reader), scores, basis_label,
               check, "是" if r.internal_only else "否", "；".join(flags), one_line(row.decided_by),
-              iso_utc(row.decided_at))
+              iso_utc(row.decided_at), "內部購買" if r.source_type == "upload" else "",
+              one_line(r.license_scope) if r.source_type == "upload" else "")
     return _Entry(path, "\n".join(lines), tuple(csv_cell(v) for v in values), bool(flags))
 
 
