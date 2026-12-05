@@ -11,7 +11,7 @@ const FOCUS = FOCUS_RING;
 /** Neutral button: thin border, light text, a slightly lighter background on hover, a small press. */
 export const BTN =
   `rounded-md border border-line-strong text-fg enabled:hover:bg-fg/5 motion-safe:active:scale-[.97] ` +
-  `transition-[background-color,scale] duration-200 ${FOCUS} disabled:cursor-not-allowed disabled:text-fg-sub`;
+  `transition-[background-color,scale] duration-200 ${FOCUS} disabled:cursor-not-allowed disabled:border-line disabled:text-fg-sub`;
 
 /** The main button of a page: the same, one weight heavier (buttons do not get a colour). */
 export const BTN_STRONG = `${BTN} font-semibold`;

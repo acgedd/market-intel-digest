@@ -4,6 +4,7 @@ import { BudgetBanner, formatUsd } from "../components/BudgetBanner";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type {
   SettingsRun,
@@ -113,9 +114,8 @@ type RunNow =
   | { status: "ok"; refreshError: string | null }
   | { status: "error"; message: string };
 
-const INPUT = "w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
-const BUTTON =
-  "rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
+const NUM_INPUT = `${INPUT} w-24 px-2 py-1.5 text-sm`;
+const BUTTON = `${BTN} px-3 py-1.5 text-sm`;
 
 export default function SettingsPage() {
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
@@ -307,17 +307,17 @@ export default function SettingsPage() {
 
   return (
     <section className="max-w-4xl">
-      <h1 className="text-xl font-semibold">設定</h1>
+      <h1 className={PAGE_TITLE}>設定</h1>
 
       <div className="mt-3 space-y-2">
         <BudgetBanner budget={data.budget} />
         {data.topics_error && (
-          <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+          <p role="alert" className={ALERT_DANGER}>
             主題清單讀取失敗：{data.topics_error}
           </p>
         )}
         {!data.scheduler_active && (
-          <p data-testid="scheduler-off" className="text-sm text-slate-500">
+          <p data-testid="scheduler-off" className="text-sm text-fg-sub">
             這台伺服器沒有開啟排程功能（本機開發正常）
           </p>
         )}
@@ -330,7 +330,7 @@ export default function SettingsPage() {
           void submit();
         }}
       >
-        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className={CARD}>
           <legend className="px-1 text-base font-semibold">排程</legend>
           <label className="flex items-center gap-2 text-sm">
             <input
@@ -339,6 +339,7 @@ export default function SettingsPage() {
                 boxes.current.enabled = el;
               }}
               type="checkbox"
+              className="accent-fg"
               autoComplete="off"
               defaultChecked={form.enabled}
               onChange={(e) => {
@@ -349,13 +350,13 @@ export default function SettingsPage() {
             啟用每週排程
           </label>
           <div className="mt-3 flex flex-wrap items-end gap-4">
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               星期
               <select
                 autoComplete="off"
                 value={form.weekday}
                 onChange={(e) => edit({ weekday: e.target.value })}
-                className="mt-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                className={`mt-1 ${INPUT} px-2 py-1.5 text-sm`}
               >
                 {WEEKDAYS.map((name, i) => (
                   <option key={name} value={String(i)}>
@@ -364,7 +365,7 @@ export default function SettingsPage() {
                 ))}
               </select>
             </label>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               時
               <input
                 type="number"
@@ -372,10 +373,10 @@ export default function SettingsPage() {
                 autoComplete="off"
                 value={form.hour}
                 onChange={(e) => edit({ hour: e.target.value })}
-                className={`mt-1 ${INPUT}`}
+                className={`mt-1 ${NUM_INPUT}`}
               />
             </label>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               分
               <input
                 type="number"
@@ -383,21 +384,21 @@ export default function SettingsPage() {
                 autoComplete="off"
                 value={form.minute}
                 onChange={(e) => edit({ minute: e.target.value })}
-                className={`mt-1 ${INPUT}`}
+                className={`mt-1 ${NUM_INPUT}`}
               />
             </label>
-            <span className="pb-2 text-xs text-slate-500">以上時間都是台灣時間（24 小時制）</span>
+            <span className="pb-2 text-xs text-fg-sub">以上時間都是台灣時間（24 小時制）</span>
           </div>
-          <p data-testid="next-run" className="mt-3 text-sm text-slate-700">
+          <p data-testid="next-run" className="mt-3 text-sm tabular-nums text-fg">
             {nextRun}
           </p>
         </fieldset>
 
-        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className={CARD}>
           <legend className="px-1 text-base font-semibold">上限</legend>
           <div className="flex flex-wrap gap-6">
             <div>
-              <label className="flex flex-col text-xs font-medium text-slate-600">
+              <label className="flex flex-col text-xs font-medium text-fg-sub">
                 每月 AI 花費上限（US$）
                 <input
                   type="number"
@@ -405,12 +406,12 @@ export default function SettingsPage() {
                   autoComplete="off"
                   value={form.monthly}
                   onChange={(e) => edit({ monthly: e.target.value })}
-                  className={`mt-1 ${INPUT}`}
+                  className={`mt-1 ${NUM_INPUT}`}
                 />
               </label>
-              <p className="mt-1 text-xs text-slate-600">本月已花 {formatUsd(data.budget.month_spent_usd)}</p>
+              <p className="mt-1 text-xs tabular-nums text-fg-sub">本月已花 {formatUsd(data.budget.month_spent_usd)}</p>
             </div>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               每次 Tavily 搜尋上限（次）
               <input
                 type="number"
@@ -418,10 +419,10 @@ export default function SettingsPage() {
                 autoComplete="off"
                 value={form.maxSearches}
                 onChange={(e) => edit({ maxSearches: e.target.value })}
-                className={`mt-1 ${INPUT}`}
+                className={`mt-1 ${NUM_INPUT}`}
               />
             </label>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               每次 AI 花費上限（US$）
               <input
                 type="number"
@@ -429,18 +430,18 @@ export default function SettingsPage() {
                 autoComplete="off"
                 value={form.maxCost}
                 onChange={(e) => edit({ maxCost: e.target.value })}
-                className={`mt-1 ${INPUT}`}
+                className={`mt-1 ${NUM_INPUT}`}
               />
             </label>
           </div>
         </fieldset>
 
-        <fieldset disabled={saving} className="rounded-lg border border-slate-200 bg-white p-4">
+        <fieldset disabled={saving} className={CARD}>
           <legend className="px-1 text-base font-semibold">主題</legend>
-          <p data-testid="topic-count" className="text-sm text-slate-700">
+          <p data-testid="topic-count" className="text-sm tabular-nums text-fg">
             已啟用 {Object.values(form.topics).filter(Boolean).length}／{data.topics.length}
           </p>
-          {data.topics.length === 0 && <p className="mt-2 text-sm text-slate-500">目前沒有可選的主題。</p>}
+          {data.topics.length === 0 && <p className="mt-2 text-sm text-fg-sub">目前沒有可選的主題。</p>}
           {grouped.map(([priority, topics]) => {
             const ids = topics.map((t) => t.id);
             const on = ids.filter((id) => form.topics[id]).length;
@@ -467,6 +468,7 @@ export default function SettingsPage() {
                             boxes.current[`topic:${t.id}`] = el;
                           }}
                           type="checkbox"
+                          className="accent-fg"
                           autoComplete="off"
                           defaultChecked={form.topics[t.id] === true}
                           onChange={(e) => {
@@ -487,7 +489,7 @@ export default function SettingsPage() {
         </fieldset>
 
         {!checked.ok && (
-          <div role="alert" data-testid="validation" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+          <div role="alert" data-testid="validation" className={ALERT_DANGER}>
             <p className="font-medium">有欄位不能儲存：</p>
             <ul className="mt-1 list-disc pl-5">
               {checked.errors.map((m) => (
@@ -501,64 +503,64 @@ export default function SettingsPage() {
           <button
             type="submit"
             disabled={!dirty || !checked.ok || saving}
-            className="rounded-md bg-sky-700 px-4 py-1.5 text-sm text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className={`${BTN_STRONG} px-4 py-1.5 text-sm`}
           >
             {saving ? "儲存中…" : "儲存設定"}
           </button>
-          {dirty && !saving && <span className="text-xs text-amber-800">有還沒儲存的修改</span>}
+          {dirty && !saving && <span className="text-xs text-warn">有還沒儲存的修改</span>}
           {save.status === "saved" && (
-            <span role="status" className="text-sm text-green-800">
+            <span role="status" className="text-sm text-fg">
               已儲存
             </span>
           )}
         </div>
         {save.status === "error" && (
-          <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+          <p role="alert" className={ALERT_DANGER}>
             {save.message}
           </p>
         )}
       </form>
 
-      <div className="mt-8 rounded-lg border border-slate-200 bg-white p-4">
+      <div className={`${CARD} mt-8`}>
         <h2 className="text-base font-semibold">立即執行一次</h2>
-        <p className="mt-1 text-sm text-slate-600">用已儲存的設定馬上跑一次蒐集，不用等排程時間。</p>
+        <p className="mt-1 text-sm text-fg-sub">用已儲存的設定馬上跑一次蒐集，不用等排程時間。</p>
         {dirty && (
-          <p data-testid="run-now-dirty" className="mt-1 text-xs text-amber-800">
+          <p data-testid="run-now-dirty" className="mt-1 text-xs text-warn">
             有還沒儲存的修改：立即執行用的是已儲存的設定。
           </p>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <button
             type="button"
-            className={BUTTON}
+            className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
             disabled={data.running || saving || blockedReason !== null || runNow.status === "working" || runNow.status === "confirm"}
             onClick={() => setRunNow({ status: "confirm" })}
           >
             {runNow.status === "working" ? "啟動中…" : "立即執行一次"}
           </button>
-          {data.running && <span className="text-sm text-slate-600">目前有一次蒐集在執行</span>}
+          {data.running && <span className="text-sm text-fg-sub">目前有一次蒐集在執行</span>}
           {blockedReason && (
-            <span data-testid="run-now-blocked" className="text-sm text-amber-800">
+            <span data-testid="run-now-blocked" className="text-sm text-warn">
               {blockedReason}
             </span>
           )}
         </div>
         {runNow.status === "confirm" && (
-          <div role="group" aria-label="確認立即執行" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <div role="group" aria-label="確認立即執行" className={`${ALERT_WARN} mt-3`}>
             <p>會使用 Tavily 額度並花 AI 費用（每次上限 {formatUsd(data.limits.max_cost_usd_per_run)}）。要繼續嗎？</p>
             <div className="mt-2 flex gap-2">
               <button
                 type="button"
                 onClick={() => void startRun()}
                 disabled={saving}
-                className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+                className={`${BTN_STRONG} px-3 py-1 text-sm`}
               >
                 確定立即執行
               </button>
               <button
                 type="button"
                 onClick={() => setRunNow({ status: "idle" })}
-                className="rounded-md border border-slate-300 bg-white px-3 py-1 hover:bg-slate-50"
+                className={`${BTN} px-3 py-1 text-sm`}
               >
                 取消
               </button>
@@ -567,18 +569,18 @@ export default function SettingsPage() {
         )}
         {runNow.status === "ok" && (
           <div className="mt-3 space-y-1">
-            <p role="status" data-testid="run-now-status" className="text-sm text-green-800">
+            <p role="status" data-testid="run-now-status" className="text-sm text-fg">
               已開始，進度看即時動態（
-              <Link to="/activity" className="text-blue-700 underline">
+              <Link to="/activity" className={LINK}>
                 前往即時動態
               </Link>
               ）
             </p>
-            {runNow.refreshError && <p className="text-sm text-amber-800">{runNow.refreshError}</p>}
+            {runNow.refreshError && <p className="text-sm text-warn">{runNow.refreshError}</p>}
           </div>
         )}
         {runNow.status === "error" && (
-          <p role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+          <p role="alert" className={`${ALERT_DANGER} mt-3`}>
             {runNow.message}
           </p>
         )}
@@ -587,11 +589,11 @@ export default function SettingsPage() {
       <div className="mt-8">
         <h2 className="mb-2 text-base font-semibold">最近執行</h2>
         {data.runs.length === 0 ? (
-          <p className="text-sm text-slate-500">還沒有執行過</p>
+          <p className="text-sm text-fg-sub">還沒有執行過</p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <div className="overflow-x-auto rounded-lg border border-line bg-surface">
             <table data-testid="runs-table" className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs text-slate-600">
+              <thead className="text-xs text-fg-sub">
                 <tr>
                   <th className="px-3 py-2 font-medium">開始（台灣時間）</th>
                   <th className="px-3 py-2 font-medium">結束</th>
@@ -617,13 +619,13 @@ export default function SettingsPage() {
 function RunRow({ run }: { run: SettingsRun }) {
   const failed = run.status === "error";
   return (
-    <tr className={`border-t border-slate-100 ${failed ? "bg-red-50" : ""}`}>
-      <td className="whitespace-nowrap px-3 py-2">{formatDateTime(run.started_at)}</td>
-      <td className="whitespace-nowrap px-3 py-2">{formatDateTime(run.finished_at)}</td>
+    <tr className={`border-t border-line ${failed ? "bg-danger-base/10" : ""}`}>
+      <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDateTime(run.started_at)}</td>
+      <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDateTime(run.finished_at)}</td>
       <td className="px-3 py-2">{TRIGGER_LABEL[run.trigger] ?? run.trigger}</td>
-      <td className={`px-3 py-2 ${failed ? "font-medium text-red-800" : ""}`}>{STATUS_LABEL[run.status] ?? run.status}</td>
-      <td className="px-3 py-2 text-slate-700">{run.message ?? "—"}</td>
-      <td className="break-all px-3 py-2 font-mono text-xs text-slate-600">{run.run_id ?? "—"}</td>
+      <td className={`px-3 py-2 ${failed ? "font-medium text-danger" : ""}`}>{STATUS_LABEL[run.status] ?? run.status}</td>
+      <td className={`px-3 py-2 ${failed ? "text-danger" : "text-fg-sub"}`}>{run.message ?? "—"}</td>
+      <td className="break-all px-3 py-2 font-mono text-xs text-fg-sub">{run.run_id ?? "—"}</td>
     </tr>
   );
 }
