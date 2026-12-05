@@ -41,6 +41,7 @@ SHAREPOINT_HOST = "sharepoint.com"
 class UploadSettings:
     max_file_mb: float
     max_unzipped_mb: float
+    form_slack_mb: float
     max_zip_entries: int
     max_license_chars: int
     max_title_chars: int
@@ -50,6 +51,11 @@ class UploadSettings:
     @property
     def max_file_bytes(self) -> int:
         return int(self.max_file_mb * MIB)
+
+    @property
+    def max_body_bytes(self) -> int:
+        """The whole request body: the file limit plus room for the form fields and multipart overhead."""
+        return self.max_file_bytes + int(self.form_slack_mb * MIB)
 
 
 def load_upload_settings(path: Path = UPLOAD_SETTINGS_PATH) -> UploadSettings:
@@ -139,8 +145,28 @@ def _utf16(text: str) -> bytes:
     return text.encode("utf-16-le")
 
 
-def detect_kind(data: bytes, ext: str) -> str:
-    """"pdf", "office" or "encrypted_office". Raises 415 for a mismatch and for a macro-enabled file."""
+def _bomb() -> UploadError:
+    return UploadError(422, "bad_structure", "檔案結構異常（解壓後太大或檔案數過多），已拒絕")
+
+
+def _check_infos(infos, settings: UploadSettings) -> None:
+    """Zip headers only; nothing is decompressed. Over the limits is a zip bomb."""
+    if len(infos) > settings.max_zip_entries or sum(i.file_size for i in infos) > settings.max_unzipped_mb * MIB:
+        raise _bomb()
+
+
+def _read_member(z: zipfile.ZipFile, name: str, limit: int = MIB) -> bytes:
+    """One zip member, never more than `limit` bytes decompressed: a longer one is rejected, not truncated."""
+    with z.open(name) as member:
+        data = member.read(limit + 1)
+    if len(data) > limit:
+        raise _bomb()
+    return data
+
+
+def detect_kind(data: bytes, ext: str, settings: UploadSettings | None = None) -> str:
+    """"pdf", "office" or "encrypted_office". Raises 415 for a mismatch and for a macro-enabled file.
+    The zip limits are checked before any member is read, and every read is bounded."""
     if ext == ".pdf":
         if b"%PDF-" not in data[:1024]:
             raise _mismatch()
@@ -151,10 +177,11 @@ def detect_kind(data: bytes, ext: str) -> str:
         raise _mismatch()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            _check_infos(z.infolist(), settings or load_upload_settings())
             names = set(z.namelist())
             if "[Content_Types].xml" not in names or OFFICE_MAIN_PART[ext] not in names:
                 raise _mismatch()
-            if b"macroEnabled" in z.read("[Content_Types].xml")[:MIB]:
+            if b"macroEnabled" in _read_member(z, "[Content_Types].xml"):
                 raise UploadError(415, "macro", "含巨集的檔案不收，請另存成不含巨集的格式")
     except zipfile.BadZipFile:
         raise _mismatch() from None
@@ -168,8 +195,7 @@ def check_zip_limits(data: bytes, settings: UploadSettings) -> None:
             infos = z.infolist()
     except zipfile.BadZipFile:
         raise UploadError(422, "bad_structure", "檔案已損壞，讀不出來") from None
-    if len(infos) > settings.max_zip_entries or sum(i.file_size for i in infos) > settings.max_unzipped_mb * MIB:
-        raise UploadError(422, "bad_structure", "檔案結構異常（解壓後太大或檔案數過多），已拒絕")
+    _check_infos(infos, settings)
 
 
 def _safe_xml(raw: bytes):
@@ -185,13 +211,15 @@ def _local(tag: object) -> str:
 CORE_LABELS = {"title": "標題", "subject": "主旨", "keywords": "關鍵字", "category": "類別", "description": "註解"}
 
 
-def office_confidential_property(data: bytes) -> str | None:
-    """Label of the first document property (core, app, custom) that says confidential, else None."""
+def office_confidential_property(data: bytes, settings: UploadSettings | None = None) -> str | None:
+    """Label of the first document property (core, app, custom) that says confidential, else None.
+    Raises UploadError (zip bomb) before any part is read; a part over 1 MiB is rejected too."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
+        _check_infos(z.infolist(), settings or load_upload_settings())
         names = set(z.namelist())
 
         def read(name: str) -> bytes | None:
-            return z.read(name)[:MIB] if name in names else None
+            return _read_member(z, name) if name in names else None
 
         raw = read("docProps/core.xml")
         if raw:
@@ -226,7 +254,7 @@ def pdf_confidential_property(data: bytes) -> str | None:
     return None
 
 
-def check_not_confidential(filename: str, data: bytes, kind: str) -> None:
+def check_not_confidential(filename: str, data: bytes, kind: str, settings: UploadSettings | None = None) -> None:
     """Names and properties only. The text of the file is never read for this (see D11)."""
     if CONFIDENTIAL.search(filename or ""):
         raise UploadError(422, "confidential_filename", "檔名有標示機密（Confidential 或「機密」），已拒絕",
@@ -234,7 +262,9 @@ def check_not_confidential(filename: str, data: bytes, kind: str) -> None:
     if kind == "encrypted_office":
         return
     try:
-        label = pdf_confidential_property(data) if kind == "pdf" else office_confidential_property(data)
+        label = pdf_confidential_property(data) if kind == "pdf" else office_confidential_property(data, settings)
+    except UploadError:
+        raise
     except Exception:  # noqa: BLE001 - broken XML in a property part: the structure step reports it
         label = None
     if label:
@@ -417,6 +447,81 @@ def process_upload(report_id: int, *, engine, client=None, config=None) -> None:
             r.upload_status, r.upload_error, r.summary_pending = "done", None, False
     except Exception as exc:  # noqa: BLE001 - never raise (see docstring)
         _fail(engine, report_id, f"{type(exc).__name__}: {exc}", exc)
+
+
+STEP_RETRY = "upload_retry"
+
+
+@dataclass
+class RetryResult:
+    found: int = 0               # uploads that were failed when the retry started
+    marked_done: int = 0         # already summarized: only the upload status was fixed (no AI call)
+    retried_ok: int = 0          # processed again and now done
+    still_failed: int = 0        # processed again, failed again (stays 待摘要 for the next run)
+    not_tried: int = 0           # left alone because the monthly AI budget ran out
+    budget_stop: bool = False
+
+    @property
+    def detail(self) -> str:
+        text = (f"失敗的上傳 {self.found} 份：已有摘要改回完成 {self.marked_done}、重跑成功 {self.retried_ok}、"
+                f"仍失敗 {self.still_failed}、未重跑 {self.not_tried}")
+        return text + "；達到本月 AI 花費上限，停止重跑" if self.budget_stop else text
+
+
+def retry_failed_uploads(engine, config=None, client=None, *, run_id: str | None = None,
+                         echo=None) -> RetryResult:
+    """D10: the weekly run retries every failed upload, whatever its relevance level.
+
+    A failed upload that already has a summary is only marked done again. The others run process_upload once
+    more. When this month's AI budget is used up it stops at once (the rest stay failed and 待摘要) and says so.
+    Nothing is written when there is no failed upload. Never raises."""
+    from mir.budget import budget_status
+    from mir.llm import MonthlyBudgetExceeded
+    result = RetryResult()
+    echo = echo or (lambda *_: None)
+    try:
+        engine = init_db(engine)
+        with Session(engine) as session:
+            ids = list(session.scalars(select(Report.id).where(Report.source_type == "upload",
+                                                               Report.upload_status == "failed")
+                                       .order_by(Report.id)))
+        result.found = len(ids)
+        for position, report_id in enumerate(ids):
+            if budget_status(engine)["exceeded"]:
+                result.budget_stop, result.not_tried = True, len(ids) - position
+                break
+            with Session(engine) as session, session.begin():
+                r = session.get(Report, report_id)
+                if r.status == STATUS_SUMMARIZED and r.summary:
+                    r.upload_status, r.upload_error, r.summary_pending = "done", None, False
+                    result.marked_done += 1
+                    continue
+                r.upload_status = "processing"          # a new upload waits (409) while this one runs
+            process_upload(report_id, engine=engine, client=client, config=config)
+            with Session(engine) as session:
+                r = session.get(Report, report_id)
+                status, error = r.upload_status, r.upload_error or ""
+            if status == "done":
+                result.retried_ok += 1
+                continue
+            result.still_failed += 1
+            if error.startswith(MonthlyBudgetExceeded.__name__):
+                result.budget_stop, result.not_tried = True, len(ids) - position - 1
+                break
+        if result.found:
+            echo(f"  {result.detail}")
+            log_activity(STEP_RETRY, run_id=run_id, source="upload", result_count=result.found,
+                         kept_count=result.marked_done + result.retried_ok, reason=result.detail,
+                         error="達到本月 AI 花費上限，停止重跑" if result.budget_stop else
+                         (f"{result.still_failed} 份仍失敗" if result.still_failed else None), engine=engine)
+    except Exception as exc:  # noqa: BLE001 - logged and shown, never raised into the weekly run
+        try:
+            log_activity(STEP_RETRY, run_id=run_id, source="upload", reason="重試失敗的上傳時出錯", error=exc,
+                         engine=engine)
+        except Exception as log_exc:  # noqa: BLE001
+            print(f"[upload] 重試失敗的上傳：{type(exc).__name__}（動態紀錄也寫不進去：{type(log_exc).__name__}）")
+        result.still_failed = max(result.still_failed, 1)
+    return result
 
 
 def reap_stale_uploads(engine, settings: UploadSettings) -> int:
