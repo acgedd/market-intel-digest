@@ -4,11 +4,13 @@
  * (for example `${BTN} px-3 py-1 text-sm`).
  */
 
-const FOCUS = "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+/** Keyboard focus: a 2px light ring (for links and buttons that are not BTN). */
+export const FOCUS_RING = "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+const FOCUS = FOCUS_RING;
 
 /** Neutral button: thin border, light text, a slightly lighter background on hover, a small press. */
 export const BTN =
-  `rounded-md border border-line-strong text-fg enabled:hover:bg-white/5 motion-safe:active:scale-[.97] ` +
+  `rounded-md border border-line-strong text-fg enabled:hover:bg-fg/5 motion-safe:active:scale-[.97] ` +
   `transition-[background-color,scale] duration-200 ${FOCUS} disabled:cursor-not-allowed disabled:text-fg-sub`;
 
 /** The main button of a page: the same, one weight heavier (buttons do not get a colour). */
