@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { withTimeout } from "../lib/timeout";
+import { ALERT_DANGER, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 
 /** An upload that gets no answer for this long fails as a lost connection (big files, slow links). */
 export const UPLOAD_TIMEOUT_MS = 120_000;
@@ -42,7 +43,7 @@ interface Fields {
 
 const EMPTY: Fields = { title: "", publisher: "", publishedAt: "", licenseScope: "", sharepointUrl: "", confirmed: false };
 
-const INPUT = "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm";
+const FIELD = `${INPUT} mt-1 block w-full px-3 py-2 text-sm`;
 
 function missingFields(file: File | null, f: Fields): string[] {
   const out: string[] = [];
@@ -186,12 +187,12 @@ export default function UploadPage() {
 
   return (
     <section className="max-w-3xl">
-      <h1 className="text-xl font-semibold">上傳</h1>
-      <p className="mt-2 text-sm text-slate-600">
+      <h1 className={PAGE_TITLE}>上傳</h1>
+      <p className="mt-2 text-sm text-fg-sub">
         上傳公司內部購買的產業報告（PDF、PowerPoint、Word、Excel，75 MB 以內）。系統只取出文字做摘要，不保留原檔。
       </p>
 
-      <form noValidate onSubmit={submit} className="mt-4 space-y-4 rounded-lg border border-slate-200 bg-white p-4" aria-label="上傳報告">
+      <form noValidate onSubmit={submit} className={`${CARD} mt-4 space-y-4`} aria-label="上傳報告">
         <div>
           <label htmlFor="up-file" className="text-sm font-medium">
             檔案 <span aria-hidden="true">*</span>
@@ -202,11 +203,11 @@ export default function UploadPage() {
             type="file"
             accept={FILE_TYPES}
             autoComplete="off"
-            className={INPUT}
+            className={FIELD}
             onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
           />
           {fileError && (
-            <p role="alert" className="mt-1 text-sm text-red-800">
+            <p role="alert" className="mt-1 text-sm text-danger">
               {fileError}
             </p>
           )}
@@ -215,7 +216,7 @@ export default function UploadPage() {
           <label htmlFor="up-title" className="text-sm font-medium">
             標題 <span aria-hidden="true">*</span>
           </label>
-          <input id="up-title" type="text" className={INPUT} value={fields.title} onChange={(e) => set("title", e.target.value)} />
+          <input id="up-title" type="text" className={FIELD} value={fields.title} onChange={(e) => set("title", e.target.value)} />
         </div>
         <div>
           <label htmlFor="up-publisher" className="text-sm font-medium">
@@ -224,7 +225,7 @@ export default function UploadPage() {
           <input
             id="up-publisher"
             type="text"
-            className={INPUT}
+            className={FIELD}
             value={fields.publisher}
             onChange={(e) => set("publisher", e.target.value)}
           />
@@ -237,7 +238,7 @@ export default function UploadPage() {
             id="up-date"
             type="date"
             max={localToday()}
-            className={INPUT}
+            className={FIELD}
             value={fields.publishedAt}
             onChange={(e) => set("publishedAt", e.target.value)}
           />
@@ -250,7 +251,7 @@ export default function UploadPage() {
             id="up-license"
             rows={2}
             maxLength={500}
-            className={INPUT}
+            className={FIELD}
             value={fields.licenseScope}
             onChange={(e) => set("licenseScope", e.target.value)}
           />
@@ -262,7 +263,7 @@ export default function UploadPage() {
           <input
             id="up-sharepoint"
             type="url"
-            className={INPUT}
+            className={FIELD}
             value={fields.sharepointUrl}
             onChange={(e) => set("sharepointUrl", e.target.value)}
           />
@@ -278,13 +279,13 @@ export default function UploadPage() {
           確認不是 Confidential
         </label>
         {formError && (
-          <p role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">
+          <p role="alert" className={ALERT_DANGER}>
             <span className="block">{formError}</span>
             {formHint && <span className="mt-1 block">{formHint}</span>}
           </p>
         )}
         {notice && (
-          <p role="status" className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          <p role="status" className="rounded-lg bg-chip px-3 py-2.5 text-sm text-fg">
             {notice}
           </p>
         )}
@@ -293,17 +294,17 @@ export default function UploadPage() {
           disabled={!fields.confirmed || submitting}
           aria-describedby={!fields.confirmed ? "up-confirm-hint" : undefined}
           aria-busy={submitting}
-          className="rounded-md bg-sky-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+          className={`${BTN_STRONG} px-4 py-2 text-sm`}
         >
           上傳
         </button>
         {!fields.confirmed && !submitting && (
-          <p id="up-confirm-hint" className="text-sm text-slate-600">
+          <p id="up-confirm-hint" className="text-sm text-fg-sub">
             請先勾選「確認不是 Confidential」才能上傳。
           </p>
         )}
         {submitting && (
-          <p role="status" className="text-sm text-slate-600">
+          <p role="status" className="text-sm text-fg-sub">
             上傳中，請不要關閉這一頁…
           </p>
         )}
@@ -314,33 +315,33 @@ export default function UploadPage() {
           最近上傳
         </h2>
         {listError && (
-          <p role="alert" className="mt-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">
+          <p role="alert" className={`${ALERT_DANGER} mt-2`}>
             {listError}
           </p>
         )}
         {items === null ? (
-          !listError && <p className="mt-2 text-sm text-slate-600">載入中…</p>
+          !listError && <p className="mt-2 text-sm text-fg-sub">載入中…</p>
         ) : items.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-600">還沒有上傳過報告。</p>
+          <p className="mt-2 text-sm text-fg-sub">還沒有上傳過報告。</p>
         ) : (
-          <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+          <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-surface">
             {items.map((item) => (
               <li key={item.id} data-testid="upload-row" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-sm">
                 <span className="min-w-0 flex-1">
                   {item.upload_status === "done" ? (
-                    <Link to={`/reports/${item.id}`} className="text-sky-800 underline">
+                    <Link to={`/reports/${item.id}`} className={LINK}>
                       {item.title || `（沒有標題）#${item.id}`}
                     </Link>
                   ) : (
                     item.title || `（沒有標題）#${item.id}`
                   )}
                 </span>
-                <span className="text-slate-600">{formatDateTime(item.uploaded_at)}</span>
-                <span className={item.upload_status === "failed" ? "font-medium text-red-800" : "text-slate-700"}>
+                <span className="tabular-nums text-fg-sub">{formatDateTime(item.uploaded_at)}</span>
+                <span className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
                   {STATUS_LABEL[item.upload_status] ?? item.upload_status}
                 </span>
                 {item.upload_status === "failed" && item.upload_error && (
-                  <span className="basis-full text-red-800">{item.upload_error}</span>
+                  <span className="basis-full text-danger">{item.upload_error}</span>
                 )}
               </li>
             ))}

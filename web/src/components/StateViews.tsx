@@ -43,7 +43,7 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div role="alert" data-testid="error" className={`${ALERT_DANGER} p-4`}>
+    <div role="alert" data-testid="error" className={ALERT_DANGER}>
       <p>{message}</p>
       {onRetry && (
         <button

@@ -9,6 +9,7 @@ import { formatCost, formatDateTime, formatInt, formatTime } from "../lib/format
 import { stepName } from "../lib/steps";
 import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
 import { BudgetBanner } from "../components/BudgetBanner";
+import { BTN, BTN_STRONG, CARD, CHIP, CHIP_DANGER, CHIP_WARN, FOCUS_RING, INPUT, PAGE_TITLE } from "../lib/ui";
 
 const PAGE = 100;
 const RUN_ID = /^[0-9a-fA-F]{1,32}$/;
@@ -46,10 +47,10 @@ function query(params: Record<string, string | number | null | undefined>): stri
 }
 
 const STATUS_VIEW: Record<StreamStatus, { text: string; cls: string }> = {
-  connecting: { text: "連線中…", cls: "bg-amber-100 text-amber-900" },
-  open: { text: "已連線", cls: "bg-emerald-100 text-emerald-900" },
-  reconnecting: { text: "重新連線中…", cls: "bg-amber-100 text-amber-900" },
-  failed: { text: "已中斷", cls: "bg-red-100 text-red-900" },
+  connecting: { text: "連線中…", cls: CHIP_WARN },
+  open: { text: "已連線", cls: CHIP },
+  reconnecting: { text: "重新連線中…", cls: CHIP_WARN },
+  failed: { text: "已中斷", cls: CHIP_DANGER },
 };
 
 export default function ActivityPage() {
@@ -200,29 +201,29 @@ export default function ActivityPage() {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold">即時動態</h1>
+        <h1 className={PAGE_TITLE}>即時動態</h1>
         <span data-testid="stream-status" className={`rounded px-2 py-0.5 text-sm font-medium ${view.cls}`}>
           {view.text}
         </span>
-        {conn.detail && <span className="text-sm text-slate-600">{conn.detail}</span>}
+        {conn.detail && <span className="text-sm text-fg-sub">{conn.detail}</span>}
         {(conn.status === "failed" || conn.status === "reconnecting") && (
           <button
             type="button"
             onClick={() => stream.current?.reconnectNow()}
-            className="rounded-md border border-slate-300 px-2 py-0.5 text-sm hover:bg-slate-100"
+            className={`${BTN} px-2 py-0.5 text-sm`}
           >
             重新連線
           </button>
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-4">
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+      <div className={`${CARD} mt-4 flex flex-wrap items-end gap-4`}>
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           選擇執行
           <select
             value={runId ?? ""}
             onChange={(e) => setParam("run", e.target.value || null)}
-            className="max-w-md rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
+            className={`${INPUT} max-w-md px-2 py-1.5 text-sm`}
           >
             <option value="">全部</option>
             {runId && !selectedRun && <option value={runId}>{runId}</option>}
@@ -233,7 +234,7 @@ export default function ActivityPage() {
             ))}
           </select>
         </label>
-        <div className="text-sm" data-testid="cost">
+        <div className="text-sm tabular-nums" data-testid="cost">
           {runId ? (
             <>
               這次執行的花費：<strong>{formatCost((selectedRun?.cost_usd ?? 0) + liveCost)}</strong>
@@ -241,21 +242,23 @@ export default function ActivityPage() {
           ) : (
             <>
               畫面上的紀錄合計：<strong>{formatCost(viewCost)}</strong>
-              <span className="ml-1 text-xs text-slate-500">（不是全部歷史）</span>
+              <span className="ml-1 text-xs text-fg-sub">（不是全部歷史）</span>
             </>
           )}
         </div>
         <button
           type="button"
           onClick={() => setParam("errors", errorsOnly ? null : "1")}
-          className={`rounded-md border px-3 py-1 text-sm ${
-            errorCount || errorsOnly ? "border-red-300 bg-red-50 text-red-800" : "border-slate-300 text-slate-700"
-          }`}
+          className={
+            errorCount || errorsOnly
+              ? `rounded-md bg-danger-base/20 px-3 py-1 text-sm text-danger ${FOCUS_RING}`
+              : `${BTN} px-3 py-1 text-sm`
+          }
           data-testid="error-toggle"
         >
           {errorsOnly ? "顯示全部紀錄" : `目前畫面上有 ${errorCount} 筆錯誤，只看錯誤`}
         </button>
-        {runsError && <p className="text-sm text-amber-800">{runsError}</p>}
+        {runsError && <p className="text-sm text-warn">{runsError}</p>}
       </div>
 
       {newCount > 0 && (
@@ -265,7 +268,7 @@ export default function ActivityPage() {
             window.scrollTo({ top: 0, behavior: "smooth" });
             setNewCount(0);
           }}
-          className="fixed bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-full bg-sky-700 px-4 py-2 text-sm text-white shadow-lg"
+          className={`${BTN_STRONG} fixed bottom-6 left-1/2 z-30 -translate-x-1/2 bg-surface px-4 py-2 text-sm`}
         >
           有 {newCount} 筆新紀錄，回到最上面
         </button>
@@ -283,7 +286,7 @@ export default function ActivityPage() {
         )}
         {load.status === "ok" && rows.length > 0 && (
           <>
-            <p className="mb-2 text-xs text-slate-500">
+            <p className="mb-2 text-xs text-fg-sub tabular-nums">
               畫面上 {rows.length} 筆（即時新增時最多保留 {MAX_ROWS} 筆，最新的在最上面）
             </p>
             <ol className="space-y-1" aria-label="動態紀錄">
@@ -293,18 +296,18 @@ export default function ActivityPage() {
             </ol>
             <div className="mt-3">
               {older.status === "done" ? (
-                <p className="text-sm text-slate-500">沒有更早的紀錄了。</p>
+                <p className="text-sm text-fg-sub">沒有更早的紀錄了。</p>
               ) : (
                 <button
                   type="button"
                   disabled={older.status === "loading"}
                   onClick={() => void loadOlder()}
-                  className="rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:text-slate-400"
+                  className={`${BTN} px-3 py-1 text-sm`}
                 >
                   {older.status === "loading" ? "載入中…" : "載入更早的紀錄"}
                 </button>
               )}
-              {older.status === "error" && <p className="mt-2 text-sm text-red-700">{older.message}</p>}
+              {older.status === "error" && <p className="mt-2 text-sm text-danger">{older.message}</p>}
             </div>
           </>
         )}
@@ -330,28 +333,26 @@ function ActivityItem({ row }: { row: ActivityRow }) {
     <li
       data-testid="activity-row"
       data-status={row.status}
-      className={`rounded-md border px-3 py-2 text-sm ${
-        isError ? "border-red-300 border-l-4 border-l-red-600 bg-red-50" : "border-slate-200 bg-white"
-      }`}
+      className={`rounded-md border border-line px-3 py-2 text-sm ${isError ? "bg-danger-base/10" : "bg-surface"}`}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="font-mono text-xs text-slate-500" title={row.created_at ?? undefined}>
+        <span className="text-xs tabular-nums text-fg-sub" title={row.created_at ?? undefined}>
           {formatTime(row.created_at)}
         </span>
-        {isError && <span className="rounded bg-red-700 px-1.5 py-0.5 text-xs font-semibold text-white">錯誤</span>}
+        {isError && <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${CHIP_DANGER}`}>錯誤</span>}
         <span className="font-medium" title={row.step}>
           {stepName(row.step)}
         </span>
-        {row.keyword_id && <span className="text-slate-600">{row.keyword_id}</span>}
-        {row.source && <span className="break-all text-slate-600">{row.source}</span>}
-        {counts && <span className="text-slate-700">{counts}</span>}
-        {tokens && <span className="text-xs text-slate-600">{tokens}</span>}
-        {row.cost_usd !== null && <span className="text-slate-700">{formatCost(row.cost_usd)}</span>}
-        <span className="ml-auto text-xs text-slate-400">#{row.id}</span>
+        {row.keyword_id && <span className="text-fg-sub">{row.keyword_id}</span>}
+        {row.source && <span className="break-all text-fg-sub">{row.source}</span>}
+        {counts && <span className="tabular-nums text-fg-sub">{counts}</span>}
+        {tokens && <span className="text-xs tabular-nums text-fg-sub">{tokens}</span>}
+        {row.cost_usd !== null && <span className="tabular-nums text-fg-sub">{formatCost(row.cost_usd)}</span>}
+        <span className="ml-auto text-xs tabular-nums text-fg-sub">#{row.id}</span>
       </div>
-      {row.reason && <p className="mt-1 whitespace-pre-wrap text-slate-600">{row.reason}</p>}
+      {row.reason && <p className="mt-1 whitespace-pre-wrap text-fg-sub">{row.reason}</p>}
       {isError && row.error && (
-        <p className="mt-1 whitespace-pre-wrap font-medium text-red-800" data-testid="activity-error">
+        <p className="mt-1 whitespace-pre-wrap font-medium text-danger" data-testid="activity-error">
           {row.error}
         </p>
       )}
