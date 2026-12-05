@@ -7,7 +7,7 @@ import { ME, installFetch, json, type FakeCall, type FakeHandler } from "../test
 import { renderApp } from "../test/renderApp";
 import { OPTIONS, curation, curationItem, curationPage, detail } from "../test/samples";
 import type { ReportDetail } from "../lib/types";
-import { MAX_UPLOAD_BYTES, fileProblem } from "./UploadPage";
+import { MAX_UPLOAD_BYTES, fileProblem, todayInTaipei } from "./UploadPage";
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] };
 
@@ -305,5 +305,121 @@ describe("U-08 / D14 labels for uploaded reports", () => {
     expect(within(rows[0]).getAllByText("AI 判斷相關度低")).toHaveLength(1);
     expect(within(rows[0]).getAllByText("內部購買，僅限內部使用")).toHaveLength(1);
     expect(within(rows[1]).queryByText("AI 判斷相關度低")).toBeNull();
+  });
+});
+
+describe("s20 low issues (UI redesign)", () => {
+  const LOST = "確認沒有送出";
+
+  it("s20-low-1 a refused file is shown once, not both under the file input and again in the form alert", async () => {
+    setup();
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm(new File(["hello"], "notes.txt", { type: "text/plain" }));
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    expect(screen.getAllByText("只支援 PDF、PowerPoint、Word、Excel")).toHaveLength(1);
+  });
+
+  it("s20-low-2 choosing a different file clears the old server error and the lost-answer hint", async () => {
+    setup({ "POST /api/uploads": () => json(500, { detail: "伺服器錯誤", code: "boom" }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm(pdf());
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(alertText()).toContain("伺服器錯誤"));
+    expect(alertText()).toContain(LOST);
+    await user.upload(field("檔案"), new File(["%PDF-1.4 other"], "other.pdf", { type: "application/pdf" }));
+    expect(alertText()).not.toContain("伺服器錯誤");
+    expect(alertText()).not.toContain(LOST);
+  });
+
+  it("s20-low-2 choosing a different file also clears a missing-fields error", async () => {
+    setup();
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = userEvent.setup({ applyAccept: false });
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    expect(alertText()).toContain("請填寫");
+    await user.upload(field("檔案"), pdf());
+    expect(alertText()).not.toContain("請填寫");
+  });
+
+  it.each<[number, string]>([
+    [501, "伺服器沒有設定 AI key"],
+    [503, "系統忙碌"],
+  ])("s20-low-3 a %i refusal shows the refusal and no 確認沒送出 hint", async (status, shown) => {
+    setup({ "POST /api/uploads": () => json(status, { detail: "伺服器沒有設定 AI key", code: "refused" }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm(pdf());
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(alertText()).toContain(shown));
+    expect(alertText()).not.toContain(LOST);
+  });
+
+  it("s20-low-3 a 500 (answer may be lost) still shows the hint", async () => {
+    setup({ "POST /api/uploads": () => json(500, { detail: "伺服器錯誤", code: "boom" }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm(pdf());
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(alertText()).toContain(LOST));
+  });
+
+  it("s20-low-4 the status text of every upload (處理中, 完成, 失敗) is inside an aria-live region", async () => {
+    const row = (id: number, upload_status: string, upload_error: string | null = null) => ({
+      id,
+      title: `報告${id}`,
+      uploaded_at: "2026-12-05T03:04:05Z",
+      upload_status,
+      upload_error,
+    });
+    setup({ "GET /api/uploads": () => json(200, { items: [row(1, "processing"), row(2, "done"), row(3, "failed", "摘要失敗")] }) });
+    renderApp("/upload");
+    const rows = await screen.findAllByTestId("upload-row");
+    for (const [i, text] of ["處理中", "完成", "失敗"].entries()) {
+      const label = within(rows[i]).getByText(text);
+      expect(label.closest("[aria-live]")).not.toBeNull();
+    }
+    expect(within(rows[2]).getByText("摘要失敗").closest("[aria-live]")).not.toBeNull();
+  });
+
+  it("s20-low-5 todayInTaipei: 15:59:59Z is still the same Taipei day, 16:00:00Z is the next (any machine time zone)", () => {
+    expect(todayInTaipei(new Date("2026-12-05T15:59:59Z"))).toBe("2026-12-05");
+    expect(todayInTaipei(new Date("2026-12-05T16:00:00Z"))).toBe("2026-12-06");
+    expect(todayInTaipei(new Date("2026-12-31T16:00:00Z"))).toBe("2027-01-01");
+    expect(todayInTaipei(new Date("2026-03-01T00:00:00Z"))).toBe("2026-03-01");
+  });
+
+  it("s20-low-5 the date input max and the future-date check follow the Taipei day around midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T15:59:59Z"));
+    const calls = setup();
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    expect(field("發布日期").getAttribute("max")).toBe("2026-12-05");
+    const user = await fillForm(pdf(), "2026-12-06");
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    expect(postCalls(calls)).toHaveLength(0);
+    expect(alertText()).toContain("發布日期不能晚於今天");
+  });
+
+  it("s20-low-5 one second later (Taipei midnight) the next day is allowed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T16:00:00Z"));
+    const calls = setup({ "POST /api/uploads": () => json(202, { id: 9 }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    expect(field("發布日期").getAttribute("max")).toBe("2026-12-06");
+    const user = await fillForm(pdf(), "2026-12-06");
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(postCalls(calls)).toHaveLength(1));
   });
 });
