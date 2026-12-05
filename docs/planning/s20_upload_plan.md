@@ -88,7 +88,7 @@
 - 報告詳細（`/api/reports/{id}`）與挑選清單每篇多回傳 `source_type`、`license_scope`、`sharepoint_url`。標示文字統一「內部購買，僅限內部使用」。
 - 報告欄位：`source_type = "upload"`、`url = "upload://<sha256>"`、`content_hash` = 原檔 sha256、`internal_only = true`、`library = "Internal Insight"`；新增可為空的欄位 `license_scope`、`sharepoint_url`、`upload_status`、`upload_error`、`uploaded_at`。
 - 背景處理：`python -m mir process-upload --id N` 子程序（相關度判斷 → 摘要 → 品質檢查，每步寫動態紀錄）。API 透過 `app.state` 上可替換的 runner 啟動；pytest 換成同步執行並用 FakeClient。
-- e2e 的假 AI：環境變數 `MIR_FAKE_AI=1` 讓 `llm.py` 回固定的假結果。必須同時符合：`ANTHROPIC_API_KEY` 是空的、`MIR_DB_PATH` 在系統暫存資料夾、沒有設 `MIR_WEB_DIST`（不是正式模式）；不符合就拒絕啟動並說明原因。`MIR_FAKE_AI` 時 AI key 檢查（501）視為通過。
+- e2e 的假 AI：環境變數 `MIR_FAKE_AI=1` 讓 `llm.py` 回固定的假結果。必須同時符合：`ANTHROPIC_API_KEY` 是空的、`MIR_DB_PATH` 在系統暫存資料夾、沒有設 `MIR_WEB_DIST`（不是正式模式）；不符合就拒絕啟動並說明原因。`MIR_FAKE_AI` 時只有上傳路由的 AI key 檢查（501）視為通過；電子報、英文版、立即執行一次的 501 照舊（e2e newsletter.spec 依賴這點）。
 
 ## 工作分配（使用者確認後）
 
