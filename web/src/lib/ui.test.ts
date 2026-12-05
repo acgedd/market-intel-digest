@@ -20,6 +20,7 @@ describe("shared classes (ui.ts)", () => {
     expect(ui.BTN).toContain("motion-safe:active:scale-[.97]");
     expect(ui.BTN).toContain("focus-visible:ring-focus");
     expect(ui.BTN).toContain("rounded-md");
+    expect(ui.BTN).toContain("disabled:border-line");
     expect(ui.BTN_STRONG).toContain("font-semibold");
   });
 

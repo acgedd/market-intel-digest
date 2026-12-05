@@ -52,7 +52,8 @@ describe("ActivityPage", () => {
     expect(calls.find((c) => c.url.pathname === "/api/activity")?.url.searchParams.get("page_size")).toBe("100");
     const errorRow = rowsOf()[0];
     expect(errorRow).toHaveAttribute("data-status", "error");
-    expect(errorRow.className).toContain("bg-red-50");
+    expect(errorRow.className).toContain("bg-danger-base/10");
+    expect(within(errorRow).getByTestId("activity-error").className).toContain("text-danger");
     expect(within(errorRow).getByText("錯誤")).toBeInTheDocument();
     expect(within(errorRow).getByTestId("activity-error")).toHaveTextContent("HTTP 404");
     expect(within(errorRow).getByText("擷取全文")).toBeInTheDocument();
