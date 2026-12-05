@@ -8,6 +8,12 @@ import { withTimeout } from "../lib/timeout";
 export const UPLOAD_TIMEOUT_MS = 120_000;
 const POLL_MS = 5_000;
 const FILE_TYPES = ".pdf,.pptx,.docx,.xlsx";
+/** Same limit as the server (75 MiB). A bigger file is refused here before anything is sent. */
+export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;
+const ALLOWED_EXTENSIONS = ["pdf", "pptx", "docx", "xlsx"];
+const OLD_FORMATS: Record<string, string> = { doc: "docx", ppt: "pptx", xls: "xlsx" };
+const MACRO_FORMATS = ["docm", "pptm", "xlsm"];
+const LOST_ANSWER_HINT = "請先看下方「最近上傳」，確認沒有送出再重試";
 
 type UploadStatus = "processing" | "done" | "failed";
 
@@ -48,12 +54,34 @@ function missingFields(file: File | null, f: Fields): string[] {
   return out;
 }
 
+/** What is wrong with the chosen file (checked in the browser, before sending), or null. */
+export function fileProblem(file: File): string | null {
+  const dot = file.name.lastIndexOf(".");
+  const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : "";
+  if (OLD_FORMATS[ext]) return `請另存成 .${OLD_FORMATS[ext]} 再上傳`;
+  if (MACRO_FORMATS.includes(ext)) return "不接受含巨集的檔案";
+  if (!ALLOWED_EXTENSIONS.includes(ext)) return "只支援 PDF、PowerPoint、Word、Excel";
+  if (file.size === 0) return "檔案是空的";
+  if (file.size > MAX_UPLOAD_BYTES) return "檔案超過 75 MB 上限";
+  return null;
+}
+
+/** Today's date as YYYY-MM-DD in the browser's local time zone (Taiwan for the users). */
+function localToday(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export default function UploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0); // a new key empties the file input after a successful upload
   const [fields, setFields] = useState<Fields>(EMPTY);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [formHint, setFormHint] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [items, setItems] = useState<UploadItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -88,22 +116,40 @@ export default function UploadPage() {
     void load();
   }, [load]);
 
-  // Poll every 5 s, but only while something is still processing (also after a failed reload: try again).
+  // Poll every 5 s while something is still processing, and also while the list could not be loaded (try again).
   const processing = items?.some((i) => i.upload_status === "processing") ?? false;
+  const needsRetry = listError !== null;
   useEffect(() => {
-    if (!processing) return;
+    if (!processing && !needsRetry) return;
     const timer = setTimeout(() => void load(), POLL_MS);
     return () => clearTimeout(timer);
-  }, [processing, items, retry, load]);
+  }, [processing, needsRetry, items, retry, load]);
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields((f) => ({ ...f, [key]: value }));
+
+  function chooseFile(chosen: File | null) {
+    setFile(chosen);
+    setFileError(chosen ? fileProblem(chosen) : null);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (submitting || !fields.confirmed) return;
+    setNotice(null);
+    setFormHint(null);
     const missing = missingFields(file, fields);
     if (missing.length > 0 || !file) {
       setFormError(`請填寫：${missing.map((m) => `「${m}」`).join("、")}`);
+      return;
+    }
+    const problem = fileProblem(file);
+    if (problem) {
+      setFileError(problem);
+      setFormError(problem);
+      return;
+    }
+    if (fields.publishedAt > localToday()) {
+      setFormError("發布日期不能晚於今天");
       return;
     }
     setFormError(null);
@@ -121,12 +167,18 @@ export default function UploadPage() {
       if (!mounted.current) return;
       setFields(EMPTY);
       setFile(null);
+      setFileError(null);
       setFileKey((k) => k + 1);
+      setNotice("已上傳，處理中");
       void load();
     } catch (err) {
-      if (!mounted.current) return;
+      // logged first: a failure that comes after the user left this page must still be in the console
       console.error("[upload] upload failed", err);
+      if (!mounted.current) return;
       setFormError(err instanceof ApiError ? err.message : "上傳失敗，請稍後再試");
+      // no answer (timeout, lost connection) or a server error: the file may have been accepted anyway
+      if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) setFormHint(LOST_ANSWER_HINT);
+      void load();
     } finally {
       if (mounted.current) setSubmitting(false);
     }
@@ -151,8 +203,13 @@ export default function UploadPage() {
             accept={FILE_TYPES}
             autoComplete="off"
             className={INPUT}
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
           />
+          {fileError && (
+            <p role="alert" className="mt-1 text-sm text-red-800">
+              {fileError}
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor="up-title" className="text-sm font-medium">
@@ -179,6 +236,7 @@ export default function UploadPage() {
           <input
             id="up-date"
             type="date"
+            max={localToday()}
             className={INPUT}
             value={fields.publishedAt}
             onChange={(e) => set("publishedAt", e.target.value)}
@@ -221,18 +279,34 @@ export default function UploadPage() {
         </label>
         {formError && (
           <p role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">
-            {formError}
+            <span className="block">{formError}</span>
+            {formHint && <span className="mt-1 block">{formHint}</span>}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+            {notice}
           </p>
         )}
         <button
           type="submit"
           disabled={!fields.confirmed || submitting}
+          aria-describedby={!fields.confirmed ? "up-confirm-hint" : undefined}
           aria-busy={submitting}
           className="rounded-md bg-sky-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
         >
           上傳
         </button>
-        {submitting && <p className="text-sm text-slate-600">上傳中，請不要關閉這一頁…</p>}
+        {!fields.confirmed && !submitting && (
+          <p id="up-confirm-hint" className="text-sm text-slate-600">
+            請先勾選「確認不是 Confidential」才能上傳。
+          </p>
+        )}
+        {submitting && (
+          <p role="status" className="text-sm text-slate-600">
+            上傳中，請不要關閉這一頁…
+          </p>
+        )}
       </form>
 
       <section className="mt-8" aria-labelledby="up-recent">

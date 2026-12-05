@@ -5,7 +5,7 @@ import { CurationPanel } from "../components/CurationPanel";
 import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
-import { reportBadges } from "../lib/badges";
+import { reportBadges, uploadBadges } from "../lib/badges";
 import { formatDate, formatDateTime } from "../lib/format";
 import { safeExternalUrl } from "../lib/safeUrl";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
@@ -204,13 +204,13 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
       <h1 className="text-xl font-semibold">{r.title || `（沒有標題）#${r.id}`}</h1>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <RelevanceTag level={r.relevance_level} />
-        <Badges badges={reportBadges(r)} />
+        <Badges badges={[...reportBadges(r), ...uploadBadges(r, { internalLabel: true })]} />
       </div>
       <dl className="mt-4 rounded-lg border border-slate-200 bg-white px-4 py-2">
         {isUpload ? (
           <>
             <Row label="來源類型">內部購買</Row>
-            <Row label="授權範圍">{r.license_scope}</Row>
+            <Row label="授權範圍">{r.license_scope || null}</Row>
             <Row label="原文連結">
               {sharepointUrl ? (
                 <ExternalLink url={sharepointUrl}>{sharepointUrl}</ExternalLink>

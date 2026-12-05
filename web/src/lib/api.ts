@@ -44,6 +44,7 @@ export function errorMessage(status: number, data: unknown): string {
   }
   if (status === 401) return "請先登入";
   if (status === 404) return "找不到資料";
+  if (status === 413) return "檔案太大，上限 75 MB";
   return `伺服器暫時沒有回應（HTTP ${status}），請確認後端已啟動`;
 }
 
