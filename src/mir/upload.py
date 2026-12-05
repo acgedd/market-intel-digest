@@ -216,33 +216,60 @@ def _read_member(z: zipfile.ZipFile, name: str, limit: int = MIB) -> bytes:
 EOCD_SIG = b"PK\x05\x06"
 EOCD64_LOCATOR_SIG = b"PK\x06\x07"
 EOCD64_SIG = b"PK\x06\x06"
+CENTRAL_ENTRY_SIG = b"PK\x01\x02"
+
+
+def _zip64_claims(data: bytes, eocd_pos: int) -> tuple[int, int] | None:
+    """(entries, size) the zip64 record behind the zip64 locator of this end record claims, else None when
+    there is no locator. Both places zipfile may read the record from are looked at (right before the locator,
+    and the offset the locator names; the record can be longer than 56 bytes: extensible data) and the larger
+    claim counts. No record in either place (the only two places zipfile reads) gives None: zipfile then keeps the
+    plain end record, whose claims are checked on their own (a real zip64 file has 0xFFFF / 0xFFFFFFFF there, which
+    is over the caps)."""
+    loc = eocd_pos - 20
+    if loc < 0 or data[loc:loc + 4] != EOCD64_LOCATOR_SIG:
+        return None
+    reloff = struct.unpack_from("<Q", data, loc + 8)[0]
+    entries = size = 0
+    found = False
+    for rec in (loc - 56, reloff):
+        if 0 <= rec <= len(data) - 56 and data[rec:rec + 4] == EOCD64_SIG:
+            e_disk, e_total, c_size = struct.unpack_from("<QQQ", data, rec + 24)
+            entries, size = max(entries, e_disk, e_total), max(size, c_size)
+            found = True
+    return (entries, size) if found else None
 
 
 def _central_directory_size_and_count(data: bytes) -> tuple[int, int] | None:
-    """(size in bytes, number of entries) the end-of-central-directory record claims, read from the last 64 KiB
-    without opening the zip (zipfile.ZipFile reads the whole directory into memory). Like zipfile, it takes the
-    last record signature and, when a zip64 locator sits right before it, the zip64 record that precedes the
-    locator; the larger of the two claims counts. None: no usable record (ZipFile then rejects the file)."""
+    """(size in bytes, number of entries) the end-of-central-directory records claim, read from the last 64 KiB
+    without opening the zip (zipfile.ZipFile reads the whole directory into memory). Every end record signature
+    in that window is a candidate (zipfile may take any of them, e.g. the one at the very end, when another
+    signature sits inside the real record), and for each the zip64 record too; the largest claim counts.
+    None: no complete record at all (ZipFile then rejects the file)."""
     base = max(len(data) - (64 * 1024 + 22), 0)
     tail = data[base:]
-    at = tail.rfind(EOCD_SIG)
-    if at < 0 or len(tail) - at < 22:
-        return None
-    entries = struct.unpack_from("<H", tail, at + 10)[0]
-    size = struct.unpack_from("<I", tail, at + 12)[0]
-    loc = base + at - 20                                   # absolute position of the zip64 locator, if there is one
-    if loc >= 56 and data[loc:loc + 4] == EOCD64_LOCATOR_SIG:
-        rec = loc - 56
-        if data[rec:rec + 4] == EOCD64_SIG:
-            entries64, size64 = struct.unpack_from("<QQ", data, rec + 32)       # entries in total, directory size
-            entries, size = max(entries, entries64), max(size, size64)
-    return size, entries
+    size = entries = 0
+    found = False
+    at = tail.find(EOCD_SIG)
+    while at >= 0:
+        if len(tail) - at >= 22:
+            found = True
+            e_disk, e_total = struct.unpack_from("<2H", tail, at + 8)
+            entries, size = max(entries, e_disk, e_total), max(size, struct.unpack_from("<I", tail, at + 12)[0])
+            claims = _zip64_claims(data, base + at)
+            if claims:
+                entries, size = max(entries, claims[0]), max(size, claims[1])
+        at = tail.find(EOCD_SIG, at + 1)
+    return (size, entries) if found else None
 
 
 def _check_central_directory(data: bytes, settings: UploadSettings) -> None:
     """Before zipfile.ZipFile is built: a central directory over the size cap, or one that says it holds more
-    entries than allowed, is a zip bomb (same answer as the other zip limits). A record that cannot be read is
-    left to ZipFile, which rejects it as a type mismatch."""
+    entries than allowed, is a zip bomb (same answer as the other zip limits). So is a file with more
+    central-directory entry signatures than allowed, whatever its end record says. A record that cannot be read
+    is left to ZipFile, which rejects it as a type mismatch."""
+    if data.count(CENTRAL_ENTRY_SIG) > settings.max_zip_entries:
+        raise _bomb()
     try:
         found = _central_directory_size_and_count(data)
     except (struct.error, ValueError):
@@ -467,15 +494,18 @@ def extract_text(data: bytes, ext: str, settings: UploadSettings | None = None) 
     one over the limits, or one that takes too long. Office files are read in a child process; so is a PDF."""
     settings = settings or load_upload_settings()
     if ext == ".pdf":
-        from mir.extract import parse_pdf_isolated
         from mir.settings import load_extract_settings
-        outcome = parse_pdf_isolated(data, "upload://", load_extract_settings())
-        if outcome.status != EXTRACT_OK:
-            raise _pdf_failure(outcome.reason or "")
-        text = outcome.text or ""
-        if len(text) > settings.max_extracted_chars:
-            raise ExtractFailed("limit")
-        return text
+        extract_settings = load_extract_settings()
+        try:
+            return run_isolated("pdf_text", data,
+                                {"max_pages": extract_settings.max_pdf_pages,
+                                 "max_stream_bytes": int(extract_settings.pdf_max_decompressed_mb * MIB),
+                                 "max_chars": settings.max_extracted_chars, "max_cells": 0},
+                                timeout=extract_settings.pdf_parse_timeout_seconds,
+                                memory_mb=extract_settings.pdf_max_memory_mb)
+        except IsolatedFailure as exc:
+            kind = "pages" if exc.kind == "limit" and exc.message == "pages" else exc.kind
+            raise ExtractFailed(kind, exc.message) from None
     if ext in OFFICE_MAIN_PART:
         try:
             return run_isolated("office_text", data,

@@ -18,6 +18,7 @@ import json
 import multiprocessing
 import os
 import re
+import zlib
 from dataclasses import dataclass
 
 MIB = 1024 * 1024
@@ -181,10 +182,25 @@ def office_text(data: bytes, ext: str, max_chars: int, max_cells: int) -> str:
     return readers[ext](data, budget)
 
 
+def pdf_text(data: bytes, max_pages: int, max_stream_bytes: int, max_chars: int) -> str:
+    """Text of a PDF with the page and decompression limits of config/extract.toml (extract.parse_pdf does the
+    work). Over the page limit is LimitExceeded("pages"); over another limit or more than max_chars is a limit too."""
+    from mir.extract import PdfLimitError, parse_pdf
+    try:
+        outcome = parse_pdf(data, "upload://", max_pages=max_pages, max_stream_bytes=max_stream_bytes)
+    except PdfLimitError as exc:
+        raise LimitExceeded("pages" if "pages (limit" in str(exc) else "stream") from None
+    text = outcome.text or ""
+    if len(text) > max_chars:
+        raise LimitExceeded("chars")
+    return text
+
+
 # ---------- PDF document properties (Confidential check) ----------
 
-XMP_TEXT_ELEMENT = re.compile(r"<(dc:title|dc:subject|dc:description|pdf:Keywords|pdf:Subject)\b[^>]*>(.*?)</\1\s*>",
-                              re.IGNORECASE | re.DOTALL)
+XMP_TEXT_TAG = re.compile(r"<(?:dc:title|dc:subject|dc:description|pdf:Keywords|pdf:Subject)\b[^>]{0,500}>"
+                          r"|</(?:dc:title|dc:subject|dc:description|pdf:Keywords|pdf:Subject)\s*>",
+                          re.IGNORECASE)
 XMP_MSIP_NAME = re.compile(r"MSIP_Label_[^\s=<>\"']*_Name", re.IGNORECASE)
 
 
@@ -193,34 +209,72 @@ def _decode_xmp(raw: bytes) -> list[str]:
     return [raw.decode(enc, errors="replace") for enc in ("utf-8", "utf-16-le", "utf-16-be", "big5")]
 
 
+def _xmp_text_confidential(text: str) -> bool:
+    """A confidential word inside dc:title, dc:subject, dc:description, pdf:Keywords or pdf:Subject. One pass over
+    the tags (linear, whatever the packet looks like): the text from the first open tag to the next close tag is
+    searched once; an open tag that is never closed is searched to the end of the packet (the stricter way)."""
+    open_at = None
+    for tag in XMP_TEXT_TAG.finditer(text):
+        if tag.group(0).startswith("</"):
+            if open_at is not None:
+                if CONFIDENTIAL.search(text, open_at, tag.start()):
+                    return True
+                open_at = None
+        elif open_at is None:
+            open_at = tag.end()
+    return open_at is not None and CONFIDENTIAL.search(text, open_at) is not None
+
+
 def xmp_confidential_label(raw: bytes) -> str | None:
     """Raw-bytes search of an XMP packet (no XML parser: a broken packet is still searched): a confidential word in
     dc:title, dc:subject, dc:description or pdf:Keywords, or next to a MSIP_Label_*_Name."""
     for text in _decode_xmp(raw):
-        for match in XMP_TEXT_ELEMENT.finditer(text):
-            if CONFIDENTIAL.search(match.group(2)):
-                return "XMP"
+        if _xmp_text_confidential(text):
+            return "XMP"
         for match in XMP_MSIP_NAME.finditer(text):
             if CONFIDENTIAL.search(text[match.end():match.end() + 400]):
                 return "MSIP Label"
     return None
 
 
+def _flate_exact(stream, stored: bytes) -> bytes | None:
+    """A plain /FlateDecode stream inflated strictly and at most XMP_MAX_BYTES (+1) long: pypdf only logs a corrupt
+    or truncated deflate stream and returns what it got, which would let a damaged packet pass unchecked. Any
+    other filter setup gives None (pypdf decodes it)."""
+    filt = stream.get("/Filter")
+    if isinstance(filt, list) and len(filt) == 1:
+        filt = filt[0]
+    if filt != "/FlateDecode" or stream.get("/DecodeParms"):
+        return None
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(stored, XMP_MAX_BYTES + 1)           # zlib.error: damaged, the caller rejects
+    if len(raw) <= XMP_MAX_BYTES and not inflater.eof:
+        raise zlib.error("truncated deflate stream")
+    return raw
+
+
 def _xmp_bytes(reader) -> bytes | None:
-    """The /Metadata (XMP) stream of the catalog, at most XMP_MAX_BYTES. A larger one raises LimitExceeded (the
-    file could not be checked); one that cannot be read at all gives None."""
+    """The /Metadata (XMP) stream of the catalog, at most XMP_MAX_BYTES. A catalog without /Metadata gives None.
+    A /Metadata that is there but cannot be read for any reason (too large when decompressed, a decoder limit,
+    a broken stream) raises LimitExceeded("xmp"): the file could not be checked, so it is not accepted."""
     try:
         meta = reader.trailer["/Root"].get("/Metadata")
-        stream = meta.get_object() if meta is not None else None
-        if stream is None:
-            return None
-        if len(getattr(stream, "_data", b"") or b"") > XMP_MAX_BYTES:
+    except Exception:  # noqa: BLE001 - no readable catalog: the structure step rejects a damaged PDF later
+        return None
+    if meta is None:
+        return None
+    try:
+        stream = meta.get_object()
+        stored = getattr(stream, "_data", b"") or b""
+        if len(stored) > XMP_MAX_BYTES:
             raise LimitExceeded("xmp")
-        raw = stream.get_data()
+        raw = _flate_exact(stream, stored)
+        if raw is None:
+            raw = stream.get_data()
     except LimitExceeded:
         raise
-    except Exception:  # noqa: BLE001 - unreadable stream: the structure step rejects a damaged PDF later
-        return None
+    except Exception:  # noqa: BLE001 - LimitReachedError, a bad filter, a missing object ...: fail closed
+        raise LimitExceeded("xmp") from None
     if len(raw) > XMP_MAX_BYTES:
         raise LimitExceeded("xmp")
     return bytes(raw)
@@ -236,6 +290,11 @@ def pdf_confidential_property(data: bytes) -> str | None:
     except Exception:  # noqa: BLE001 - see docstring
         return None
     try:
+        if reader.is_encrypted and not reader.decrypt(""):
+            return None                    # needs a password: the structure step answers "encrypted"
+    except Exception:  # noqa: BLE001 - same
+        return None
+    try:
         meta = reader.metadata
         if meta:
             for key, label in (("/Title", "Title"), ("/Subject", "Subject"), ("/Keywords", "Keywords")):
@@ -244,8 +303,8 @@ def pdf_confidential_property(data: bytes) -> str | None:
             for key in list(meta.keys()):                  # Microsoft Purview sensitivity label (MSIP_Label_..._Name)
                 if MSIP_NAME.match(str(key).lstrip("/")) and CONFIDENTIAL.search(str(meta.get(key) or "")):
                     return "MSIP Label"
-    except Exception:  # noqa: BLE001 - the Info dictionary is unreadable; the XMP stream is still checked
-        pass
+    except Exception:  # noqa: BLE001 - the Info dictionary is there but unreadable: not checked, so not accepted
+        raise LimitExceeded("info") from None
     raw = _xmp_bytes(reader)
     return xmp_confidential_label(raw) if raw else None
 
@@ -270,6 +329,8 @@ def _run_op(op: str, data: bytes, params: dict):
         return office_text(data, params["ext"], params["max_chars"], params["max_cells"])
     if op == "pdf_property":
         return pdf_confidential_property(data)
+    if op == "pdf_text":
+        return pdf_text(data, params["max_pages"], params["max_stream_bytes"], params["max_chars"])
     raise ValueError(f"unknown operation {op}")
 
 
@@ -353,6 +414,6 @@ def run_isolated(op: str, data: bytes, params: dict, *, timeout: float, memory_m
     kind, value = decode_reply(raw)
     if kind != "ok":
         raise IsolatedFailure(kind, value or "")
-    if op == "office_text" and not isinstance(value, str):
+    if op in ("office_text", "pdf_text") and not isinstance(value, str):
         raise IsolatedFailure("error", "bad reply from the child")
     return value
