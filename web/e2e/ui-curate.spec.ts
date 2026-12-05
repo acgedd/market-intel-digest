@@ -225,7 +225,7 @@ test("UC-09 on a card: adopt (the button turns light), change the 子資料夾, 
   expect(errors).toEqual([]);
 });
 
-test("UC-10 a saved card that no longer fits the filter stays, faded to 75%, with the note until the page is reloaded", async ({
+test("UC-10 a saved card that no longer fits the filter stays, faded to 85%, with the note until the page is reloaded", async ({
   page,
 }) => {
   const errors = collectPageErrors(page);
@@ -233,7 +233,7 @@ test("UC-10 a saved card that no longer fits the filter stays, faded to 75%, wit
   const card = cards(page).filter({ hasText: TITLE_4 });
   await button(card, "不採用").click();
   await expect(card.getByTestId("off-filter-note")).toHaveText("不採用");
-  await expect(card).toHaveCSS("opacity", "0.75");
+  await expect(card).toHaveCSS("opacity", "0.85");
   await expect(card).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("curate-total")).toBeVisible();
@@ -301,7 +301,7 @@ test("UC-10 faded card: every text (title, source, summary, readers, note, butto
   const card = cards(page).filter({ hasText: TITLE_4 });
   await button(card, "不採用").click();
   await expect(card.getByTestId("off-filter-note")).toBeVisible();
-  await expect(card).toHaveCSS("opacity", "0.75");
+  await expect(card).toHaveCSS("opacity", "0.85");
   await page.waitForTimeout(600); // let the 0.2 s transitions finish: the colours below are the final ones
   const { opacity, out } = await contrastOfFadedCard(card, { skip: ["高", "中"] });
   expect(opacity).toBeLessThan(1);
@@ -314,7 +314,7 @@ test("UC-10 faded card: the relevance tag (sage green 高 / warm sand 中) still
   const card = cards(page).filter({ hasText: TITLE_4 }); // relevance 中
   await button(card, "不採用").click();
   await expect(card.getByTestId("off-filter-note")).toBeVisible();
-  await expect(card).toHaveCSS("opacity", "0.75");
+  await expect(card).toHaveCSS("opacity", "0.85");
   await page.waitForTimeout(600);
   const { out } = await contrastOfFadedCard(card, { only: ["高", "中"] });
   expect(out).toHaveLength(1);

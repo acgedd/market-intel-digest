@@ -513,9 +513,9 @@ describe("CuratePage (saving in the rows)", () => {
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.click(adoptButton(rows[0]));
     expect(await within(rows[0]).findByTestId("off-filter-note")).toHaveTextContent("已採用");
-    expect(rows[0]).toHaveClass("opacity-75");
+    expect(rows[0]).toHaveClass("opacity-85");
     expect(rows[0]).toHaveAttribute("data-off-filter", "true");
-    expect(rows[1]).not.toHaveClass("opacity-75");
+    expect(rows[1]).not.toHaveClass("opacity-85");
     // the quiet refresh after the save no longer lists it, but it stays (same element), faded
     await exportButton(1);
     expect(screen.getAllByTestId("curate-row")).toHaveLength(2);
@@ -527,7 +527,7 @@ describe("CuratePage (saving in the rows)", () => {
     await waitFor(() => expect(within(rows[0]).getByTestId("off-filter-note")).toHaveTextContent("不採用"));
     await userEvent.click(within(rows[0]).getByRole("button", { name: "未決定" }));
     await waitFor(() => expect(rows[0]).not.toHaveAttribute("data-off-filter"));
-    expect(rows[0]).not.toHaveClass("opacity-75");
+    expect(rows[0]).not.toHaveClass("opacity-85");
 
     // adopt again, then change a filter: the list loads again and the fade is gone
     await userEvent.click(adoptButton(rows[0]));
@@ -538,7 +538,7 @@ describe("CuratePage (saving in the rows)", () => {
     await waitFor(() => expect(screen.queryByTestId("off-filter-note")).toBeNull());
     // the server's list (undecided only) now has just the other report
     await waitFor(() => expect(screen.getAllByTestId("curate-row")).toHaveLength(1));
-    for (const row of screen.getAllByTestId("curate-row")) expect(row).not.toHaveClass("opacity-75");
+    for (const row of screen.getAllByTestId("curate-row")) expect(row).not.toHaveClass("opacity-85");
   });
 
   it("with a library or 子資料夾 filter, a row saved to another value is faded with that value as the label", async () => {
@@ -981,18 +981,18 @@ describe("CuratePage (cards)", () => {
     expect(server.get(1).decision).toBe("rejected");
   });
 
-  it("UC-10 with the filter 決定：還沒決定, rejecting a card leaves it in place, faded to 75%, with the note", async () => {
+  it("UC-10 with the filter 決定：還沒決定, rejecting a card leaves it in place, faded to 85%, with the note", async () => {
     installCurateFetch(curationServer(items(2)).routes);
     renderApp("/curate?decision=undecided");
     const rows = await screen.findAllByTestId("curate-row");
     await userEvent.click(within(rows[0]).getByRole("button", { name: "不採用" }));
     const note = await within(rows[0]).findByTestId("off-filter-note");
     expect(note).toHaveTextContent("不採用");
-    expect(rows[0]).toHaveClass("opacity-75");
+    expect(rows[0]).toHaveClass("opacity-85");
     expect(rows[0]).not.toHaveClass("opacity-60");
     expect(rows[0]).toHaveAttribute("data-off-filter", "true");
     expect(screen.getAllByTestId("curate-row")[0]).toBe(rows[0]);
-    expect(rows[1]).not.toHaveClass("opacity-75");
+    expect(rows[1]).not.toHaveClass("opacity-85");
     expect(within(rows[0]).getByRole("link")).toBeInTheDocument(); // still readable and usable
   });
 
