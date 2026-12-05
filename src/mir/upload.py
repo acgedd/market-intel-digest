@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import io
 import re
+import struct
 import sys
 import threading
 import time
@@ -53,6 +54,7 @@ class UploadSettings:
     isolated_max_memory_mb: float = 1024.0           # Linux only; Windows has no address-space limit
     max_extracted_chars: int = 5_000_000           # more text than this is rejected, never cut
     max_office_cells: int = 5_000_000              # table cells, sheet rows and cells, shapes, sections read
+    max_central_dir_kb: int = 5120                 # zip central directory (the list of entries) read before opening
 
     @property
     def max_file_bytes(self) -> int:
@@ -72,7 +74,7 @@ def load_upload_settings(path: Path = UPLOAD_SETTINGS_PATH) -> UploadSettings:
     if missing:
         raise ValueError(f"{Path(path).name}：缺少 {', '.join(missing)}")
     ints = {"max_zip_entries", "max_license_chars", "max_title_chars", "max_publisher_chars",
-            "max_extracted_chars", "max_office_cells"}
+            "max_extracted_chars", "max_office_cells", "max_central_dir_kb"}
     values = {f.name: (int(data[f.name]) if f.name in ints else float(data[f.name]))
               for f in fields if f.name in data}
     return UploadSettings(**values)
@@ -170,6 +172,12 @@ def _damaged(log: str | None = None) -> UploadError:
     return UploadError(422, "bad_structure", "檔案已損壞或結構異常，讀不出來", log=log)
 
 
+def _worker_unavailable() -> UploadError:
+    """The server could not start the child process that reads the file: not the file's fault."""
+    return UploadError(503, "worker_unavailable", "伺服器暫時無法開啟檔案處理程序，請稍後再試",
+                       log="拒絕：處理程序無法啟動（不是檔案的問題）")
+
+
 def _utf16(text: str) -> bytes:
     return text.encode("utf-16-le")
 
@@ -205,6 +213,47 @@ def _read_member(z: zipfile.ZipFile, name: str, limit: int = MIB) -> bytes:
     return data
 
 
+EOCD_SIG = b"PK\x05\x06"
+EOCD64_LOCATOR_SIG = b"PK\x06\x07"
+EOCD64_SIG = b"PK\x06\x06"
+
+
+def _central_directory_size_and_count(data: bytes) -> tuple[int, int] | None:
+    """(size in bytes, number of entries) the end-of-central-directory record claims, read from the last 64 KiB
+    without opening the zip (zipfile.ZipFile reads the whole directory into memory). Like zipfile, it takes the
+    last record signature and, when a zip64 locator sits right before it, the zip64 record that precedes the
+    locator; the larger of the two claims counts. None: no usable record (ZipFile then rejects the file)."""
+    base = max(len(data) - (64 * 1024 + 22), 0)
+    tail = data[base:]
+    at = tail.rfind(EOCD_SIG)
+    if at < 0 or len(tail) - at < 22:
+        return None
+    entries = struct.unpack_from("<H", tail, at + 10)[0]
+    size = struct.unpack_from("<I", tail, at + 12)[0]
+    loc = base + at - 20                                   # absolute position of the zip64 locator, if there is one
+    if loc >= 56 and data[loc:loc + 4] == EOCD64_LOCATOR_SIG:
+        rec = loc - 56
+        if data[rec:rec + 4] == EOCD64_SIG:
+            entries64, size64 = struct.unpack_from("<QQ", data, rec + 32)       # entries in total, directory size
+            entries, size = max(entries, entries64), max(size, size64)
+    return size, entries
+
+
+def _check_central_directory(data: bytes, settings: UploadSettings) -> None:
+    """Before zipfile.ZipFile is built: a central directory over the size cap, or one that says it holds more
+    entries than allowed, is a zip bomb (same answer as the other zip limits). A record that cannot be read is
+    left to ZipFile, which rejects it as a type mismatch."""
+    try:
+        found = _central_directory_size_and_count(data)
+    except (struct.error, ValueError):
+        return
+    if found is None:
+        return
+    size, entries = found
+    if size > settings.max_central_dir_kb * 1024 or entries > settings.max_zip_entries:
+        raise _bomb()
+
+
 def detect_kind(data: bytes, ext: str, settings: UploadSettings | None = None) -> str:
     """"pdf", "office" or "encrypted_office". Raises 415 for a mismatch and for a macro-enabled file.
     The zip limits are checked before any member is read, and every read is bounded."""
@@ -216,9 +265,11 @@ def detect_kind(data: bytes, ext: str, settings: UploadSettings | None = None) -
         if _utf16("EncryptionInfo") in data and _utf16("EncryptedPackage") in data:
             return "encrypted_office"
         raise _mismatch()
+    settings = settings or load_upload_settings()
+    _check_central_directory(data, settings)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            _check_infos(z.infolist(), settings or load_upload_settings())
+            _check_infos(z.infolist(), settings)
             names = set(z.namelist())
             if "[Content_Types].xml" not in names or OFFICE_MAIN_PART[ext] not in names:
                 raise _mismatch()
@@ -233,6 +284,7 @@ def detect_kind(data: bytes, ext: str, settings: UploadSettings | None = None) -
 
 def check_zip_limits(data: bytes, settings: UploadSettings) -> None:
     """Headers only, nothing is unzipped. Over the limits is a zip bomb."""
+    _check_central_directory(data, settings)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             infos = z.infolist()
@@ -326,6 +378,8 @@ def pdf_confidential_property(data: bytes, settings: UploadSettings | None = Non
         return run_isolated("pdf_property", data, {}, timeout=settings.isolated_timeout_seconds,
                             memory_mb=settings.isolated_max_memory_mb)
     except IsolatedFailure as exc:
+        if exc.kind == "spawn":
+            raise _worker_unavailable() from None
         raise _damaged(f"拒絕：bad_structure（PDF 屬性檢查：{exc.kind}）") from None
 
 
@@ -348,7 +402,7 @@ def check_not_confidential(filename: str, data: bytes, kind: str, settings: Uplo
 
 
 class ExtractFailed(ValueError):
-    """Text extraction failed. kind: password, pages, limit, timeout, memory, crash or error."""
+    """Text extraction failed. kind: password, pages, limit, timeout, memory, crash, spawn or error."""
 
     def __init__(self, kind: str, message: str = ""):
         super().__init__(message or kind)
@@ -374,6 +428,8 @@ def _extract_error(exc: ExtractFailed) -> UploadError:
     if kind == "pages":
         from mir.settings import load_extract_settings
         return UploadError(422, "too_many_pages", f"PDF 超過 {load_extract_settings().max_pdf_pages} 頁，已拒絕")
+    if kind == "spawn":
+        return _worker_unavailable()
     if kind == "limit":
         return UploadError(422, "bad_structure", "檔案裡的文字或儲存格太多，已拒絕",
                            log="拒絕：bad_structure（超過文字或儲存格上限）")
@@ -493,6 +549,16 @@ def log_reaped(engine, ids: list[int]) -> None:
                   file=sys.stderr)
 
 
+def has_stale_uploads(session: Session, settings: UploadSettings, now: datetime | None = None, *,
+                      legacy: bool = True) -> bool:
+    """Read-only look (no write lock): is there an upload that reap_stale_in_session would fail?"""
+    limit = (now or _utcnow()) - timedelta(hours=settings.stale_processing_hours)
+    started = (func.coalesce(Report.processing_started_at, Report.uploaded_at, _LONG_AGO) if legacy
+               else Report.processing_started_at)
+    return session.scalar(select(Report.id).where(Report.source_type == "upload", Report.upload_status == "processing",
+                                                  started < limit).limit(1)) is not None
+
+
 def reap_stale_uploads(engine, settings: UploadSettings, *, now: datetime | None = None, legacy: bool = True) -> int:
     """Start-up, every upload request and every weekly retry: an upload still `processing` after many hours lost
     its worker (server restarted, child killed). Without this one lost worker would block every new upload."""
@@ -585,6 +651,7 @@ class RetryResult:
     not_tried: int = 0           # left alone because the monthly AI budget or this run's cost cap ran out
     budget_stop: bool = False    # the monthly AI budget ran out
     cap_stop: bool = False       # this run's cost cap (max_cost) was reached
+    internal_error: bool = False  # the retry itself broke (logged as step upload_retry); never raised
     cost_usd: float = 0.0        # AI cost of the retries (Claude calls made by this retry)
 
     @property
@@ -672,4 +739,5 @@ def retry_failed_uploads(engine, config=None, client=None, *, run_id: str | None
             print(f"[upload] 重試失敗的上傳：{type(exc).__name__}（動態紀錄也寫不進去：{type(log_exc).__name__}）",
                   file=sys.stderr)
         result.still_failed = max(result.still_failed, 1)
+        result.internal_error = True
     return result

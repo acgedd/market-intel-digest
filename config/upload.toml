@@ -3,6 +3,7 @@ max_file_mb = 75              # one uploaded file (413 over this)
 max_unzipped_mb = 300         # Office files are zips: total size after unzipping (zip bomb limit)
 form_slack_mb = 2            # multipart overhead + text fields allowed on top of max_file_mb while receiving (413 over this)
 max_zip_entries = 5000        # Office files: number of entries in the zip
+max_central_dir_kb = 5120     # Office files: size of the zip's list of entries (central directory), checked before the zip is opened
 max_license_chars = 500       # length of the licence scope text
 max_title_chars = 500
 max_publisher_chars = 200

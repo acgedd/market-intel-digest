@@ -245,10 +245,14 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
     if not any(x.error for x in s.steps) and not capped:
         retry = retry_failed_uploads(engine, state.get("config") or config_in, llm_client, run_id=s.run_id,
                                      echo=echo, max_cost=None if max_cost is None else max(max_cost - spent(), 0.0))
-        if retry.found:
+        if retry.found or retry.still_failed or retry.internal_error:
             s.upload_retry = retry
-            s.steps.append(StepResult("重試失敗的上傳", count=retry.found, cost_usd=retry.cost_usd,
-                                      detail=retry.detail))
+            step = StepResult("重試失敗的上傳", count=retry.found, cost_usd=retry.cost_usd, detail=retry.detail)
+            if retry.internal_error:       # the retry broke before it could count anything: say so, never pass quietly
+                step.error = "處理時出錯（詳見動態紀錄）"
+            elif retry.budget_stop:        # the monthly cap is an error for the run (the per-run cap is not)
+                step.error = "達到本月 AI 花費上限，停止"
+            s.steps.append(step)
 
     log_activity(STEP_RUN, run_id=s.run_id, result_count=len(new_ids), cost_usd=s.cost_usd or None,
                  reason=(" | ".join(f"{x.name}: {x.count}, failed {x.failed}" for x in s.steps)
