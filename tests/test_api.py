@@ -789,7 +789,7 @@ def ids(client, query: str = "") -> list[int]:
     ("?primary_reader=PM", [10, 2]),
     ("?category=Exhibition", [7]),
     ("?date_from=2026-03-01&date_to=2026-03-31", [10, 2, 1]),
-    ("?date_field=found&date_from=2026-11-10&date_to=2026-11-10", [10]),
+    ("?date_field=found&date_from=2026-11-11&date_to=2026-11-11", [10]),   # 11-10 23:30 UTC = Taipei 11-11 07:30
     ("?date_field=found&date_to=2026-11-02", [2, 1]),
     ("?summarized=true", [10, 7, 2, 1]),
     ("?summarized=false", [9, 8, 3]),
