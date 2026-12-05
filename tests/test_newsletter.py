@@ -205,7 +205,7 @@ def test_render_markdown_labels_and_links():
                            [(flagged, "因為它很重要", "這是摘要。"), (plain, "第二篇的理由", "第二篇摘要。")])
     assert text.startswith("# 研發（R&D）電子報（2026-12-01）\n\n給誰：研發（R&D）\n\n## 本期重點\n\n- 重點一\n- 重點二\n\n## 推薦報告\n\n")
     assert f"標示：{SNIPPET_LABEL}、{INTERNAL_LABEL}\n" in text
-    assert "標示：僅依搜尋摘要、僅限內部使用" in text
+    assert "標示：僅依搜尋摘要、內部購買，僅限內部使用" in text      # s20 D14 label
     assert "[原文連結](https://final.example/x)" in text            # final_url wins
     assert "[原文連結](https://example.com/b)" in text              # else url
     assert text.count("標示：") == 1                                 # the plain report has no label line
