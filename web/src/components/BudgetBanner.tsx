@@ -1,4 +1,5 @@
 import type { SettingsBudget } from "../lib/types";
+import { ALERT_DANGER } from "../lib/ui";
 
 /** US$ for limits: whole numbers as they are, otherwise two decimals ("US$10", "US$10.50"). */
 export function formatUsd(value: number): string {
@@ -12,7 +13,7 @@ export function BudgetBanner({ budget }: { budget: SettingsBudget }) {
     <p
       role="alert"
       data-testid="budget-banner"
-      className="rounded-md border border-red-300 bg-red-50 p-3 text-sm font-medium text-red-900"
+      className={`${ALERT_DANGER} font-medium`}
     >
       本月 AI 花費 {formatUsd(budget.month_spent_usd)} 已達上限 {formatUsd(budget.monthly_limit_usd)}，系統已停止呼叫 AI
     </p>

@@ -39,4 +39,14 @@ describe("Sidebar", () => {
     await userEvent.click(screen.getByRole("link", { name: "上傳" }));
     expect(screen.getByTestId("where")).toHaveTextContent("/upload");
   });
+
+  it("the current page is marked only by the surface background: no side bar, no colour", () => {
+    renderAt("/curate");
+    const current = screen.getByRole("link", { name: "挑選與歸類" });
+    expect(current).toHaveClass("bg-surface", "text-fg");
+    expect(current.className).not.toMatch(/\bborder-l|\bborder\b|sky|sage|sand/);
+    const other = screen.getByRole("link", { name: "設定" });
+    expect(other).toHaveClass("text-fg-sub");
+    expect(other).not.toHaveClass("bg-surface");
+  });
 });

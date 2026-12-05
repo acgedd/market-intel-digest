@@ -11,7 +11,7 @@ export default function RequireAuth({ children }: { children: ReactNode }) {
   if (auth.status === "checking") {
     return (
       <FullPageMessage>
-        <p role="status" className="text-slate-600">載入中…</p>
+        <p role="status" className="text-fg-sub">載入中…</p>
       </FullPageMessage>
     );
   }
