@@ -67,11 +67,15 @@ export function fileProblem(file: File): string | null {
   return null;
 }
 
-const TAIPEI_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" });
+const TAIPEI_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" });
 
-/** Today's date as YYYY-MM-DD in Taipei time, whatever time zone the machine is set to (same clock as the rest of the dashboard). */
+/**
+ * Today's date as YYYY-MM-DD in Taipei time, whatever time zone the machine is set to (same clock as the rest of the dashboard).
+ * Built from the date parts, not from the formatted text, because the text layout differs between browsers.
+ */
 export function todayInTaipei(now: Date = new Date()): string {
-  return TAIPEI_DAY.format(now);
+  const p = Object.fromEntries(TAIPEI_DAY.formatToParts(now).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
 }
 
 /** A definite refusal (501 no AI key, 503 busy) accepted nothing; only a lost answer or another server error may have. */
@@ -333,36 +337,35 @@ export default function UploadPage() {
           </p>
         )}
         {/* a status change (處理中 → 完成 / 失敗) is announced to screen readers */}
-        <div aria-live="polite">
-          {items === null ? (
-            !listError && <p className="mt-2 text-sm text-fg-sub">載入中…</p>
-          ) : items.length === 0 ? (
-            <p className="mt-2 text-sm text-fg-sub">還沒有上傳過報告。</p>
-          ) : (
-            <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-surface">
-              {items.map((item) => (
-                <li key={item.id} data-testid="upload-row" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-sm">
-                  <span className="min-w-0 flex-1">
-                    {item.upload_status === "done" ? (
-                      <Link to={`/reports/${item.id}`} className={LINK}>
-                        {item.title || `（沒有標題）#${item.id}`}
-                      </Link>
-                    ) : (
-                      item.title || `（沒有標題）#${item.id}`
-                    )}
-                  </span>
-                  <span className="tabular-nums text-fg-sub">{formatDateTime(item.uploaded_at)}</span>
-                  <span className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
-                    {STATUS_LABEL[item.upload_status] ?? item.upload_status}
-                  </span>
-                  {item.upload_status === "failed" && item.upload_error && (
-                    <span className="basis-full text-danger">{item.upload_error}</span>
+        {items === null ? (
+          !listError && <p className="mt-2 text-sm text-fg-sub">載入中…</p>
+        ) : items.length === 0 ? (
+          <p className="mt-2 text-sm text-fg-sub">還沒有上傳過報告。</p>
+        ) : (
+          <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-surface">
+            {items.map((item) => (
+              <li key={item.id} data-testid="upload-row" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-sm">
+                <span className="min-w-0 flex-1">
+                  {item.upload_status === "done" ? (
+                    <Link to={`/reports/${item.id}`} className={LINK}>
+                      {item.title || `（沒有標題）#${item.id}`}
+                    </Link>
+                  ) : (
+                    item.title || `（沒有標題）#${item.id}`
                   )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+                </span>
+                <span className="tabular-nums text-fg-sub">{formatDateTime(item.uploaded_at)}</span>
+                {/* only the status text is a live region: a change (處理中 → 完成 / 失敗) is announced, the first load is not read out row by row */}
+                <span aria-live="polite" className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
+                  {STATUS_LABEL[item.upload_status] ?? item.upload_status}
+                </span>
+                {item.upload_status === "failed" && item.upload_error && (
+                  <span className="basis-full text-danger">{item.upload_error}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </section>
   );
