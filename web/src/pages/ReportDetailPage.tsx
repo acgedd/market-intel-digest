@@ -327,12 +327,12 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   );
 }
 
-/** What the API sends for every number whose source sentence was left out (see EVIDENCE_OMITTED in routes_reports.py). */
-const GENERIC_OMITTED = "對照省略：請看原文連結";
-
-/** An uploaded report has no public original: point to SharePoint when it has a link, otherwise say there is none. */
+/**
+ * Fallback for an omitted number when the API sent no reason (the API normally does, per report; see omitted_reason in
+ * routes_reports.py). An uploaded report has no public original: point to SharePoint when it has a link, else say none.
+ */
 function omittedText(isUpload: boolean, hasSharepoint: boolean): string {
-  if (!isUpload) return GENERIC_OMITTED;
+  if (!isUpload) return "對照省略：請看原文連結";
   return hasSharepoint ? "對照省略：請看 SharePoint 上的原檔" : "對照省略：內部購買報告，沒有公開原文";
 }
 
@@ -358,7 +358,7 @@ function EvidenceTable({ rows, omittedDefault }: { rows: NumberEvidence[]; omitt
                 {e.found && e.source_sentence ? (
                   <Highlight text={e.source_sentence} needle={e.number} />
                 ) : e.found && e.omitted ? (
-                  <span className="text-fg-sub">{!e.omitted_reason || e.omitted_reason === GENERIC_OMITTED ? omittedDefault : e.omitted_reason}</span>
+                  <span className="text-fg-sub">{e.omitted_reason || omittedDefault}</span>
                 ) : (
                   <span className="font-semibold text-danger">原文找不到這個數字</span>
                 )}

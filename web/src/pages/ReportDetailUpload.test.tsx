@@ -94,7 +94,10 @@ describe("ReportDetailPage for an upload", () => {
 });
 
 describe("omit-wording: omitted source sentences on the detail page", () => {
-  const GENERIC = "對照省略：請看原文連結"; // what the API sends today for every omitted number
+  // the API now chooses the text per report (see tests/test_api.py); the page shows it as it is
+  const GENERIC = "對照省略：請看原文連結";
+  const SHAREPOINT_TEXT = "對照省略：請看 SharePoint 上的原檔";
+  const NO_PUBLIC_TEXT = "對照省略：內部購買報告，沒有公開原文";
   const evidence = (omitted_reason: string | null) => {
     const base = detail(7).number_evidence[0];
     return [{ ...base, number: "99", source_sentence: null, ai_quote: null, found: true, omitted: true, omitted_reason }];
@@ -104,43 +107,49 @@ describe("omit-wording: omitted source sentences on the detail page", () => {
     return within(table).getAllByTestId("evidence-row")[0].querySelectorAll("td")[3];
   };
 
-  it.each<[string, string | null]>([
-    ["no reason from the API", null],
-    ["the API's generic reason", GENERIC],
-  ])("omit-wording an upload with a SharePoint link says to look at the original on SharePoint (%s)", async (_name, reason) => {
-    setup(() =>
-      json(200, uploadDetail(7, { sharepoint_url: "https://contoso.sharepoint.com/sites/r/a.pdf", number_evidence: evidence(reason) })),
-    );
-    renderApp("/reports/7");
-    const cell = await omittedCell();
-    expect(cell.textContent).toBe("對照省略：請看 SharePoint 上的原檔");
-    expect(cell.querySelector("span")).toHaveClass("text-fg-sub");
-  });
-
-  it.each<[string, string | null]>([
-    ["no reason from the API", null],
-    ["the API's generic reason", GENERIC],
-  ])("omit-wording an upload without a SharePoint link says it is an internal purchase with no public original (%s)", async (_name, reason) => {
+  it.each<[string, string]>([
+    ["SharePoint reason", SHAREPOINT_TEXT],
+    ["no-public-original reason", NO_PUBLIC_TEXT],
+    ["any other reason", "對照省略：另一個原因"],
+  ])("omit-wording the API's reason is shown verbatim for an upload (%s)", async (_name, reason) => {
     setup(() => json(200, uploadDetail(7, { sharepoint_url: null, number_evidence: evidence(reason) })));
     renderApp("/reports/7");
     const cell = await omittedCell();
-    expect(cell.textContent).toBe("對照省略：內部購買報告，沒有公開原文");
+    expect(cell.textContent).toBe(reason);
     expect(cell.querySelector("span")).toHaveClass("text-fg-sub");
   });
 
-  it("omit-wording an unsafe SharePoint value counts as no link", async () => {
+  it("omit-wording the API's reason wins over the page's own fallback (a SharePoint link is present, the API says otherwise)", async () => {
+    setup(() =>
+      json(200, uploadDetail(7, { sharepoint_url: "https://contoso.sharepoint.com/sites/r/a.pdf", number_evidence: evidence(GENERIC) })),
+    );
+    renderApp("/reports/7");
+    expect((await omittedCell()).textContent).toBe(GENERIC);
+  });
+
+  it("omit-wording no reason + upload with a SharePoint link: fallback says to look at the original on SharePoint", async () => {
+    setup(() =>
+      json(200, uploadDetail(7, { sharepoint_url: "https://contoso.sharepoint.com/sites/r/a.pdf", number_evidence: evidence(null) })),
+    );
+    renderApp("/reports/7");
+    const cell = await omittedCell();
+    expect(cell.textContent).toBe(SHAREPOINT_TEXT);
+    expect(cell.querySelector("span")).toHaveClass("text-fg-sub");
+  });
+
+  it("omit-wording no reason + upload without a SharePoint link: fallback says there is no public original", async () => {
+    setup(() => json(200, uploadDetail(7, { sharepoint_url: null, number_evidence: evidence(null) })));
+    renderApp("/reports/7");
+    expect((await omittedCell()).textContent).toBe(NO_PUBLIC_TEXT);
+  });
+
+  it("omit-wording no reason + an unsafe SharePoint value counts as no link", async () => {
     setup(() => json(200, uploadDetail(7, { sharepoint_url: "javascript:alert(1)", number_evidence: evidence(null) })));
     renderApp("/reports/7");
-    expect((await omittedCell()).textContent).toBe("對照省略：內部購買報告，沒有公開原文");
+    expect((await omittedCell()).textContent).toBe(NO_PUBLIC_TEXT);
   });
 
-  it("omit-wording a different reason sent by the API is kept as it is, even for an upload", async () => {
-    setup(() => json(200, uploadDetail(7, { sharepoint_url: null, number_evidence: evidence("對照省略：另一個原因") })));
-    renderApp("/reports/7");
-    expect((await omittedCell()).textContent).toBe("對照省略：另一個原因");
-  });
-
-  it("omit-wording a collected report keeps 對照省略：請看原文連結", async () => {
+  it("omit-wording no reason + a collected report: fallback is 對照省略：請看原文連結", async () => {
     setup(() => json(200, detail(7, { title: "一般報告", url: "https://example.com/7", number_evidence: evidence(null) })));
     renderApp("/reports/7");
     expect((await omittedCell()).textContent).toBe(GENERIC);
