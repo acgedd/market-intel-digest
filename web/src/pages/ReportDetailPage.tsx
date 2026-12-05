@@ -5,7 +5,7 @@ import { CurationPanel } from "../components/CurationPanel";
 import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
-import { reportBadges } from "../lib/badges";
+import { reportBadges, uploadBadges } from "../lib/badges";
 import { formatDate, formatDateTime } from "../lib/format";
 import { safeExternalUrl } from "../lib/safeUrl";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
@@ -182,6 +182,10 @@ type OnEnglish = (reportId: number, english: EnglishVersion) => void;
 
 function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   const showFinal = r.final_url && r.final_url !== r.url;
+  const isUpload = r.source_type === "upload";
+  // an uploaded report has no public address: only an https SharePoint link may be shown, never upload://
+  const safeSharepoint = safeExternalUrl(r.sharepoint_url);
+  const sharepointUrl = safeSharepoint?.startsWith("https:") ? safeSharepoint : null;
   // kept here, not in EnglishView: switching to 中文 and back must not forget a request in progress
   const [write, setWrite] = useState<WriteState>({ status: "idle" });
   const location = useLocation();
@@ -200,13 +204,27 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
       <h1 className="text-xl font-semibold">{r.title || `（沒有標題）#${r.id}`}</h1>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <RelevanceTag level={r.relevance_level} />
-        <Badges badges={reportBadges(r)} />
+        <Badges badges={[...reportBadges(r), ...uploadBadges(r, { internalLabel: true })]} />
       </div>
       <dl className="mt-4 rounded-lg border border-slate-200 bg-white px-4 py-2">
-        <Row label="原文連結">
-          <ExternalLink url={r.url}>{r.url}</ExternalLink>
-        </Row>
-        {showFinal && (
+        {isUpload ? (
+          <>
+            <Row label="來源類型">內部購買</Row>
+            <Row label="授權範圍">{r.license_scope || null}</Row>
+            <Row label="原文連結">
+              {sharepointUrl ? (
+                <ExternalLink url={sharepointUrl}>{sharepointUrl}</ExternalLink>
+              ) : (
+                "內部購買（無公開連結）"
+              )}
+            </Row>
+          </>
+        ) : (
+          <Row label="原文連結">
+            <ExternalLink url={r.url}>{r.url}</ExternalLink>
+          </Row>
+        )}
+        {showFinal && !isUpload && (
           <Row label="轉址後網址">
             <ExternalLink url={r.final_url}>{r.final_url}</ExternalLink>
           </Row>
