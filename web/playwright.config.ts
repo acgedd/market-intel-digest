@@ -77,6 +77,10 @@ export default defineConfig({
         // The e2e backend must never reach Claude (s22: 重新產生 has to end in 501). load_dotenv does not
         // replace a variable that is already set, so an empty value also beats a key in .env or the shell.
         ANTHROPIC_API_KEY: "",
+        // s20: the upload specs need the whole pipeline without Claude. MIR_FAKE_AI=1 makes llm.py answer with canned
+        // results; the backend only accepts it with an empty ANTHROPIC_API_KEY, a database in the temp folder and no
+        // MIR_WEB_DIST (never in real mode).
+        MIR_FAKE_AI: "1",
         // s23: the same for Tavily. MIR_SCHEDULER is false on purpose (a value from the shell or .env must not win):
         // the e2e server has no scheduler, so 立即執行一次 can never start a collection. MIR_KEYWORDS gives the
         // settings page its three made-up topics.

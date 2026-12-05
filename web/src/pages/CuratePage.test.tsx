@@ -211,7 +211,7 @@ describe("CuratePage (rows)", () => {
     expect(within(row).getByRole("link", { name: "交換器報告" })).toHaveAttribute("href", "/reports/1");
     expect(row).toHaveTextContent("research.example.org · 2026-10-05 · MT-08, CP-02");
     expect(within(row).getByText("僅依搜尋摘要")).toBeInTheDocument();
-    expect(within(row).queryByText("僅限內部使用")).toBeNull();
+    expect(within(row).queryByText("內部購買，僅限內部使用")).toBeNull();
   });
 
   it("a report without a title shows its number; missing date and domain are not shown as dashes between dots", async () => {
@@ -227,7 +227,7 @@ describe("CuratePage (rows)", () => {
     expect(row).not.toHaveTextContent("· —");
   });
 
-  it("internal-only reports get 僅限內部使用; excluded ones get 已排除", async () => {
+  it("U-01 internal-only reports get 內部購買，僅限內部使用; excluded ones get 已排除", async () => {
     setup(() =>
       json(
         200,
@@ -245,10 +245,10 @@ describe("CuratePage (rows)", () => {
     );
     renderApp("/curate?hidden=1");
     const rows = await screen.findAllByTestId("curate-row");
-    expect(within(rows[0]).getByText("僅限內部使用")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("內部購買，僅限內部使用")).toBeInTheDocument();
     expect(within(rows[0]).queryByText("已排除")).toBeNull();
     expect(within(rows[1]).getByText("已排除")).toBeInTheDocument();
-    expect(within(rows[1]).queryByText("僅限內部使用")).toBeNull();
+    expect(within(rows[1]).queryByText("內部購買，僅限內部使用")).toBeNull();
   });
 
   it("readers in a fixed order with the primary reader in bold", async () => {
