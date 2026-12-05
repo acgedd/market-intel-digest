@@ -285,13 +285,30 @@ def add_activity(path: str, error: str | None, reason: str | None) -> int:
 UPLOAD_KINDS = ("pdf", "pptx", "docx", "xlsx")
 
 
+# A different report per format: with the same text, the later uploads are (rightly) near duplicates of the first
+# and the 挑選與歸類 list hides them (user 2026-12-05).
+FIXTURE_TEXT = {
+    "pdf": ["Industrial Ethernet switch shipments grew steadily across all regions during the survey period.",
+            "The analyst expects managed switch demand to keep rising as factories connect more machines to plant networks.",
+            "Respondents named reliability, cyber security and easy configuration as the three main buying reasons."],
+    "pptx": ["Rugged edge computers are moving from pilot projects into regular production lines in many plants.",
+             "Buyers compare fanless designs, wide temperature ranges and long product life before they choose a vendor.",
+             "Integrators say remote management tools now decide more deals than raw processor speed does."],
+    "docx": ["Utilities are replacing serial links in substations with time-sensitive networking over fibre.",
+             "Engineering teams report that certification against grid standards is the slowest part of each rollout.",
+             "Most operators plan to keep legacy protocol gateways in service for at least another hardware generation."],
+    "xlsx": ["Railway operators listed onboard wireless backhaul as their largest connectivity budget item this year.",
+             "Passenger information screens and video surveillance drive most of the new bandwidth on trains.",
+             "Procurement officers ask for shock and vibration test reports together with every quotation they receive."],
+}
+
+
 def fixture_lines(kind: str, nonce: str) -> list[str]:
-    """Plain ASCII sentences, about 450 characters, unique per kind and nonce (a repeated file is refused as a duplicate)."""
+    """Plain ASCII sentences, about 450 characters, unique per kind and nonce (a repeated file is refused as a duplicate)
+    and different in content per kind (not near duplicates of each other)."""
     return [
         f"E2E upload fixture {kind} {nonce}.",
-        "Industrial Ethernet switch shipments grew steadily across all regions during the survey period.",
-        "The analyst expects managed switch demand to keep rising as factories connect more machines to plant networks.",
-        "Respondents named reliability, cyber security and easy configuration as the three main buying reasons.",
+        *FIXTURE_TEXT[kind],
         "This paragraph exists only so that the extracted text is clearly longer than two hundred characters.",
     ]
 
