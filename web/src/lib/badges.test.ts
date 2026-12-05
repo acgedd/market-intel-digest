@@ -38,13 +38,13 @@ describe("curationBadges", () => {
     curation: curation(1, { internal_only: internalOnly }),
   });
 
-  it("is the ordinary labels, plus 僅限內部使用 (last) only for internal-only reports", () => {
+  it("U-03 is the ordinary labels, plus 內部購買，僅限內部使用 (last) only for internal-only reports", () => {
     expect(curationBadges(item(false)).map((b) => b.label)).toEqual([]);
-    expect(curationBadges(item(true)).map((b) => b.label)).toEqual(["僅限內部使用"]);
+    expect(curationBadges(item(true)).map((b) => b.label)).toEqual(["內部購買，僅限內部使用"]);
     expect(curationBadges(item(true, { status: "excluded", needs_review: true })).map((b) => b.label)).toEqual([
       "需人工確認",
       "已排除",
-      "僅限內部使用",
+      "內部購買，僅限內部使用",
     ]);
   });
 });
