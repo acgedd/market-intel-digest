@@ -47,3 +47,6 @@ output/
 
 # Database snapshots (stage acceptance backups)
 data/backups/
+
+# brainstorming mockups (visual companion)
+.superpowers/
