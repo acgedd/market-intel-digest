@@ -271,6 +271,7 @@ export default function UploadPage() {
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
+            className="accent-fg"
             autoComplete="off"
             key={`confirm-${fields.confirmed}`}
             defaultChecked={fields.confirmed}

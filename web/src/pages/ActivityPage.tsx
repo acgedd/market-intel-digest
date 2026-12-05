@@ -262,16 +262,18 @@ export default function ActivityPage() {
       </div>
 
       {newCount > 0 && (
-        <button
-          type="button"
-          onClick={() => {
-            window.scrollTo({ top: 0, behavior: "smooth" });
-            setNewCount(0);
-          }}
-          className={`${BTN_STRONG} fixed bottom-6 left-1/2 z-30 -translate-x-1/2 bg-surface px-4 py-2 text-sm`}
-        >
-          有 {newCount} 筆新紀錄，回到最上面
-        </button>
+        <div className="fixed bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-md bg-canvas">
+          <button
+            type="button"
+            onClick={() => {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+              setNewCount(0);
+            }}
+            className={`${BTN_STRONG} px-4 py-2 text-sm`}
+          >
+            有 {newCount} 筆新紀錄，回到最上面
+          </button>
+        </div>
       )}
 
       <div className="mt-4">

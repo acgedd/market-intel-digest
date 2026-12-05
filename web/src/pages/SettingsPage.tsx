@@ -339,6 +339,7 @@ export default function SettingsPage() {
                 boxes.current.enabled = el;
               }}
               type="checkbox"
+              className="accent-fg"
               autoComplete="off"
               defaultChecked={form.enabled}
               onChange={(e) => {
@@ -467,6 +468,7 @@ export default function SettingsPage() {
                             boxes.current[`topic:${t.id}`] = el;
                           }}
                           type="checkbox"
+                          className="accent-fg"
                           autoComplete="off"
                           defaultChecked={form.topics[t.id] === true}
                           onChange={(e) => {

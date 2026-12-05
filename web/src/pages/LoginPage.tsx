@@ -45,7 +45,7 @@ export default function LoginPage() {
 
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
-      <form onSubmit={submit} className={`${CARD} w-full max-w-sm p-6`} noValidate>
+      <form onSubmit={submit} className={`${CARD} w-full max-w-sm`} noValidate>
         <h1 className={PAGE_TITLE}>市場情資儀表板</h1>
         <p className="mt-1 text-sm text-fg-sub">請登入</p>
         {auth.notice && (
