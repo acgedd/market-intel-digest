@@ -56,6 +56,9 @@ describe("CurationControls: decision", () => {
     expect(new Headers(putCalls(calls)[0].init.headers).get("X-MIR-Request")).toBe("1");
     expect(saved).toHaveBeenCalledWith(expect.objectContaining({ decision }));
     expect(screen.getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "false");
+    // the pressed segment is the light one (SEG_ON); the others are not
+    expect(screen.getByRole("button", { name: label })).toHaveClass("bg-fg");
+    expect(screen.getByRole("button", { name: "未決定" })).not.toHaveClass("bg-fg");
   });
 
   it("the 未決定 button sends undecided from an adopted report", async () => {
@@ -248,7 +251,7 @@ describe("CurationControls: failures", () => {
     await userEvent.click(screen.getByRole("button", { name: "採用" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(BUSY_NOT_SAVED);
-    expect(alert).toHaveClass("text-red-900");
+    expect(alert).toHaveClass("text-danger");
     expect(screen.getByRole("button", { name: "未決定" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "採用" })).toBeEnabled();
@@ -297,7 +300,7 @@ describe("CurationControls: failures", () => {
     render(<Harness initial={makeCuration(1)} />);
     await userEvent.click(screen.getByRole("button", { name: "採用" }));
     const warning = await screen.findByText("已儲存，但動態紀錄寫入失敗");
-    expect(warning).toHaveClass("text-orange-900");
+    expect(warning).toHaveClass("text-warn");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "採用" })).toHaveAttribute("aria-pressed", "true");
   });

@@ -34,7 +34,7 @@ CONTENT_TYPES = {
     ".woff": "font/woff",
     ".woff2": "font/woff2",
 }
-LONG_CACHED = (".js", ".css")          # the build puts a content hash in these names
+LONG_CACHED = (".js", ".css", ".woff", ".woff2")   # the build puts a content hash in these names
 LONG_CACHE = "public, max-age=31536000, immutable"
 CONTENT_SECURITY_POLICY = "; ".join((
     "default-src 'self'",

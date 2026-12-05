@@ -5,6 +5,7 @@ import { LIBRARIES } from "../lib/curateFilters";
 import { useNotices, type NoticeKind } from "../lib/notices";
 import { CATEGORIES } from "../lib/reportFilters";
 import type { Curation, CurationWriteResult, Decision, Library, ReportCuration } from "../lib/types";
+import { ALERT_DANGER, ALERT_WARN, INPUT, SEG_ON } from "../lib/ui";
 import { ManualMark } from "./ManualMark";
 
 /**
@@ -236,15 +237,15 @@ export function CurationControls({
     : value.library;
   const libraryOptions: readonly string[] = internalOnly ? [INTERNAL] : LIBRARIES;
 
+  // Segmented group: one thin border, thin separators; the selected segment is the light one (SEG_ON).
   const btn =
-    "px-2.5 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60";
-  const select =
-    "rounded-md border border-slate-300 bg-white px-2 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 aria-disabled:cursor-wait aria-disabled:opacity-60";
+    "px-2.5 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus disabled:cursor-not-allowed disabled:text-fg-sub aria-disabled:cursor-wait aria-disabled:opacity-60";
+  const select = `${INPUT} px-2 py-1 text-sm aria-disabled:cursor-wait aria-disabled:opacity-60`;
 
   return (
     <div data-testid="curation-controls" data-report-id={reportId} className={compact ? "space-y-1.5" : "space-y-3"}>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="決定" className="inline-flex overflow-hidden rounded-md border border-slate-300">
+        <div role="group" aria-label="決定" className="inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong">
           {DECISION_BUTTONS.map((d) => {
             const pressed = value.decision === d.value;
             const blocked = d.value === "adopted" && excluded;
@@ -258,7 +259,7 @@ export function CurationControls({
                 disabled={blocked}
                 title={blocked ? EXCLUDED_NOTE : undefined}
                 onClick={() => chooseDecision(d.value)}
-                className={`${btn} ${pressed ? "bg-sky-700 text-white" : "bg-white text-slate-700 hover:bg-slate-100"}`}
+                className={`${btn} ${pressed ? SEG_ON : "text-fg enabled:hover:bg-fg/5"}`}
               >
                 {d.label}
               </button>
@@ -267,11 +268,11 @@ export function CurationControls({
         </div>
         {/* always mounted, so screen readers announce what appears in it */}
         <div role="status" aria-live="polite" className={current.warnings.length > 0 ? "basis-full" : undefined}>
-          {saving && <span className="text-sm text-slate-600">儲存中…</span>}
+          {saving && <span className="text-sm text-fg-sub">儲存中…</span>}
           {current.warnings.length > 0 && (
             <ul aria-label="儲存提醒" className="space-y-1">
               {current.warnings.map((w, i) => (
-                <li key={i} className="rounded-md border border-orange-300 bg-orange-50 p-2 text-sm text-orange-900">
+                <li key={i} className={ALERT_WARN}>
                   {w}
                 </li>
               ))}
@@ -279,7 +280,7 @@ export function CurationControls({
           )}
         </div>
       </div>
-      {excluded && <p className="text-xs text-slate-500">{EXCLUDED_NOTE}</p>}
+      {excluded && <p className="text-xs text-fg-sub">{EXCLUDED_NOTE}</p>}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <FieldSelect
@@ -303,7 +304,7 @@ export function CurationControls({
       </div>
 
       {current.error && (
-        <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+        <p role="alert" className={ALERT_DANGER}>
           {current.error}
         </p>
       )}
@@ -331,7 +332,7 @@ function FieldSelect({
   return (
     <div className="inline-flex items-center gap-1.5">
       {!compact && (
-        <span aria-hidden="true" className="text-sm text-slate-500">
+        <span aria-hidden="true" className="text-sm text-fg-sub">
           {label}
         </span>
       )}
