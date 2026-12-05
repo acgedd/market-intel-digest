@@ -29,7 +29,7 @@ test("number table: a sentence left out by the limit is grey text, not red", asy
   // The second one does not fit in 30% of this short text.
   const omitted = rows.nth(1).locator("td").nth(3);
   await expect(omitted).toHaveText(OMITTED);
-  await expect(omitted.locator("span")).toHaveClass(/text-slate-500/);
+  await expect(omitted.locator("span")).toHaveClass(/text-fg-sub/);
   await expect(table.getByText(NOT_FOUND)).toHaveCount(0);
   await expect(table.getByText("乙公司年出貨")).toHaveCount(0);
 
@@ -44,7 +44,7 @@ test("number table: a number that is not in the source stays red", async ({ page
 
   const missing = rows.nth(0).locator("td").nth(3);
   await expect(missing).toHaveText(NOT_FOUND);
-  await expect(missing.locator("span")).toHaveClass(/text-red-700/);
+  await expect(missing.locator("span")).toHaveClass(/text-danger/);
   await expect(table.getByText(OMITTED)).toHaveCount(0);
 
   expect(errors).toEqual([]);

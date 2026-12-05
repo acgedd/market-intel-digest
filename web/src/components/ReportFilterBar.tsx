@@ -11,9 +11,9 @@ import {
   type ReportFilters,
 } from "../lib/reportFilters";
 import type { Decision, FilterOptions, Library } from "../lib/types";
+import { ALERT_WARN, BTN, FOCUS_RING, INPUT, LINK } from "../lib/ui";
 
-const SELECT =
-  "rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500";
+const SELECT = `${INPUT} px-2 py-1.5 text-sm`;
 
 interface Props {
   filters: ReportFilters & Partial<CurateExtras>;
@@ -62,15 +62,15 @@ export function ReportFilterBar({
   const categories = (options?.categories.length ? options.categories : [...CATEGORIES]) as string[];
 
   return (
-    <div className="mt-4 rounded-lg border border-slate-200 bg-white p-4" aria-label="篩選" role="group">
+    <div className="mt-4 rounded-xl border border-line bg-surface p-4" aria-label="篩選" role="group">
       {warning && (
-        <p role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+        <p role="status" className={`${ALERT_WARN} mb-3`}>
           {warning}
         </p>
       )}
       <div className="flex flex-wrap items-end gap-4">
         <fieldset className="flex items-center gap-3">
-          <legend className="mb-1 text-xs font-medium text-slate-600">相關度</legend>
+          <legend className="mb-1 text-xs font-medium text-fg-sub">相關度</legend>
           {RELEVANCE_LEVELS.map((level) => {
             const checked = filters.relevance !== "any" && filters.relevance.includes(level);
             return (
@@ -81,6 +81,7 @@ export function ReportFilterBar({
                   key={`${level}-${checked}`}
                   type="checkbox"
                   autoComplete="off"
+                  className="accent-fg"
                   aria-label={`相關度：${level}`}
                   checked={checked}
                   onChange={() => onChange({ relevance: toggleRelevance(filters.relevance, level) })}
@@ -89,10 +90,10 @@ export function ReportFilterBar({
               </label>
             );
           })}
-          {filters.relevance === "any" && <span className="text-xs text-slate-500">不限（含未篩選）</span>}
+          {filters.relevance === "any" && <span className="text-xs text-fg-sub">不限（含未篩選）</span>}
         </fieldset>
 
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           主題
           <select
             className={SELECT}
@@ -111,7 +112,7 @@ export function ReportFilterBar({
           </select>
         </label>
 
-        <form onSubmit={applySource} className="flex flex-col text-xs font-medium text-slate-600">
+        <form onSubmit={applySource} className="flex flex-col text-xs font-medium text-fg-sub">
           <label htmlFor="source-filter">來源網域</label>
           <div className="flex gap-1">
             <input
@@ -124,7 +125,7 @@ export function ReportFilterBar({
               aria-invalid={sourceError}
               className={`${SELECT} w-48`}
             />
-            <button type="submit" className="rounded-md border border-slate-300 px-2 text-sm hover:bg-slate-100">
+            <button type="submit" className={`${BTN} px-2 text-sm`}>
               套用
             </button>
           </div>
@@ -133,10 +134,10 @@ export function ReportFilterBar({
               <option key={s.domain} value={s.domain}>{`${s.count} 篇`}</option>
             ))}
           </datalist>
-          {sourceError && <span className="mt-1 text-red-700">來源網域格式不對</span>}
+          {sourceError && <span className="mt-1 text-danger">來源網域格式不對</span>}
         </form>
 
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           主要讀者
           <select
             className={SELECT}
@@ -152,7 +153,7 @@ export function ReportFilterBar({
           </select>
         </label>
 
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           {categoryLabel}
           <select
             className={SELECT}
@@ -170,7 +171,7 @@ export function ReportFilterBar({
 
         {curate && (
           <>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               決定
               <select
                 className={SELECT}
@@ -185,7 +186,7 @@ export function ReportFilterBar({
                 ))}
               </select>
             </label>
-            <label className="flex flex-col text-xs font-medium text-slate-600">
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
               文件庫
               <select
                 className={SELECT}
@@ -203,7 +204,7 @@ export function ReportFilterBar({
           </>
         )}
 
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           日期依據
           <select
             className={SELECT}
@@ -214,7 +215,7 @@ export function ReportFilterBar({
             <option value="found">找到日期</option>
           </select>
         </label>
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           從
           <input
             type="date"
@@ -223,7 +224,7 @@ export function ReportFilterBar({
             onChange={(e) => onChange({ from: e.target.value || null })}
           />
         </label>
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           到
           <input
             type="date"
@@ -233,7 +234,7 @@ export function ReportFilterBar({
           />
         </label>
 
-        <label className="flex flex-col text-xs font-medium text-slate-600">
+        <label className="flex flex-col text-xs font-medium text-fg-sub">
           摘要
           <select
             className={SELECT}
@@ -252,12 +253,13 @@ export function ReportFilterBar({
             key={`hidden-${filters.hidden}`}
             type="checkbox"
             autoComplete="off"
+            className="accent-fg"
             checked={filters.hidden}
             onChange={(e) => onChange({ hidden: e.target.checked })}
           />
           也顯示排除、近似重複、內容不足
         </label>
-        <button type="button" onClick={onClear} className="text-sm text-sky-700 underline">
+        <button type="button" onClick={onClear} className={`${LINK} text-sm ${FOCUS_RING}`}>
           清除篩選
         </button>
       </div>
