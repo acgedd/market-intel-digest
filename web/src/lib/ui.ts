@@ -38,5 +38,8 @@ export const LINK = "text-fg underline underline-offset-3";
 
 export const PAGE_TITLE = "font-title text-[22px] font-semibold";
 
-/** A card that no longer matches the filter or is being saved. 75% keeps the secondary text above 4.5:1. */
-export const FADED = "opacity-75";
+/**
+ * A card that no longer matches the filter. 85% keeps every text above 4.5:1: at 75% the sage and sand
+ * relevance tags fall below it (about 3.9 and 4.1).
+ */
+export const FADED = "opacity-85";

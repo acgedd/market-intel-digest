@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
-import { Badges, RelevanceTag } from "../components/Badges";
-import { CurationControls } from "../components/CurationControls";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { CurateCard } from "../components/CurateCard";
+import { CurateCounts } from "../components/CurateCounts";
 import { ExportButton } from "../components/ExportButton";
 import { Pager } from "../components/Pager";
 import { ReportFilterBar } from "../components/ReportFilterBar";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
-import { curationBadges, uploadBadges } from "../lib/badges";
+import { countFilters, type CountKind } from "../lib/curateCounts";
 import {
   DECISION_LABELS,
   changeCurateFilters,
@@ -16,16 +16,11 @@ import {
   toCurateSearchParams,
   type CurateFilters,
 } from "../lib/curateFilters";
-import { formatDate } from "../lib/format";
 import { useNotices, type PushError } from "../lib/notices";
-import { PAGE_SIZE, READERS } from "../lib/reportFilters";
-import type {
-  Curation,
-  CurationListItem,
-  CurationPage,
-  CurationReader,
-  FilterOptions,
-} from "../lib/types";
+import { PAGE_SIZE } from "../lib/reportFilters";
+import { QUIET_REFRESH_TIMEOUT_MS } from "../lib/timeout";
+import type { Curation, CurationListItem, CurationPage, FilterOptions } from "../lib/types";
+import { ALERT_DANGER, BTN, FOCUS_RING, LINK, PAGE_TITLE } from "../lib/ui";
 
 type ListState =
   | { status: "loading" }
@@ -36,8 +31,9 @@ function messageOf(err: unknown): string {
   return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
 }
 
-/** A quiet refresh that has not answered after this long is given up and shown as a failure (so later saves can refresh again). */
-export const QUIET_REFRESH_TIMEOUT_MS = 15_000;
+// A quiet refresh that has not answered after QUIET_REFRESH_TIMEOUT_MS is given up and shown as a failure (so later
+// saves can refresh again). The constant lives in lib/timeout.ts (the count row uses it too).
+export { QUIET_REFRESH_TIMEOUT_MS };
 
 export const HIDDEN_NOTE = "已隱藏（取消採用後不會顯示）";
 const GONE_NOTE = "已不在目前的清單中";
@@ -86,6 +82,9 @@ export default function CuratePage() {
    */
   const [adoptedTotal, setAdoptedTotal] = useState<number | null>(null);
   const [reload, setReload] = useState(0);
+  /** Counts the successful saves: with `reload` it tells the count row (待挑選, 本週新增) to read its numbers again. */
+  const [savedCount, setSavedCount] = useState(0);
+  const navigate = useNavigate();
   /** Rows saved since the list was loaded that no longer match the filters: id -> label. They stay, faded. */
   const [offFilter, setOffFilter] = useState<Record<number, string>>({});
   const filtersRef = useRef(filters);
@@ -281,6 +280,7 @@ export default function CuratePage() {
   const rowSaved = useCallback(
     (id: number, curation: Curation) => {
       applyCuration(id, curation);
+      setSavedCount((n) => n + 1);
       refreshQuietly();
     },
     [applyCuration, refreshQuietly],
@@ -296,6 +296,7 @@ export default function CuratePage() {
   const rowLateSaved = useCallback(
     (id: number, curation: Curation) => {
       applyCuration(id, curation);
+      setSavedCount((n) => n + 1);
       refreshQuietly();
     },
     [applyCuration, refreshQuietly],
@@ -323,10 +324,16 @@ export default function CuratePage() {
     else update({ page });
   };
 
+  // A count button applies the filters of its number (the other filters go back to the default).
+  const pickCount = (kind: CountKind) => navigate(`?${toCurateSearchParams(countFilters(kind, new Date()))}`);
+
   return (
     <section>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="text-xl font-semibold">挑選與歸類</h1>
+        <div className="min-w-0">
+          <h1 className={PAGE_TITLE}>挑選與歸類</h1>
+          <CurateCounts refreshKey={reload + savedCount} onPick={pickCount} />
+        </div>
         <ExportButton adoptedTotal={adoptedTotal} />
       </div>
       <ReportFilterBar
@@ -340,7 +347,7 @@ export default function CuratePage() {
       />
       <div className="mt-4">
         {refreshError && (
-          <p role="alert" data-testid="refresh-error" className="mb-2 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+          <p role="alert" data-testid="refresh-error" className={`mb-2 ${ALERT_DANGER}`}>
             {refreshError}
           </p>
         )}
@@ -351,13 +358,13 @@ export default function CuratePage() {
           !pastEnd &&
           (list.data.items.length === 0 ? (
             <EmptyState title="沒有符合條件的報告">
-              <button type="button" onClick={clear} className="mt-1 text-sky-700 underline">
+              <button type="button" onClick={clear} className={`mt-1 ${LINK} ${FOCUS_RING}`}>
                 清除篩選
               </button>
               {!filters.hidden && <p className="mt-2">也可以打開「也顯示排除、近似重複、內容不足」。</p>}
             </EmptyState>
           ) : (
-            <CurateTable
+            <CurateList
               data={list.data}
               offFilter={offFilter}
               onPage={goToPage}
@@ -374,7 +381,7 @@ export default function CuratePage() {
   );
 }
 
-function CurateTable({
+function CurateList({
   data,
   offFilter,
   onPage,
@@ -401,159 +408,39 @@ function CurateTable({
   const from = location.pathname + location.search;
   return (
     <div>
-      <p className="mb-2 text-sm text-slate-600" data-testid="curate-total">
+      <p className="mb-2 text-sm text-fg-sub tabular-nums" data-testid="curate-total">
         共 {data.total} 篇，第 {data.page} / {pages} 頁
       </p>
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-        <table className="w-full min-w-[1000px] text-left text-sm">
-          <thead className="bg-slate-50 text-xs text-slate-600">
-            <tr>
-              <th className="px-3 py-2 font-medium">標題</th>
-              <th className="px-3 py-2 font-medium">狀態</th>
-              <th className="px-3 py-2 font-medium">讀者</th>
-              <th className="px-3 py-2 font-medium">決定與分類</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.items.map((item) => (
-              <CurateRow
-                key={item.id}
-                item={item}
-                from={from}
-                note={offFilter[item.id] ?? null}
-                onSaved={onSaved}
-                onLateSaved={onLateSaved}
-                onError={onError}
-                onSaveStart={onSaveStart}
-                onSaveEnd={onSaveEnd}
-              />
-            ))}
-          </tbody>
-        </table>
+      <div className="space-y-3">
+        {data.items.map((item) => (
+          <CurateCard
+            key={item.id}
+            item={item}
+            from={from}
+            note={offFilter[item.id] ?? null}
+            onSaved={onSaved}
+            onLateSaved={onLateSaved}
+            onError={onError}
+            onSaveStart={onSaveStart}
+            onSaveEnd={onSaveEnd}
+          />
+        ))}
       </div>
       {off > 0 && data.page < pages && (
-        <p data-testid="paging-hint" className="mt-3 text-sm text-slate-700">
+        <p data-testid="paging-hint" className="mt-3 text-sm text-fg-sub">
           有 {off} 篇已不符合篩選，換頁前會先重新整理清單：按「下一頁」會重新載入這一頁（補上還沒看過的報告），再按一次才會換頁。
         </p>
       )}
       {off > 0 && data.page >= pages && (
         // the last (or only) page: 下一頁 is disabled, so do not point at it
-        <p data-testid="paging-hint" className="mt-3 text-sm text-slate-700">
+        <p data-testid="paging-hint" className="mt-3 text-sm text-fg-sub">
           有 {off} 篇已不符合篩選。
-          <button
-            type="button"
-            onClick={onReload}
-            className="ml-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-          >
+          <button type="button" onClick={onReload} className={`${BTN} ml-2 px-3 py-1 text-sm`}>
             重新整理清單
           </button>
         </p>
       )}
       <Pager page={data.page} pages={pages} onPage={onPage} />
     </div>
-  );
-}
-
-function CurateRow({
-  item,
-  from,
-  note,
-  onSaved,
-  onLateSaved,
-  onError,
-  onSaveStart,
-  onSaveEnd,
-}: {
-  item: CurationListItem;
-  from: string;
-  /** Set when a save moved this row out of the current filters: it stays, faded, with this label. */
-  note: string | null;
-  onSaved: (id: number, curation: Curation) => void;
-  onLateSaved: (id: number, curation: Curation) => void;
-  onError: PushError;
-  onSaveStart: () => void;
-  onSaveEnd: () => void;
-}) {
-  const meta = [item.source_domain, formatDate(item.published_at), item.topic_ids.join(", ")].filter(
-    (v) => v && v !== "—",
-  );
-  return (
-    <tr
-      className={`border-t border-slate-100 align-top ${note !== null ? "opacity-60" : ""}`}
-      data-testid="curate-row"
-      data-off-filter={note !== null ? "true" : undefined}
-    >
-      <td className="max-w-md px-3 py-2">
-        <Link to={`/reports/${item.id}`} state={{ from }} className="font-medium text-sky-800 hover:underline">
-          {item.title || `（沒有標題）#${item.id}`}
-        </Link>
-        <p className="mt-1 text-xs text-slate-600">{meta.join(" · ") || "—"}</p>
-        {item.summary_preview && <p className="mt-1 text-xs text-slate-600">{item.summary_preview}</p>}
-        {item.warnings.map((w, i) => (
-          <p key={`${i}-${w}`} className="mt-1 text-xs text-orange-700">
-            {w}
-          </p>
-        ))}
-      </td>
-      <td className="px-3 py-2">
-        <div className="mb-1">
-          <RelevanceTag level={item.relevance_level} />
-        </div>
-        <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
-      </td>
-      <td className="whitespace-nowrap px-3 py-2" data-testid="reader-scores">
-        <ReaderScores readers={item.readers} primary={item.primary_reader} />
-      </td>
-      <td className="px-3 py-2">
-        <CurationControls
-          reportId={item.id}
-          curation={item.curation}
-          reportStatus={item.status}
-          compact
-          onSaved={(c) => onSaved(item.id, c)}
-          onLateSaved={onLateSaved}
-          onError={onError}
-          onSaveStart={onSaveStart}
-          onSaveEnd={onSaveEnd}
-        />
-        {note !== null && (
-          <p className="mt-1.5">
-            <span
-              data-testid="off-filter-note"
-              className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700"
-            >
-              {note}
-            </span>
-            <span className="sr-only">，不符合目前的篩選，換頁或重新整理後會消失</span>
-          </p>
-        )}
-      </td>
-    </tr>
-  );
-}
-
-/** `業務 1 · 研發 2 · PM 2 · 主管 3` in a fixed order; the primary reader is bold. */
-function ReaderScores({ readers, primary }: { readers: CurationReader[]; primary: string | null }) {
-  if (readers.length === 0) return <span className="text-slate-500">—</span>;
-  const scoreOf = (name: string) => readers.find((r) => r.reader === name)?.score ?? null;
-  // A reader name we do not know is still shown (after the four), never dropped.
-  const extra = readers
-    .map((r) => r.reader)
-    .filter((name): name is string => !!name && !(READERS as readonly string[]).includes(name));
-  const names = [...READERS, ...new Set(extra)] as string[];
-  return (
-    <>
-      {names.map((name, i) => {
-        const score = scoreOf(name);
-        return (
-          <span key={name}>
-            {i > 0 && <span className="text-slate-400"> · </span>}
-            <span className={name === primary ? "font-bold text-slate-900" : "text-slate-700"}>
-              {name} {score ?? "—"}
-            </span>
-          </span>
-        );
-      })}
-    </>
   );
 }

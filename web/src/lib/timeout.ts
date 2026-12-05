@@ -3,6 +3,8 @@ import { ApiError } from "./api";
 /** A save (and the check after a lost answer) that has not answered after this long counts as a lost answer. */
 export const SAVE_TIMEOUT_MS = 30_000;
 export const TIMEOUT_MESSAGE = "伺服器太久沒有回應";
+/** A quiet (background) request that has not answered after this long is given up and shown as a failure. */
+export const QUIET_REFRESH_TIMEOUT_MS = 15_000;
 
 /**
  * Run a request with a timer. On timeout it aborts and fails as `ApiError(0)` (no answer at all), which
