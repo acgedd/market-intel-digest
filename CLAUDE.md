@@ -25,6 +25,7 @@
 - 開發進度表（每步狀態、負責人、commit）：`docs/planning/ROADMAP.md`
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
 - s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
+- s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定；D1–D17 等確認）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
