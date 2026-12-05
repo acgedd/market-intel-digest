@@ -1,8 +1,20 @@
 # 目前進度
 
-最後更新：2026-12-05 深夜（s20 上傳頁完成、已 merge 進 main 並 push（`9c66337`），未部署；下一步等使用者決定真檔實測、部署，見第一節）
+最後更新：2026-12-05 深夜（s20 上傳頁完成、已 push、已部署到 Agent37 並實測 70 MB；下一步等使用者選：UI 深色改版或其他，見第一節）
 
-## 2026-12-05 深夜 s20 上傳頁完成（下次從這裡接，最新）
+## 2026-12-05 深夜 s20 部署到 Agent37（完成）
+
+- 使用者同意部署。Claude 經 SSH 照第 11 節做（指令從部署文件抽出來執行，22:30 台灣時間）：
+  - `-CodeOnly -KeywordsPath` 打包（commit `5050a3d`），`verify_deploy_bundle.py --browser` 399 項全過；上傳後 md5 相同，包內沒有資料庫。舊包改名 `~/mir-update-37b4a59.tar.gz`。
+  - 確認沒有蒐集在跑；停止伺服器；備份 `~/mir-db-backups/mir-20261205-143023.db`（integrity ok，reports 1050、activity_log 5359）。
+  - 換程式（舊版在 `~/mir-old`，前一個 `~/mir-old` 改名 `mir-old-日期`）；`deploy/` 沒變，`.env` 不用加欄位。
+  - 套件裝完（新增 python-pptx、python-docx、python-multipart）；migrate 備份 `mir.before-migrate-20261205-143100.db`，新增 `reports` 的 license_scope、sharepoint_url、upload_status、upload_error、uploaded_at、processing_started_at。
+  - 啟動 PID 1096；公開網址 health 200、`/upload` 200、`/api/uploads` 未登入 401；只有 1 個伺服器；server.log 沒有錯誤、沒有 key。
+- 70 MB 代理測試（使用者在瀏覽器做）：上傳 70 MB 的 PDF（屬性 Title 含 Confidential，故意設計成整個收下後才拒絕）→ 顯示「文件屬性（Title）標示機密，已拒絕」。代表代理沒有擋 70 MB。伺服器確認：動態紀錄只有「拒絕：標示機密」、沒有檔名；上傳報告 0 篇；沒花 AI 費用。
+- 伺服器備份照舊保留：`~/mir-db-backups/`、`~/mir-old`、`~/mir-old-*`、`~/mir-backup-20261129-035103*`。
+- 還在等：2026-12-07 週一 03:00 第一次正式排程，跑完看設定頁「最近執行」。
+
+## 2026-12-05 深夜 s20 上傳頁完成
 
 - main = `5bb1dc7`（fast-forward）；文件 `9c66337`；2026-12-05 已 push。全部測試通過（一次只跑一種）：pytest 36 檔 2,330 passed／2 skipped；Vitest 459；`npm audit` 0；build；e2e 60 passed／1 skipped；`verify_deploy_bundle.py --browser` 399 項全過。
 - merge 後第一次跑 e2e 找到 3 個問題並修好（`d86c00d`、`5bb1dc7`）：假 AI 相關度改「低」；上傳後品質檢查只更新那一篇（使用者決定）；鎖住的 e2e 改兩處（使用者同意：文件庫接受「自動（Internal Insight）」、四種測試檔不同內容）。細節、情境對照表、已知風險在 `s20_upload_plan.md`「完成紀錄」。
@@ -12,7 +24,7 @@
 - 下一步（都要先問使用者）：
   1. （已完成）commit 文件、push。
   2. （已完成，用虛構 PowerPoint，US$0.025）真實 AI 實測：結果與發現在 `docs/evidence/s20_realtest_20261205.md`；匯出的原文連結改用 SharePoint 連結（已 push）。
-  3. 部署 Agent37：先 `python -m mir.api migrate`（加 `reports.processing_started_at`）；部署後用約 70 MB 的檔測代理的大小上限與逾時（最壞約 2 分鐘）。
+  3. （已完成，見上一節）部署 Agent37 與 70 MB 測試。
   4. 之後：UI 深色改版（下一節），或 s24 PWA、s27 驗收、s28、s29、投稿 s30–s33。
 
 ## 2026-12-05 UI 深色改版（設計已定大半，還沒寫程式）
