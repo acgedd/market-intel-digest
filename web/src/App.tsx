@@ -11,6 +11,7 @@ import NotFoundPage from "./pages/NotFoundPage";
 import NotOpenPage from "./pages/NotOpenPage";
 import ReportDetailPage from "./pages/ReportDetailPage";
 import SettingsPage from "./pages/SettingsPage";
+import UploadPage from "./pages/UploadPage";
 
 /** The old report list page is gone: /reports goes to /curate and keeps the filters in the address. */
 function ReportsRedirect() {
@@ -36,6 +37,7 @@ export default function App() {
           <Route path="curate" element={<CuratePage />} />
           <Route path="newsletter" element={<NewsletterPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="upload" element={<UploadPage />} />
           <Route path="reports/:id" element={<ReportDetailPage />} />
           {NOT_OPEN_ITEMS.map((item) => (
             <Route key={item.path} path={item.path.slice(1)} element={<NotOpenPage label={item.label} />} />

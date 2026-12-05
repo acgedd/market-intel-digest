@@ -34,9 +34,9 @@ export function reportBadges(r: Flags): Badge[] {
   return out;
 }
 
-/** The labels of the curation page: the ordinary ones plus 「僅限內部使用」 for internal-only reports. */
+/** The labels of the curation page: the ordinary ones plus 「內部購買，僅限內部使用」 for internal-only reports. */
 export function curationBadges(r: Flags & { curation: Pick<Curation, "internal_only"> }): Badge[] {
   const out = reportBadges(r);
-  if (r.curation.internal_only) out.push({ key: "internal_only", label: "僅限內部使用", tone: "orange" });
+  if (r.curation.internal_only) out.push({ key: "internal_only", label: "內部購買，僅限內部使用", tone: "orange" });
   return out;
 }
