@@ -7,7 +7,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { path: "/activity", label: "即時動態", open: true },
-  { path: "/upload", label: "上傳", open: false },
+  { path: "/upload", label: "上傳", open: true },
   { path: "/curate", label: "挑選與歸類", open: true },
   { path: "/newsletter", label: "電子報", open: true },
   { path: "/settings", label: "設定", open: true },

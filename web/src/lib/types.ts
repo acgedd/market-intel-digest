@@ -7,6 +7,10 @@ export interface Me {
 
 export interface ReportListItem {
   id: number;
+  /** "upload" for an internally purchased report added on the upload page; absent or other for collected ones. */
+  source_type?: string | null;
+  license_scope?: string | null;
+  sharepoint_url?: string | null;
   title: string | null;
   url: string;
   source_domain: string | null;
