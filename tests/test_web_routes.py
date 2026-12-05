@@ -57,6 +57,8 @@ def dist(tmp_path) -> Path:
     write(root / "assets" / "index-AbC_1.js", JS_BODY)
     write(root / "assets" / "index-XyZ-2.css", CSS_BODY)
     write(root / "assets" / "logo-1.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>")
+    write(root / "assets" / "x-abc123.woff2", "wOF2-fake-font")
+    write(root / "assets" / "y-abc123.woff", "wOFF-fake-font")
     # things that must never be served, even though they are inside or next to dist
     write(root / ".env", f"ANTHROPIC_API_KEY={MARKER}\n")
     write(root / "notes.txt", MARKER)
@@ -194,6 +196,19 @@ def test_js_and_css_are_cached_long(web, name, content_type, body):
     assert r.text == body
     assert r.headers["content-type"] == content_type
     assert r.headers.get_list("cache-control") == [LONG_CACHE]   # not also the API's no-store
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("name, content_type", [
+    ("x-abc123.woff2", "font/woff2"),
+    ("y-abc123.woff", "font/woff"),
+])
+def test_font_assets_long_cached(web, name, content_type):
+    """Hashed font files (ui dark redesign) are cached like js and css, not re-downloaded on every visit."""
+    r = web.get(f"/assets/{name}")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == content_type
+    assert r.headers.get_list("cache-control") == [LONG_CACHE]
     assert r.headers["x-content-type-options"] == "nosniff"
 
 

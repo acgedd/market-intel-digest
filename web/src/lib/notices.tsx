@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { ALERT_DANGER, BTN } from "./ui";
 
 /**
  * App-level error notices. A save of 挑選與歸類 can fail after the user left the row or the page; the
@@ -82,7 +83,7 @@ function noticeText(n: Notice): string {
 }
 
 /**
- * The red notices, one per failed save, each with a dismiss button. The newest MAX_NOTICES show, with a line
+ * The danger notices, one per failed save, each with a dismiss button. The newest MAX_NOTICES show, with a line
  * for the older ones. Sticky under the header, so a failure stays in view after scrolling. The region and its
  * live area are always mounted (and never `display: none`), so screen readers announce new notices.
  */
@@ -95,11 +96,11 @@ export function NoticeList() {
       role="region"
       aria-label="儲存失敗通知"
       data-testid="notice-list"
-      className={`sticky top-14 z-10 ${notices.length > 0 ? "mb-3" : ""}`}
+      className={`sticky top-14 z-10 bg-canvas ${notices.length > 0 ? "mb-3" : ""}`}
     >
       <div aria-live="polite" className="space-y-2">
         {older > 0 && (
-          <p data-testid="notice-older" className="rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+          <p data-testid="notice-older" className={ALERT_DANGER}>
             另有 {older} 則較早的失敗訊息
           </p>
         )}
@@ -107,14 +108,14 @@ export function NoticeList() {
           <div
             key={n.key}
             data-testid="app-notice"
-            className="flex items-start justify-between gap-3 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900"
+            className={`flex items-start justify-between gap-3 ${ALERT_DANGER}`}
           >
             <p>{noticeText(n)}</p>
             <button
               type="button"
               onClick={() => dismiss(n.key)}
               aria-label={`關閉報告 #${n.reportId} 的通知`}
-              className="shrink-0 rounded border border-red-400 bg-white px-2 py-0.5 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+              className={`${BTN} shrink-0 px-2 py-0.5`}
             >
               關閉
             </button>

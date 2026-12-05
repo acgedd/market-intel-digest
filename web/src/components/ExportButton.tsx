@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiError, apiDownload, saveBlob } from "../lib/api";
+import { BTN_STRONG } from "../lib/ui";
 
 type ExportState =
   | { status: "idle" }
@@ -44,27 +45,27 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
         type="button"
         disabled={disabled}
         onClick={run}
-        className="rounded-md bg-sky-700 px-3 py-1.5 text-sm text-white hover:bg-sky-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:bg-slate-300 disabled:text-slate-600"
+        className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
       >
         {running ? "匯出中…" : adoptedTotal === null ? "匯出已採用的報告（zip）" : `匯出已採用的 ${adoptedTotal} 篇（zip）`}
       </button>
-      {empty && !running && <p className="text-xs text-slate-600">還沒有採用任何報告</p>}
-      <p className="text-xs text-slate-500">匯出全部已採用的報告，不受篩選影響</p>
+      {empty && !running && <p className="text-xs text-fg-sub">還沒有採用任何報告</p>}
+      <p className="text-xs text-fg-sub">匯出全部已採用的報告，不受篩選影響</p>
       <div aria-live="polite">
         {state.status === "done" && (
           <>
-            <p className="text-sm text-emerald-800" data-testid="export-done">
+            <p className="text-sm text-fg" data-testid="export-done">
               {state.count === null ? "已下載" : `已下載 ${state.count} 篇`}
             </p>
             {state.warning && (
-              <p role="status" className="text-sm text-orange-700" data-testid="export-warning">
+              <p role="status" className="text-sm text-warn" data-testid="export-warning">
                 {warningText(state.warning)}
               </p>
             )}
           </>
         )}
         {state.status === "error" && (
-          <p role="alert" className="text-sm text-red-700" data-testid="export-error">
+          <p role="alert" className="text-sm text-danger" data-testid="export-error">
             匯出失敗：{state.message}
           </p>
         )}

@@ -35,7 +35,7 @@ export function Highlight({ text, needle }: { text: string; needle: string }) {
     <>
       {splitHighlight(text, needle).map((p, i) =>
         p.hit ? (
-          <mark key={i} className="rounded bg-yellow-200 px-0.5 text-slate-900">
+          <mark key={i} className="rounded bg-fg/20 px-0.5 text-fg">
             {p.text}
           </mark>
         ) : (

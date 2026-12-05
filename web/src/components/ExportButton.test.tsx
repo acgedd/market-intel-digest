@@ -95,7 +95,7 @@ describe("ExportButton", () => {
     expect(await screen.findByTestId("export-done")).toHaveTextContent("已下載 3 篇");
     const warning = screen.getByTestId("export-warning");
     expect(warning).toHaveTextContent("檔案已下載，但動態紀錄沒有寫進去");
-    expect(warning).toHaveClass("text-orange-700");
+    expect(warning).toHaveClass("text-warn");
     expect(saveBlob).toHaveBeenCalledTimes(1);
   });
 
@@ -117,7 +117,7 @@ describe("ExportButton", () => {
     await userEvent.click(button());
     const alert = await screen.findByTestId("export-error");
     expect(alert).toHaveTextContent(text);
-    expect(alert).toHaveClass("text-red-700");
+    expect(alert).toHaveClass("text-danger");
     expect(saveBlob).not.toHaveBeenCalled();
     expect(screen.queryByTestId("export-done")).toBeNull();
     expect(button()).toBeEnabled(); // can try again

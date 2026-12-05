@@ -2,8 +2,53 @@
 
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", "Microsoft JhengHei", "Noto Sans TC", "Segoe UI", sans-serif;
+  --font-title: "Noto Sans TC", var(--font-sans);
+
+  --color-canvas: #1C1C1B;
+  --color-surface: #232322;
+  --color-fg: #EEEDE9;
+  --color-fg-sub: #B5B4AE;
+  --color-line: rgb(255 255 255 / .07);
+  --color-line-strong: rgb(255 255 255 / .16);
+  --color-chip: rgb(255 255 255 / .06);
+  --color-sage: #A9B59B;
+  --color-sand: #C8B48E;
+  --color-danger: #E3B4AE;
+  --color-danger-base: #C2908A;
+  --color-warn: #E2C99A;
+  --color-warn-base: #C8A86E;
+  --color-focus: rgb(238 237 233 / .7);
 }
 
 html {
   font-family: var(--font-sans);
+  color-scheme: dark;
+  background: var(--color-canvas);
+  color: var(--color-fg);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scale: none !important;
+  }
 }
