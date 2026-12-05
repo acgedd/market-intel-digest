@@ -5,6 +5,13 @@
                                                   prints one JSON line
   python tests/e2e_seed.py add-activity --db P    write one activity row (--error TEXT makes it an error row)
   python tests/e2e_seed.py cleanup --dir D        delete a folder made by `create`
+  python tests/e2e_seed.py fixtures --dir D --nonce N
+                                                  s20: write four small upload files (pdf, pptx, docx, xlsx; each
+                                                  with >= 200 characters of unique text) into D/fixtures; prints JSON
+  python tests/e2e_seed.py max-activity-id --db P print the highest activity_log id (s20 clean-up marker)
+  python tests/e2e_seed.py purge-uploads --db P --after-activity N
+                                                  s20: remove the uploaded reports (source_type = 'upload') and every
+                                                  row that points at them, and activity rows newer than N
 
 Never touches the real mir.db, anything under data/, or data/backups/: only files inside a
 fresh mir-e2e-* folder in the system temp folder are accepted.
@@ -18,6 +25,7 @@ import argparse
 import json
 import secrets
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -270,6 +278,125 @@ def add_activity(path: str, error: str | None, reason: str | None) -> int:
     return row_id
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# s20 upload fixtures and clean-up (web/e2e/upload.spec.ts)
+# ---------------------------------------------------------------------------------------------------------------
+
+UPLOAD_KINDS = ("pdf", "pptx", "docx", "xlsx")
+
+
+def fixture_lines(kind: str, nonce: str) -> list[str]:
+    """Plain ASCII sentences, about 450 characters, unique per kind and nonce (a repeated file is refused as a duplicate)."""
+    return [
+        f"E2E upload fixture {kind} {nonce}.",
+        "Industrial Ethernet switch shipments grew steadily across all regions during the survey period.",
+        "The analyst expects managed switch demand to keep rising as factories connect more machines to plant networks.",
+        "Respondents named reliability, cyber security and easy configuration as the three main buying reasons.",
+        "This paragraph exists only so that the extracted text is clearly longer than two hundred characters.",
+    ]
+
+
+def _pdf_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def make_pdf(lines: list[str]) -> bytes:
+    """A one-page PDF written by hand (Helvetica, one line of text per sentence) that pypdf can read."""
+    content = "BT /F1 11 Tf 40 760 Td 16 TL " + " ".join(f"({_pdf_escape(line)}) Tj T*" for line in lines) + " ET"
+    stream = content.encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def make_upload_fixtures(folder: str, nonce: str) -> dict[str, str]:
+    """Write the four fixture files into <folder>/fixtures (folder must be a mir-e2e-* temp folder); return their paths."""
+    base = Path(folder).resolve()
+    _refuse_if_protected(base / "fixtures")
+    if not nonce.replace("-", "").replace("_", "").isalnum():
+        raise SystemExit("nonce 只能是英數字、- 和 _")
+    target = base / "fixtures"
+    target.mkdir(exist_ok=True)
+    paths = {kind: target / f"e2e-{nonce}.{kind}" for kind in UPLOAD_KINDS}
+
+    paths["pdf"].write_bytes(make_pdf(fixture_lines("pdf", nonce)))
+
+    from pptx import Presentation
+    from pptx.util import Inches
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    frame = slide.shapes.add_textbox(Inches(0.5), Inches(0.5), Inches(8), Inches(5)).text_frame
+    frame.word_wrap = True
+    for index, line in enumerate(fixture_lines("pptx", nonce)):
+        (frame.paragraphs[0] if index == 0 else frame.add_paragraph()).text = line
+    deck.save(paths["pptx"])
+
+    from docx import Document
+    document = Document()
+    for line in fixture_lines("docx", nonce):
+        document.add_paragraph(line)
+    document.save(paths["docx"])
+
+    from openpyxl import Workbook
+    book = Workbook()
+    sheet = book.active
+    for line in fixture_lines("xlsx", nonce):
+        sheet.append([line])
+    book.save(paths["xlsx"])
+    return {kind: str(path) for kind, path in paths.items()}
+
+
+def max_activity_id(path: str) -> int:
+    target = Path(path)
+    _refuse_if_protected(target)
+    con = sqlite3.connect(target, timeout=30)
+    try:
+        return int(con.execute("SELECT COALESCE(MAX(id), 0) FROM activity_log").fetchone()[0])
+    finally:
+        con.close()
+
+
+def purge_uploads(path: str, after_activity: int) -> int:
+    """Take away what upload.spec.ts added, so the other specs (and the second browser) see the seeded data again.
+    On a database without the s20 columns there is nothing to take away. Returns the number of reports removed."""
+    target = Path(path)
+    _refuse_if_protected(target)
+    con = sqlite3.connect(target, timeout=30)
+    try:
+        columns = [row[1] for row in con.execute("PRAGMA table_info(reports)")]
+        ids = []
+        if "source_type" in columns:
+            ids = [row[0] for row in con.execute("SELECT id FROM reports WHERE source_type = 'upload'")]
+        marks = ",".join("?" * len(ids))
+        for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            if table == "reports" or not ids:
+                continue
+            if "report_id" in [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]:
+                con.execute(f'DELETE FROM "{table}" WHERE report_id IN ({marks})', ids)
+        if ids:
+            con.execute(f"DELETE FROM reports WHERE id IN ({marks})", ids)
+        con.execute("DELETE FROM activity_log WHERE id > ?", (after_activity,))
+        con.commit()
+        return len(ids)
+    finally:
+        con.close()
+
+
 def cleanup(folder: str) -> None:
     path = Path(folder).resolve()
     if not path.name.startswith(PREFIX) or path.parent != _temp_base():
@@ -289,11 +416,25 @@ def main() -> int:
     add.add_argument("--reason")
     clean = sub.add_parser("cleanup")
     clean.add_argument("--dir", required=True)
+    fix = sub.add_parser("fixtures")
+    fix.add_argument("--dir", required=True)
+    fix.add_argument("--nonce", required=True)
+    top = sub.add_parser("max-activity-id")
+    top.add_argument("--db", required=True)
+    purge = sub.add_parser("purge-uploads")
+    purge.add_argument("--db", required=True)
+    purge.add_argument("--after-activity", type=int, required=True)
     args = parser.parse_args()
     if args.command == "create":
         print(json.dumps(create(), ensure_ascii=False))
     elif args.command == "add-activity":
         print(add_activity(args.db, args.error, args.reason))
+    elif args.command == "fixtures":
+        print(json.dumps(make_upload_fixtures(args.dir, args.nonce)))
+    elif args.command == "max-activity-id":
+        print(max_activity_id(args.db))
+    elif args.command == "purge-uploads":
+        print(purge_uploads(args.db, args.after_activity))
     else:
         cleanup(args.dir)
     return 0

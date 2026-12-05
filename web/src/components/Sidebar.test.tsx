@@ -25,20 +25,18 @@ describe("Sidebar", () => {
     expect(NAV_ITEMS.map((i) => i.label)).toEqual(["即時動態", "上傳", "挑選與歸類", "電子報", "設定"]);
   });
 
-  it("open items are links; not-open items are not links and do nothing when clicked", async () => {
+  it("U-39 every menu item is a link, 上傳 included; nothing is greyed out as 尚未開放", async () => {
     renderAt("/activity");
     expect(screen.getByRole("link", { name: "即時動態" })).toHaveAttribute("href", "/activity");
     expect(screen.queryByRole("link", { name: "最近的報告" })).toBeNull();
+    expect(screen.getByRole("link", { name: "上傳" })).toHaveAttribute("href", "/upload");
     expect(screen.getByRole("link", { name: "挑選與歸類" })).toHaveAttribute("href", "/curate");
     expect(screen.getByRole("link", { name: "電子報" })).toHaveAttribute("href", "/newsletter");
     expect(screen.getByRole("link", { name: "設定" })).toHaveAttribute("href", "/settings");
-    expect(screen.getAllByRole("link")).toHaveLength(4);
-    expect(screen.queryByRole("link", { name: /上傳/ })).toBeNull();
-    expect(screen.queryByTestId("nav-disabled-settings")).toBeNull();
-    const upload = screen.getByTestId("nav-disabled-upload");
-    expect(upload).toHaveAttribute("aria-disabled", "true");
-    expect(upload).toHaveTextContent("尚未開放");
-    await userEvent.click(upload);
-    expect(screen.getByTestId("where")).toHaveTextContent("/activity");
+    expect(screen.getAllByRole("link")).toHaveLength(5);
+    expect(screen.queryByTestId("nav-disabled-upload")).toBeNull();
+    expect(screen.queryByText("尚未開放")).toBeNull();
+    await userEvent.click(screen.getByRole("link", { name: "上傳" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/upload");
   });
 });
