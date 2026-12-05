@@ -1262,7 +1262,7 @@ EXPORT_URL = "/api/curation/export"
 PLAN_CSV_COLUMNS = [c.strip() for c in
                     ("編號, 檔案路徑, 標題, 原文連結, 來源網域, 發布者, 發布日期, 系統找到時間(UTC), 文件庫, 子資料夾, 分類方式, "
                      "系統子題, 主題ID, 相關度, 主要讀者, 讀者分數, 摘要依據, 數字檢查, 僅限內部使用, 注意事項, 採用者, "
-                     "採用時間(UTC)").split(",")]
+                     "採用時間(UTC), 來源類型, 授權範圍").split(",")]   # s20 D14 added the last two
 
 
 def adopt(client: TestClient, *rids: int) -> None:
@@ -1566,7 +1566,7 @@ def test_export_metadata_csv(client, account):
         "系統找到時間(UTC)": "2026-11-01T10:00:00Z", "文件庫": "Public source", "子資料夾": "Technology",
         "分類方式": "人工", "系統子題": "IT/OT Convergence", "主題ID": "MT-08, TE-01", "相關度": "高", "主要讀者": "業務",
         "讀者分數": "業務:1；研發:2；PM:2；主管:3", "摘要依據": "全文", "數字檢查": "通過", "僅限內部使用": "否",
-        "注意事項": "", "採用者": account["username"]}
+        "注意事項": "", "採用者": account["username"], "來源類型": "", "授權範圍": ""}
     assert (rows[2]["分類方式"], rows[2]["主題ID"], rows[2]["讀者分數"]) == ("自動", "MT-08", "")
 
 
