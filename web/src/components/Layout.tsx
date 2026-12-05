@@ -8,7 +8,9 @@ import Sidebar from "./Sidebar";
 
 export default function Layout() {
   const auth = useAuth();
-  const [menuOpen, setMenuOpen] = useState(true);
+  // On a phone the 13rem menu would leave about 120px for the page: start closed below 768px wide
+  // (where matchMedia does not exist, for example in unit tests, it starts open).
+  const [menuOpen, setMenuOpen] = useState(() => !window.matchMedia || window.matchMedia("(min-width: 768px)").matches);
   const [loggingOut, setLoggingOut] = useState(false);
   return (
     <NoticeProvider>
