@@ -8,6 +8,7 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
 import { formatDate, formatDateTime } from "../lib/format";
 import { safeExternalUrl } from "../lib/safeUrl";
+import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, LINK, SEG_ON } from "../lib/ui";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
 type DetailState =
@@ -52,14 +53,14 @@ export default function ReportDetailPage() {
 
   return (
     <section className="max-w-5xl">
-      <Link to={back} className="text-sm text-sky-700 underline">
+      <Link to={back} className={`${LINK} text-sm`}>
         ← 回到挑選與歸類
       </Link>
       <div className="mt-3">
         {state.status === "loading" && <LoadingBlock rows={4} label="報告載入中…" />}
         {state.status === "missing" && (
           <EmptyState title={`找不到這篇報告（#${id}）`}>
-            <Link to="/curate" className="text-sky-700 underline">
+            <Link to="/curate" className={LINK}>
               回到挑選與歸類
             </Link>
           </EmptyState>
@@ -86,7 +87,7 @@ function ExternalLink({ url, children }: { url: string | null; children: ReactNo
   const safe = safeExternalUrl(url);
   if (!safe) return <span className="break-all">{children}</span>;
   return (
-    <a href={safe} target="_blank" rel="noopener noreferrer" className="break-all text-sky-800 underline">
+    <a href={safe} target="_blank" rel="noopener noreferrer" className={`${LINK} break-all`}>
       {children}
     </a>
   );
@@ -94,12 +95,12 @@ function ExternalLink({ url, children }: { url: string | null; children: ReactNo
 
 function Warn({ tone, title, children }: { tone: "red" | "orange" | "gray"; title: string; children?: ReactNode }) {
   const cls = {
-    red: "border-red-300 bg-red-50 text-red-900",
-    orange: "border-orange-300 bg-orange-50 text-orange-900",
-    gray: "border-slate-300 bg-slate-100 text-slate-800",
+    red: "bg-danger-base/20 text-danger",
+    orange: "bg-warn-base/18 text-warn",
+    gray: "bg-chip text-fg",
   }[tone];
   return (
-    <li className={`rounded-md border p-3 ${cls}`}>
+    <li className={`rounded-lg px-3 py-2.5 ${cls}`}>
       <p className="font-semibold">{title}</p>
       {children && <div className="mt-1 text-sm">{children}</div>}
     </li>
@@ -126,7 +127,7 @@ function Warnings({ r }: { r: ReportDetail }) {
     items.push(
       <Warn key="dup" tone="gray" title="近似重複">
         {r.duplicate_reason && <p>{r.duplicate_reason}</p>}
-        <Link to={`/reports/${r.duplicate_of}`} className="text-sky-800 underline">
+        <Link to={`/reports/${r.duplicate_of}`} className={LINK}>
           原報告 #{r.duplicate_of}
         </Link>
       </Warn>,
@@ -151,8 +152,8 @@ function Warnings({ r }: { r: ReportDetail }) {
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[8rem_1fr] gap-2 border-t border-slate-100 py-1.5 text-sm first:border-t-0">
-      <dt className="text-slate-500">{label}</dt>
+    <div className="grid grid-cols-[8rem_1fr] gap-2 border-t border-line py-1.5 text-sm first:border-t-0">
+      <dt className="text-fg-sub">{label}</dt>
       <dd className="min-w-0">{children ?? "—"}</dd>
     </div>
   );
@@ -201,12 +202,12 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   return (
     <article>
       <Warnings r={r} />
-      <h1 className="text-xl font-semibold">{r.title || `（沒有標題）#${r.id}`}</h1>
+      <h1 className="font-title text-xl font-medium">{r.title || `（沒有標題）#${r.id}`}</h1>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <RelevanceTag level={r.relevance_level} />
         <Badges badges={[...reportBadges(r), ...uploadBadges(r, { internalLabel: true })]} />
       </div>
-      <dl className="mt-4 rounded-lg border border-slate-200 bg-white px-4 py-2">
+      <dl className="mt-4 rounded-xl border border-line bg-surface px-4 py-2">
         {isUpload ? (
           <>
             <Row label="來源類型">內部購買</Row>
@@ -251,17 +252,17 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
         <>
           <Section title="摘要">
             {r.summary ? (
-              <p className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
+              <p className={`${CARD} whitespace-pre-wrap leading-[1.7]`}>
                 {r.summary}
               </p>
             ) : (
-              <p className="text-slate-500">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
+              <p className="text-fg-sub">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
             )}
           </Section>
 
           {r.key_points.length > 0 && (
             <Section title="重點">
-              <ol className="list-decimal space-y-1 pl-6">
+              <ol className="list-decimal space-y-1.5 pl-6 leading-[1.7]">
                 {r.key_points.map((p, i) => (
                   <li key={i}>{textOf(p)}</li>
                 ))}
@@ -271,7 +272,7 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
 
           {r.key_numbers.length > 0 && (
             <Section title="關鍵數據">
-              <ul className="list-disc space-y-1 pl-6">
+              <ul className="list-disc space-y-1.5 pl-6 leading-[1.7]">
                 {r.key_numbers.map((n, i) => (
                   <li key={i}>{textOf(n)}</li>
                 ))}
@@ -282,12 +283,12 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
           {r.readers.length > 0 && (
             <Section title="讀者">
               {r.reader_reason_flag && (
-                <p className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+                <p className={`${ALERT_WARN} mb-2`}>
                   讀者理由提示：{r.reader_reason_flag}
                 </p>
               )}
-              <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
-                <thead className="bg-slate-50 text-xs text-slate-600">
+              <table className="w-full rounded-xl border border-line bg-surface text-left text-sm">
+                <thead className="text-xs text-fg-sub">
                   <tr>
                     <th className="px-3 py-2 font-medium">讀者</th>
                     <th className="px-3 py-2 font-medium">分數</th>
@@ -298,12 +299,12 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
                   {r.readers.map((x, i) => {
                     const primary = x.reader !== undefined && x.reader === r.primary_reader;
                     return (
-                      <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
+                      <tr key={i} className={`border-t border-line ${primary ? "font-semibold" : ""}`}>
                         <td className="px-3 py-2">
                           {x.reader ?? "—"}
-                          {primary && <span className="ml-1 text-xs text-sky-700">（主要讀者）</span>}
+                          {primary && <span className="ml-1 text-xs text-fg-sub">（主要讀者）</span>}
                         </td>
-                        <td className="px-3 py-2">{x.score ?? "—"}</td>
+                        <td className="px-3 py-2 tabular-nums">{x.score ?? "—"}</td>
                         <td className="px-3 py-2">{x.reason ?? "—"}</td>
                       </tr>
                     );
@@ -317,7 +318,7 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
 
       <Section title={`數字對照（${r.number_evidence.length}）`} testId="number-evidence">
         {r.number_evidence.length === 0 ? (
-          <p className="text-slate-500">摘要、重點、讀者理由裡沒有需要對照的數字。</p>
+          <p className="text-fg-sub">摘要、重點、讀者理由裡沒有需要對照的數字。</p>
         ) : (
           <EvidenceTable rows={r.number_evidence} />
         )}
@@ -328,9 +329,9 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
 
 function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+    <div className="overflow-x-auto rounded-xl border border-line bg-surface">
       <table className="w-full min-w-[760px] text-left text-sm">
-        <thead className="bg-slate-50 text-xs text-slate-600">
+        <thead className="text-xs text-fg-sub">
           <tr>
             <th className="px-3 py-2 font-medium">數字</th>
             <th className="px-3 py-2 font-medium">出現在</th>
@@ -340,17 +341,17 @@ function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
         </thead>
         <tbody>
           {rows.map((e, i) => (
-            <tr key={i} data-testid="evidence-row" className="border-t border-slate-100 align-top">
-              <td className="whitespace-nowrap px-3 py-2 font-semibold">{e.number}</td>
-              <td className="px-3 py-2 text-xs text-slate-600">{e.places.map((p) => p.field).join("、") || "—"}</td>
+            <tr key={i} data-testid="evidence-row" className="border-t border-line align-top">
+              <td className="whitespace-nowrap px-3 py-2 font-semibold tabular-nums">{e.number}</td>
+              <td className="px-3 py-2 text-xs text-fg-sub">{e.places.map((p) => p.field).join("、") || "—"}</td>
               <td className="px-3 py-2">{e.cited_by_ai ? "是" : "否"}</td>
               <td className="px-3 py-2">
                 {e.found && e.source_sentence ? (
                   <Highlight text={e.source_sentence} needle={e.number} />
                 ) : e.found && e.omitted ? (
-                  <span className="text-slate-500">{e.omitted_reason ?? "對照省略：請看原文連結"}</span>
+                  <span className="text-fg-sub">{e.omitted_reason ?? "對照省略：請看原文連結"}</span>
                 ) : (
-                  <span className="font-semibold text-red-700">原文找不到這個數字</span>
+                  <span className="font-semibold text-danger">原文找不到這個數字</span>
                 )}
               </td>
             </tr>
@@ -362,11 +363,12 @@ function EvidenceTable({ rows }: { rows: NumberEvidence[] }) {
 }
 
 function LanguageSwitch({ english, onChange }: { english: boolean; onChange: (english: boolean) => void }) {
-  const base = "px-3 py-1 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500";
-  const on = "bg-sky-700 text-white";
-  const off = "bg-white text-slate-700 hover:bg-slate-100";
+  const base =
+    "px-3 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus";
+  const on = SEG_ON;
+  const off = "text-fg hover:bg-fg/5";
   return (
-    <div className="mt-6 inline-flex overflow-hidden rounded-md border border-slate-300" role="group" aria-label="摘要語言">
+    <div className="mt-6 inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong" role="group" aria-label="摘要語言">
       <button type="button" aria-pressed={!english} className={`${base} ${english ? off : on}`} onClick={() => onChange(false)}>
         中文
       </button>
@@ -413,10 +415,10 @@ function EnglishView({
     return (
       <Section title="English summary" testId="english">
         {!r.english_available ? (
-          <p className="text-slate-500">這篇還沒有中文摘要，無法產生英文版。</p>
+          <p className="text-fg-sub">這篇還沒有中文摘要，無法產生英文版。</p>
         ) : (
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <p className="text-sm text-slate-600">
+          <div className="rounded-xl border border-line bg-surface p-4">
+            <p className="text-sm text-fg-sub">
               這篇還沒有英文版。按下按鈕後由 AI 從原文寫英文摘要、重點與讀者理由（約 US$0.03，需要 30 到 60
               秒），之後會保存，再看不會再花錢。
             </p>
@@ -424,12 +426,12 @@ function EnglishView({
               type="button"
               onClick={generate}
               disabled={write.status === "working"}
-              className="mt-3 rounded-md bg-sky-700 px-3 py-1.5 text-sm text-white hover:bg-sky-800 disabled:cursor-wait disabled:opacity-60"
+              className={`${BTN_STRONG} mt-3 px-3 py-1.5 text-sm`}
             >
               {write.status === "working" ? "產生中…" : "產生英文版"}
             </button>
             {write.status === "error" && (
-              <p role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+              <p role="alert" className={`${ALERT_DANGER} mt-3`}>
                 {write.message}
               </p>
             )}
@@ -443,19 +445,19 @@ function EnglishView({
   return (
     <div data-testid="english">
       {en.check === "needs_review" && (
-        <p role="status" className="mt-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+        <p role="status" className={`${ALERT_DANGER} mt-4`}>
           <span className="font-semibold">需人工確認：</span>
           {en.check_note ?? "英文版的數字沒有全部在原文找到。"}
         </p>
       )}
       <Section title="Summary">
-        <p lang="en" className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-4 leading-relaxed">
+        <p lang="en" className={`${CARD} whitespace-pre-wrap leading-[1.7]`}>
           {en.summary}
         </p>
       </Section>
       {en.key_points.length > 0 && (
         <Section title="Key points">
-          <ol lang="en" className="list-decimal space-y-1 pl-6">
+          <ol lang="en" className="list-decimal space-y-1.5 pl-6 leading-[1.7]">
             {en.key_points.map((p, i) => (
               <li key={i}>{p}</li>
             ))}
@@ -464,8 +466,8 @@ function EnglishView({
       )}
       {en.readers.length > 0 && (
         <Section title="Readers">
-          <table className="w-full rounded-lg border border-slate-200 bg-white text-left text-sm">
-            <thead className="bg-slate-50 text-xs text-slate-600">
+          <table className="w-full rounded-xl border border-line bg-surface text-left text-sm">
+            <thead className="text-xs text-fg-sub">
               <tr>
                 <th className="px-3 py-2 font-medium">Reader</th>
                 <th className="px-3 py-2 font-medium">Score</th>
@@ -477,12 +479,12 @@ function EnglishView({
                 const primary = x.reader !== null && x.reader === r.primary_reader;
                 const score = x.reader === null ? undefined : scores.get(x.reader);
                 return (
-                  <tr key={i} className={`border-t border-slate-100 ${primary ? "font-semibold" : ""}`}>
+                  <tr key={i} className={`border-t border-line ${primary ? "font-semibold" : ""}`}>
                     <td className="px-3 py-2">
                       {(x.reader !== null && READER_EN[x.reader]) || x.reader || "—"}
-                      {primary && <span className="ml-1 text-xs text-sky-700">(primary)</span>}
+                      {primary && <span className="ml-1 text-xs text-fg-sub">(primary)</span>}
                     </td>
-                    <td className="px-3 py-2">{score ?? "—"}</td>
+                    <td className="px-3 py-2 tabular-nums">{score ?? "—"}</td>
                     <td className="px-3 py-2">{x.reason ?? "—"}</td>
                   </tr>
                 );
@@ -491,7 +493,7 @@ function EnglishView({
           </table>
         </Section>
       )}
-      <p className="mt-2 text-xs text-slate-500">
+      <p className="mt-2 text-xs text-fg-sub">
         英文版產生時間：{formatDateTime(en.generated_at)}。下方的數字對照表依中文摘要。
       </p>
     </div>

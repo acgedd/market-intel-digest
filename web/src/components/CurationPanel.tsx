@@ -3,6 +3,7 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { useNotices } from "../lib/notices";
 import type { Curation, CurationHistoryRow, ReportCuration } from "../lib/types";
+import { ALERT_DANGER, BTN, CARD } from "../lib/ui";
 import { CurationControls } from "./CurationControls";
 
 /** The 挑選與歸類 section of the report detail page: the controls plus the change history. */
@@ -79,19 +80,19 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
       <h2 id="curation-heading" className="mb-2 text-base font-semibold">
         挑選與歸類
       </h2>
-      <div className="rounded-lg border border-slate-200 bg-white p-4">
+      <div className={CARD}>
         {load.status === "loading" && (
-          <p role="status" className="text-sm text-slate-500">
+          <p role="status" className="text-sm text-fg-sub">
             挑選與歸類載入中…
           </p>
         )}
         {load.status === "error" && (
-          <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+          <div role="alert" className={ALERT_DANGER}>
             <p>挑選與歸類載入失敗：{load.message}</p>
             <button
               type="button"
               onClick={() => setReload((n) => n + 1)}
-              className="mt-2 rounded-md border border-red-400 bg-white px-3 py-1 text-red-900 hover:bg-red-100"
+              className={`${BTN} mt-2 px-3 py-1`}
             >
               重試
             </button>
@@ -117,21 +118,21 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
 
 function History({ rows, refreshFailed }: { rows: CurationHistoryRow[]; refreshFailed: boolean }) {
   return (
-    <div className="mt-4 border-t border-slate-100 pt-3">
+    <div className="mt-4 border-t border-line pt-3">
       {/* outside <details>: it must be seen while the history is closed */}
       {refreshFailed && (
-        <p role="status" className="mb-2 text-sm text-orange-800">
+        <p role="status" className="mb-2 text-sm text-warn">
           已儲存，但修改紀錄沒有更新，請重新整理頁面。
         </p>
       )}
       <details data-testid="curation-history">
-        <summary className="cursor-pointer text-sm text-slate-700">修改紀錄（{rows.length}）</summary>
+        <summary className="cursor-pointer text-sm text-fg">修改紀錄（{rows.length}）</summary>
         {rows.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">還沒有修改紀錄。</p>
+          <p className="mt-2 text-sm text-fg-sub">還沒有修改紀錄。</p>
         ) : (
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[520px] text-left text-sm">
-              <thead className="text-xs text-slate-600">
+              <thead className="text-xs text-fg-sub">
                 <tr>
                   <th className="px-2 py-1 font-medium">時間</th>
                   <th className="px-2 py-1 font-medium">欄位</th>
@@ -141,8 +142,8 @@ function History({ rows, refreshFailed }: { rows: CurationHistoryRow[]; refreshF
               </thead>
               <tbody>
                 {rows.map((h, i) => (
-                  <tr key={i} data-testid="history-row" className="border-t border-slate-100">
-                    <td className="whitespace-nowrap px-2 py-1">{formatDateTime(h.changed_at)}</td>
+                  <tr key={i} data-testid="history-row" className="border-t border-line">
+                    <td className="whitespace-nowrap px-2 py-1 tabular-nums">{formatDateTime(h.changed_at)}</td>
                     <td className="px-2 py-1">{FIELD_LABEL[h.field] ?? h.field}</td>
                     <td className="px-2 py-1">
                       {historyValue(h.field, h.old_value)} → {historyValue(h.field, h.new_value)}

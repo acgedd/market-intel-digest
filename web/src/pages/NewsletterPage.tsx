@@ -6,6 +6,7 @@ import { ApiError, apiFetch, isAbort, saveBlob } from "../lib/api";
 import { copyRich } from "../lib/clipboard";
 import { parseNewsletter, toHtmlDocument, toHtmlFragment } from "../lib/newsletterMarkdown";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CHIP, CHIP_DANGER, INPUT, LINK, PAGE_TITLE, SEG_ON } from "../lib/ui";
 import type {
   NewsletterGenerateResult,
   NewsletterReaderKey,
@@ -230,7 +231,7 @@ export default function NewsletterPage() {
   if (load.status === "loading") {
     return (
       <section>
-        <h1 className="mb-4 text-xl font-semibold">電子報</h1>
+        <h1 className={`${PAGE_TITLE} mb-4`}>電子報</h1>
         <LoadingBlock rows={4} />
       </section>
     );
@@ -238,7 +239,7 @@ export default function NewsletterPage() {
   if (load.status === "error") {
     return (
       <section>
-        <h1 className="mb-4 text-xl font-semibold">電子報</h1>
+        <h1 className={`${PAGE_TITLE} mb-4`}>電子報</h1>
         <ErrorState message={load.message} onRetry={() => fetchState()} />
       </section>
     );
@@ -250,8 +251,8 @@ export default function NewsletterPage() {
 
   return (
     <section className="max-w-6xl">
-      <h1 className="text-xl font-semibold">電子報</h1>
-      <p className="mt-2 text-sm text-slate-600">
+      <h1 className={PAGE_TITLE}>電子報</h1>
+      <p className="mt-2 text-sm text-fg-sub">
         只用已採用的報告（目前 {data.adopted_total} 篇），一份給業務、研發、PM、主管。系統不寄信，複製後請自己寄。
       </p>
 
@@ -260,11 +261,11 @@ export default function NewsletterPage() {
           type="button"
           onClick={() => requestGenerate("all")}
           disabled={running || anySaving}
-          className="rounded-md bg-sky-700 px-3 py-1.5 text-sm text-white hover:bg-sky-800 disabled:cursor-wait disabled:opacity-60"
+          className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
         >
           產生四份電子報
         </button>
-        <span className="text-xs text-slate-500">期別：{data.issue_date}</span>
+        <span className="text-xs text-fg-sub tabular-nums">期別：{data.issue_date}</span>
       </div>
 
       {confirm !== null && !running && (
@@ -281,17 +282,17 @@ export default function NewsletterPage() {
             const g = gen[r.key]!;
             if (g.status === "error") {
               return (
-                <li key={r.key} role="alert" className="rounded-md border border-red-300 bg-red-50 p-2 text-red-900">
+                <li key={r.key} role="alert" className={ALERT_DANGER}>
                   {r.reader}：失敗：{g.message}
                 </li>
               );
             }
             return (
-              <li key={r.key} className="text-slate-700" role={g.status === "working" ? "status" : undefined}>
+              <li key={r.key} className="text-fg" role={g.status === "working" ? "status" : undefined}>
                 {r.reader}：<span>{g.status === "working" ? "產生中…" : "完成"}</span>
                 {g.status === "ok" &&
                   g.warnings.map((w, i) => (
-                    <p key={i} data-testid="gen-warning" className="ml-4 text-xs text-amber-800">
+                    <p key={i} data-testid="gen-warning" className="ml-4 text-xs text-warn">
                       注意：{w}
                     </p>
                   ))}
@@ -301,7 +302,7 @@ export default function NewsletterPage() {
         </ul>
       )}
 
-      <div role="tablist" aria-label="讀者" className="mt-5 flex flex-wrap gap-1 border-b border-slate-200">
+      <div role="tablist" aria-label="讀者" className="mt-5 flex flex-wrap gap-1 border-b border-line">
         {data.readers.map((r) => {
           const labels = tabLabels(r, isDirty(r, edits));
           const on = r.key === active;
@@ -332,12 +333,12 @@ export default function NewsletterPage() {
                 tabRefs.current[keys[next]]?.focus();
               }}
               className={`-mb-px rounded-t-md border px-3 py-2 text-sm ${
-                on ? "border-slate-200 border-b-white bg-white font-medium" : "border-transparent text-slate-600 hover:bg-slate-100"
+                on ? "border-line border-b-surface bg-surface font-medium text-fg" : "border-transparent text-fg-sub hover:bg-fg/5"
               }`}
             >
               {r.title}
               {labels.map((l) => (
-                <span key={l} className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
+                <span key={l} className={`ml-1.5 rounded px-1.5 py-0.5 text-xs ${l === "需人工確認" ? CHIP_DANGER : CHIP}`}>
                   {l}
                 </span>
               ))}
@@ -346,7 +347,7 @@ export default function NewsletterPage() {
         })}
       </div>
 
-      <div role="tabpanel" id={`panel-${current.key}`} aria-labelledby={`tab-${current.key}`} className="rounded-b-md border border-t-0 border-slate-200 bg-white p-4">
+      <div role="tabpanel" id={`panel-${current.key}`} aria-labelledby={`tab-${current.key}`} className="rounded-b-md border border-t-0 border-line bg-surface p-4">
         <ReaderPanel
           key={current.key}
           r={current}
@@ -374,13 +375,13 @@ export default function NewsletterPage() {
       {data.excluded.length > 0 && (
         <div className="mt-6">
           <h2 className="mb-2 text-base font-semibold">未放入的採用報告</h2>
-          <ul data-testid="excluded-list" className="space-y-1 text-sm text-slate-700">
+          <ul data-testid="excluded-list" className="space-y-1 text-sm text-fg">
             {data.excluded.map((x, i) => (
-              <li key={`${x.id}-${i}`} className="rounded-md border border-slate-200 bg-white px-3 py-2">
-                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+              <li key={`${x.id}-${i}`} className="rounded-lg border border-line bg-surface px-3 py-2">
+                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className={LINK}>
                   {x.title}
                 </Link>
-                <span className="ml-2 text-slate-600">
+                <span className="ml-2 text-fg-sub">
                   {x.reason}
                   {x.reader ? `（讀者：${x.reader}）` : ""}
                 </span>
@@ -395,13 +396,13 @@ export default function NewsletterPage() {
 
 function ConfirmBar({ disabled, onConfirm, onCancel }: { disabled: boolean; onConfirm: () => void; onCancel: () => void }) {
   return (
-    <div role="group" aria-label="確認重新產生" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+    <div role="group" aria-label="確認重新產生" className={`${ALERT_WARN} mt-3`}>
       <p>{OVERWRITE_WARNING}。要繼續嗎？</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" onClick={onConfirm} disabled={disabled} className="rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50">
+        <button type="button" onClick={onConfirm} disabled={disabled} className={`${BTN_STRONG} px-3 py-1 text-sm`}>
           確定重新產生
         </button>
-        <button type="button" onClick={onCancel} className="rounded-md border border-slate-300 bg-white px-3 py-1 hover:bg-slate-50">
+        <button type="button" onClick={onCancel} className={`${BTN} px-3 py-1 text-sm`}>
           取消
         </button>
       </div>
@@ -429,7 +430,7 @@ interface PanelProps {
   onRegenerate: () => void;
 }
 
-const BUTTON = "rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
+const BUTTON = `${BTN} px-3 py-1.5 text-sm`;
 
 function ReaderPanel(p: PanelProps) {
   const { r } = p;
@@ -441,15 +442,15 @@ function ReaderPanel(p: PanelProps) {
       <div>
         <h2 className="text-sm font-semibold">放入的報告</h2>
         {r.planned.length === 0 ? (
-          <p className="mt-1 text-sm text-slate-500">沒有適合這類讀者的採用報告。</p>
+          <p className="mt-1 text-sm text-fg-sub">沒有適合這類讀者的採用報告。</p>
         ) : (
           <ol data-testid="planned-list" className="mt-1 list-decimal space-y-0.5 pl-5 text-sm">
             {r.planned.map((x) => (
               <li key={x.id}>
-                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+                <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className={LINK}>
                   {x.title}
                 </Link>
-                <span className="ml-2 text-slate-500">（{x.score} 分）</span>
+                <span className="ml-2 text-fg-sub tabular-nums">（{x.score} 分）</span>
               </li>
             ))}
           </ol>
@@ -457,13 +458,13 @@ function ReaderPanel(p: PanelProps) {
       </div>
 
       {r.draft?.check === "needs_review" && (
-        <div data-testid="check-note" className="mt-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+        <div data-testid="check-note" className={`${ALERT_DANGER} mt-3`}>
           <p className="font-medium">需人工確認</p>
           {r.draft.check_note && <p className="mt-1">{r.draft.check_note}</p>}
         </div>
       )}
       {r.draft?.stale && (
-        <div data-testid="stale-note" className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <div data-testid="stale-note" className={`${ALERT_WARN} mt-3`}>
           採用的報告有變動，建議重新產生
         </div>
       )}
@@ -491,22 +492,22 @@ function ReaderPanel(p: PanelProps) {
       </div>
 
       {p.save.status === "saved" && (
-        <p role="status" className="mt-2 text-sm text-green-800">
+        <p role="status" className="mt-2 text-sm text-fg">
           已儲存
         </p>
       )}
       {p.save.status === "error" && (
-        <p role="alert" className="mt-2 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+        <p role="alert" className={`${ALERT_DANGER} mt-2`}>
           {p.save.message}
         </p>
       )}
       {p.copyNotice?.kind === "ok" && (
-        <p role="status" className="mt-2 text-sm text-green-800">
+        <p role="status" className="mt-2 text-sm text-fg">
           {p.copyNotice.text}
         </p>
       )}
       {p.copyNotice?.kind === "error" && (
-        <p role="alert" className="mt-2 rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-900">
+        <p role="alert" className={`${ALERT_DANGER} mt-2`}>
           {p.copyNotice.text}
         </p>
       )}
@@ -520,7 +521,7 @@ function ReaderPanel(p: PanelProps) {
                 type="button"
                 aria-pressed={p.mobileView === v}
                 onClick={() => p.setMobileView(v)}
-                className={`rounded-md border px-3 py-1 text-sm ${p.mobileView === v ? "border-sky-700 bg-sky-50" : "border-slate-300 bg-white"}`}
+                className={`rounded-md border border-line-strong px-3 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${p.mobileView === v ? SEG_ON : "text-fg hover:bg-fg/5"}`}
               >
                 {v === "edit" ? "編輯" : "預覽"}
               </button>
@@ -528,7 +529,7 @@ function ReaderPanel(p: PanelProps) {
           </div>
           <div className="mt-3 grid gap-4 lg:grid-cols-2">
             <div className={`${p.mobileView === "edit" ? "block" : "hidden"} lg:block`}>
-              <label htmlFor={`edit-${r.key}`} className="mb-1 block text-xs font-medium text-slate-600">
+              <label htmlFor={`edit-${r.key}`} className="mb-1 block text-xs font-medium text-fg-sub">
                 編輯內容
               </label>
               <textarea
@@ -537,19 +538,19 @@ function ReaderPanel(p: PanelProps) {
                 readOnly={p.locked}
                 onChange={(e) => p.onChange(e.target.value)}
                 spellCheck={false}
-                className="h-[28rem] w-full rounded-md border border-slate-300 p-2 font-mono text-sm"
+                className={`${INPUT} h-[28rem] w-full p-2 font-mono text-sm leading-[1.7]`}
               />
             </div>
             <div className={`${p.mobileView === "preview" ? "block" : "hidden"} lg:block`}>
-              <p className="mb-1 text-xs font-medium text-slate-600">預覽</p>
-              <div className="h-[28rem] overflow-auto rounded-md border border-slate-200 p-3">
+              <p className="mb-1 text-xs font-medium text-fg-sub">預覽</p>
+              <div className="h-[28rem] overflow-auto rounded-md border border-line p-3">
                 <NewsletterPreview blocks={blocks} />
               </div>
             </div>
           </div>
         </>
       ) : (
-        <p className="mt-3 rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-600">
+        <p className="mt-3 rounded-md border border-dashed border-line-strong p-4 text-sm text-fg-sub">
           這份還沒有產生。按「重新產生這份」或上面的「產生四份電子報」。
         </p>
       )}

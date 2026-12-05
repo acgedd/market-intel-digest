@@ -75,12 +75,12 @@ describe("ReportDetailPage", () => {
     }
     for (const i of [1, 2]) {
       expect(cell(i).textContent).toBe("對照省略：請看原文連結");
-      expect(cell(i).querySelector("span")).toHaveClass("text-slate-500");
-      expect(cell(i).querySelector(".text-red-700")).toBeNull();
+      expect(cell(i).querySelector("span")).toHaveClass("text-fg-sub");
+      expect(cell(i).querySelector(".text-danger")).toBeNull();
     }
     for (const i of [3, 4]) {
       expect(cell(i).textContent).toBe("原文找不到這個數字");
-      expect(cell(i).querySelector("span")).toHaveClass("text-red-700");
+      expect(cell(i).querySelector("span")).toHaveClass("text-danger");
     }
   });
 
