@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { Block, Inline } from "../lib/newsletterMarkdown";
 import { safeExternalUrl } from "../lib/safeUrl";
+import { LINK } from "../lib/ui";
 
 /**
  * Draws the parsed newsletter as React elements. Text is always a text node (React escapes it), so pasted
@@ -14,7 +15,7 @@ function renderInline(inl: Inline[]): ReactNode[] {
       const href = safeExternalUrl(n.href);
       if (!href) return <span key={i}>{n.text}</span>;
       return (
-        <a key={i} href={href} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+        <a key={i} href={href} target="_blank" rel="noopener noreferrer" className={LINK}>
           {n.text}
         </a>
       );
@@ -24,14 +25,14 @@ function renderInline(inl: Inline[]): ReactNode[] {
 }
 
 const HEADING_CLASS = {
-  1: "mt-2 mb-3 text-xl font-bold",
-  2: "mt-5 mb-2 border-b border-slate-200 pb-1 text-lg font-semibold",
+  1: "mt-2 mb-3 text-xl font-semibold",
+  2: "mt-5 mb-2 border-b border-line pb-1 text-lg font-semibold",
   3: "mt-4 mb-1 text-base font-semibold",
 } as const;
 
 export function NewsletterPreview({ blocks }: { blocks: Block[] }) {
   return (
-    <div className="space-y-2 text-sm leading-relaxed text-slate-800" data-testid="newsletter-preview">
+    <div className="space-y-3 text-sm leading-[1.7] text-fg" data-testid="newsletter-preview">
       {blocks.map((b, i) => {
         if (b.t === "h") {
           const Tag = `h${b.level}` as "h1" | "h2" | "h3";
