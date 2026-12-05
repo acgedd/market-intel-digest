@@ -104,7 +104,10 @@ def _log(app: FastAPI, reason: str, *, error: str | None = None) -> None:
 def _reap_stale(app: FastAPI, settings: upload.UploadSettings) -> None:
     """An upload whose worker died long ago must not block every new upload (it is failed and logged)."""
     try:
-        upload.reap_stale_uploads(app.state.write_engine, settings, legacy=False)
+        with Session(app.state.engine) as session:                # a plain read first: no write lock on every POST
+            stale = upload.has_stale_uploads(session, settings, legacy=False)
+        if stale:
+            upload.reap_stale_uploads(app.state.write_engine, settings, legacy=False)
     except Exception as exc:                                      # a busy database: the busy check below decides
         _log(app, "處理中的上傳逾時檢查失敗", error=f"{type(exc).__name__}")
 
