@@ -657,7 +657,7 @@ def process_upload(report_id: int, *, engine, client=None, config=None, run_id: 
             r = session.get(Report, report_id)
             if r.status != STATUS_SUMMARIZED:
                 raise RuntimeError(f"摘要失敗：{r.summary_error or r.status_reason or r.status}")
-        run_quality(config, engine=engine)
+        run_quality(config, engine=engine, only_ids=[report_id])  # an upload never changes other reports
         with Session(engine) as session, session.begin():
             r = session.get(Report, report_id)
             r.upload_status, r.upload_error, r.summary_pending = "done", None, False

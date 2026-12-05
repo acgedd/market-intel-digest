@@ -29,6 +29,7 @@ import difflib
 import json
 import re
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -190,8 +191,11 @@ def _format_problems(r: Report) -> list[str]:
 
 def run_quality(config: KeywordConfig | None = None, settings: QualitySettings | None = None,
                 summarize_settings: SummarizeSettings | None = None, *, engine=None,
-                run_id: str | None = None, echo=None) -> QualitySummary:
+                run_id: str | None = None, echo=None, only_ids: Collection[int] | None = None) -> QualitySummary:
+    """Re-check every summarized report. only_ids (an upload, s20): write results for these reports only; near
+    duplicates are still found against all reports in play, but no other report is changed (the weekly run does)."""
     engine = init_db(engine or get_engine())
+    only = None if only_ids is None else set(only_ids)
     config = config or load_keyword_config()
     settings = settings or load_quality_settings()
     summarize_settings = summarize_settings or load_summarize_settings()
@@ -201,8 +205,10 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
     logs: list[tuple[Report, str]] = []
 
     with Session(engine) as session, session.begin():
-        summarized = list(session.scalars(select(Report).where(Report.status == STATUS_SUMMARIZED)
-                                          .order_by(Report.id)))
+        query = select(Report).where(Report.status == STATUS_SUMMARIZED).order_by(Report.id)
+        if only is not None:
+            query = query.where(Report.id.in_(only))
+        summarized = list(session.scalars(query))
         for r in summarized:
             notes = []
             # 1. number check with current rules
@@ -243,6 +249,8 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
         waiting = list(session.scalars(select(Report).where(Report.status == "new",
                                                             Report.relevance_level.in_(NEWSLETTER_LEVELS),
                                                             Report.summary.is_(None))))
+        if only is not None:
+            waiting = [r for r in waiting if r.id in only]
         for r in waiting:
             snippet_only = r.filter_basis == BASIS_SNIPPET_ONLY
             short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars
@@ -258,7 +266,11 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
             select(Report).where(Report.status.in_(("new", STATUS_SUMMARIZED)),
                                  Report.relevance_level.in_(("高", "中", "低"))).order_by(Report.id)))
         s.duplicates = find_duplicates(in_play, settings)
+        if only is not None:
+            s.duplicates = {k: v for k, v in s.duplicates.items() if k in only}
         for r in in_play:
+            if only is not None and r.id not in only:
+                continue
             dup = s.duplicates.get(r.id)
             new_of, new_reason = (dup[0], dup[1]) if dup else (None, None)
             if r.duplicate_of != new_of:
