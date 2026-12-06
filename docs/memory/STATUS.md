@@ -37,7 +37,8 @@
   - 資安 reviewer（Sonnet）：可以合併，沒有 critical／high。修了 low：C-04 分別確認行內程式與外站程式都被擋。medium（SameSite 看的是註冊網域，若 Agent37 讓客戶共用上層網域，cookie 這一層變弱；防嵌入程式是主要防線）記在 feature 檔。
   - 情境對照：C-01、C-02、C-03、C-05 → `tests/test_web_routes.py`（test_c01_…、test_c02_…、test_c03_…、test_c05_…）；C-04 → `scripts/verify_csp_browser.mjs` 的 step("C-04")（在 `verify_deploy_bundle.py --browser` 裡跑）；C-06、C-07 → `web/e2e/framed.spec.ts` 與 Vitest；C-08 → `web/src/lib/framed.test.ts`。`tests/test_csp_coverage.py` 檢查每個編號都有測試。
   - 測試：pytest 2384 過 1 跳過、1 個偶發失敗（`test_upload_api.py::test_fake_ai_mode_passes_the_key_check`，和這次無關；單獨與整檔重跑都過）；Vitest 633；build；e2e 新的 8 個全過、其他照舊；`verify_deploy_bundle.py --browser` 624 項全過（含 C-04）。
-  - 下一步：push、部署 Agent37（先問）；部署後在伺服器用 `curl` 確認公開網址的 HTML 有一個 CSP meta（`deploy_agent37.md` 第 10 節），請使用者用 Safari 看一次。
+  - 已 push（GitHub main `9eaada1`）；使用者說先不要部署。
+  - 下一步：部署 Agent37（等使用者說）；部署後在伺服器用 `curl` 確認公開網址的 HTML 有一個 CSP meta（`deploy_agent37.md` 第 10 節），請使用者用 Safari 看一次。
 - 2026-12-06 README 改寫成英文（使用者同意，`04caea8`）：照目前功能寫，不放伺服器位址、client 名稱。
 - 使用者問公開 repo 要藏什麼（還沒決定要不要公開）。Claude 掃描結果：
   - 一定要處理：255 個 commit 的作者 email 是使用者的 Gmail；Agent37 執行個體 ID 與公開網址（STATUS、ROADMAP、`deploy_walkthrough_beginner.md`）；`docs/evidence/` 的真實報告摘要與引用數字（版權）；client 名稱（15 個檔案）、14 家競爭者清單、照需求規格寫的規劃文件（要 client 同意）；使用者電腦的 Windows 路徑（含帳號名稱）。
