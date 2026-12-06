@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session, defer
 
 from mir.api.timefmt import iso_utc
 from mir.curation import adopted_report_ids
-from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
+from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
                     ActivityLog, NewsletterDraft, Report, log_activity, redact)
@@ -44,6 +44,8 @@ from mir.prompts import load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
 from mir.settings import NEWSLETTER_SETTINGS_PATH, NewsletterSettings  # noqa: F401  (path re-exported for tests)
 from mir.summarize import OutputError, listed_readers, parse_output, unsupported_numbers
+from mir.text_codes import newsletter_note_code
+from mir.warning_list import WarningList
 
 STEP_CALL = "newsletter"             # one row per AI call (written by llm.py)
 STEP_RESULT = "newsletter_result"    # one row per generate request, refusals too
@@ -289,7 +291,8 @@ def reader_state(session: Session, reader: str, plan: Plan) -> dict:
     draft = None
     if row is not None:
         draft = {"markdown": row.markdown, "edited": row.markdown != row.ai_markdown, "check": row.check,
-                 "check_note": row.check_note, "generated_at": iso_utc(row.generated_at),
+                 "check_note": row.check_note, "check_note_code": newsletter_note_code(row.check_note)[0],
+                 "check_note_params": newsletter_note_code(row.check_note)[1], "generated_at": iso_utc(row.generated_at),
                  "updated_at": iso_utc(row.updated_at, timespec="milliseconds"),
                  "stale": list(row.report_ids or []) != ids}
     return {"key": KEY_OF_READER[reader], "reader": reader, "title": READER_TITLES[reader],
@@ -367,7 +370,7 @@ class Busy(NewsletterError):
 
 class OverBudget(NewsletterError):
     status = 429
-    code = "newsletter.daily_cap"
+    code = BUDGET_CODE
 
 
 class NoApiKey(NewsletterError):
@@ -520,9 +523,8 @@ def over_budget(engine, settings: NewsletterSettings, now: datetime) -> OverBudg
     if spent < settings.max_cost_usd_per_day:
         return None
     return OverBudget(f"過去 24 小時電子報已花 US${spent:.2f}，達到上限 US${settings.max_cost_usd_per_day:g}，"
-                      "請明天再試（上限在 config/newsletter.toml）", code=BUDGET_CODE,
-                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}",
-                              "period": "day"})
+                      "請明天再試（上限在 config/newsletter.toml）", code=DAILY_CODE,
+                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}"})
 
 
 def monthly_over_budget(engine, now: datetime) -> NewsletterError | None:
@@ -638,7 +640,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
     if not planned:       # nothing to write about: no AI call, no key, no cost
         markdown = render_markdown(reader, issue_date, [], [])
         _save(write_session, reader, [], markdown, CHECK_OK, None, settings, 0.0, by, clock(), "no reports", before)
-        return {"reader": _state(engine, settings, reader), "warnings": []}
+        return {"reader": _state(engine, settings, reader), "warnings": [], "warning_codes": []}
 
     if client is None and not has_api_key():
         _refuse(reader, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生電子報"))
@@ -648,20 +650,20 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
     if not _one_at_a_time.acquire(blocking=False):
         _refuse(reader, by, write_engine, Busy("另一份電子報正在產生，請稍候再按一次"))
     try:
-        markdown, check, note, warnings = _write(reader, planned, plan, issue_date, settings, banned, engine,
+        markdown, check, note, warnings, warning_codes = _write(reader, planned, plan, issue_date, settings, banned, engine,
                                                  write_engine, client, clock, spent, monotonic)
         _save(write_session, reader, [r.id for r in planned], markdown, check, note, settings, spent[0], by,
               clock(), check, before)
     finally:
         _one_at_a_time.release()
-    return {"reader": _state(engine, settings, reader), "warnings": warnings}
+    return {"reader": _state(engine, settings, reader), "warnings": warnings, "warning_codes": warning_codes}
 
 
 def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, client, clock, cost,
            monotonic=time.monotonic):
     """Ask the AI (one rewrite at most), check, and build the Markdown.
     `cost` is a one-item list the US$ spent is added to (the caller logs it if anything fails).
-    Returns (markdown, check, check_note, warnings)."""
+    Returns (markdown, check, check_note, warnings, warning_codes)."""
     system = load_prompt(settings.prompts[reader])
     prompt = build_prompt(reader, planned, plan, settings, banned)
 
@@ -708,8 +710,11 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
         items.append((report, item.why if item else NO_ANSWER_WHY, item.summary if item else NO_ANSWER_SUMMARY))
     highlights = [h for h in out.highlights if h.strip()]
     markdown = render_markdown(reader, issue_date, highlights, items)
-    warnings = [f"#{rid} 沒有可用的原文連結（網址不是 http/https）" for rid in reports_without_link(items)]
-    return (markdown, CHECK_NEEDS_REVIEW if problems else CHECK_OK, "；".join(problems) or None, warnings)
+    warnings = WarningList()
+    for rid in reports_without_link(items):
+        warnings.add("warning.no_source_link", report_id=rid)
+    return (markdown, CHECK_NEEDS_REVIEW if problems else CHECK_OK, "；".join(problems) or None, list(warnings),
+            warnings.codes)
 
 
 def _save(write_session, reader, ids, markdown, check, note, settings, cost, by, moment, outcome, before) -> None:
