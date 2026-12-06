@@ -49,6 +49,12 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${WEB_PORT}`,
     locale: "zh-TW",
     timezoneId: "Asia/Taipei",
+    // i18n (docs/planning/i18n_plan.md 3.4): the app starts in English (D1); existing specs match Chinese text, so
+    // every spec starts in zh-Hant. e2e/i18n.spec.ts overrides this with an empty storageState.
+    storageState: {
+      cookies: [],
+      origins: [{ origin: `http://127.0.0.1:${WEB_PORT}`, localStorage: [{ name: "mir.lang", value: "zh-Hant" }] }],
+    },
     trace: "retain-on-failure",
   },
   projects: [

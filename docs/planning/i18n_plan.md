@@ -62,6 +62,19 @@ client 要整個網頁變成英文。使用者 2026-12-06 決定：
 - 電子報 `Excluded`：另帶 `code`、`params`。品質檢查備註：固定說明另帶代碼。
 - 前端找不到代碼時，一律顯示後端原本的 `detail`／`reason`／文字，不顯示代碼本身、不顯示空白。
 
+#### 3.4.1 經理補充（2026-12-06，QA 寫測試時補的空白，經理確認）
+
+- 代碼名稱以 `web/src/test/i18nContract.ts` 與 `tests/i18n_codes.py` 為準（兩份由測試保持一致）；上傳路由原有的單字代碼（`busy` 等）照舊。代碼格式 `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`。
+- 品質檢查備註：`summary_check_note_code`（文字）、`summary_check_note_params`（物件或 null）。
+- `newsletter.Excluded` 加欄位 `code`、`params`；`GET /api/newsletter` 的每筆 excluded 都帶。
+- `reason_params` 存 JSON 文字、回傳物件或 null；存壞的值回 null，不讓清單壞掉。
+- 錯誤回應 `{detail, code, params?}`，`params` 是平的物件。`src/mir/api/*.py`（`routes_web.py` 除外）不留沒有 `code` 的 `HTTPException`。
+- 後端送出的固定中文標籤也要能翻：電子報讀者分頁標題（例如「研發（R&D）」）改由前端用讀者值翻；報告詳細頁數字對照的 `places[].field`（「摘要」「重點 1」「研發理由」）另帶 `field_code`／`field_params`（`field.summary`、`field.key_point` {n}、`field.reader_reason` {reader}）。
+- 名詞補充：無關 = Not relevant；未篩選 = Not screened。
+- 資料固定值（「高」「業務」等）只能寫在 `lib/reportFilters.ts`、`lib/curateFilters.ts`（掃描不含）；頁面與元件不准寫中文。
+- 舊測試：約 29 個 `r.json() == {"detail": ...}` 完全相等的斷言（`test_api.py`、`test_curate_api.py`、`test_newsletter_api.py`、`test_settings_api.py`、`test_upload_api.py`），以及 `Sidebar.test.tsx`、`steps.test.ts`、`badges.test.ts`、`api.test.ts`、`LoginPage.test.tsx` 從產品模組匯入中文常數的地方：RD 可以**只**為了新格式改這些舊測試（補 `code`／改匯入），不改測的行為；QA 這次新加的測試檔一律不准改。`framed.spec.ts` 若因 iframe 的 localStorage 分區（讀不到 `mir.lang`，依 D1 顯示英文）而失敗，可只改它預期的文字。
+- Playwright 全域 `storageState` 預設 `mir.lang = zh-Hant`（經理加在 `playwright.config.ts`）；`i18n.spec.ts` 自己蓋掉。
+
 ## 4. 名詞對照表（使用者 2026-12-06 確認，worker 一律照這張）
 
 | 中文 | English | 備註 |
