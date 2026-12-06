@@ -6,6 +6,11 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { collectPageErrors, login } from "./helpers";
 
+// Chromium refuses to load 127.0.0.1 (the app under test) inside a page from a "public" site
+// (net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS), so the iframe would never load here. The real site is
+// public, where this check does not apply; turn it off for this file only. Other browsers ignore the flag.
+test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
+
 const OTHER_SITE = "http://other-site.example";
 const NOTICE = "這個頁面不能嵌入其他網站。";
 
