@@ -487,13 +487,19 @@ def check_pages_and_assets(app_dir: Path) -> None:
     index = (app_dir / "web" / "dist" / "index.html").read_bytes()
     pages = ("/", "/login", "/activity", "/reports", "/reports/1", "/upload", "/curate", "/newsletter",
              "/settings")
+    # The server adds one CSP <meta> to index.html (docs/features/csp_proxy.feature C-01); nothing else changes.
+    csp_meta = re.compile(rb'<meta http-equiv="Content-Security-Policy" content="([^"]*)">')
     for path in pages:
         status, body, headers = request("GET", path)
-        ok(status == 200 and body == index, f"{path} 應該回 index.html，得到 {status}")
+        metas = csp_meta.findall(body)
+        ok(status == 200 and len(metas) == 1 and csp_meta.sub(b"", body, count=1) == index,
+           f"{path} 應該回 index.html 加一個 CSP meta，得到 {status}（meta {len(metas)} 個）")
         ok(headers["cache-control"] == "no-store", f"{path} 要 no-store")
         ok("default-src 'self'" in headers["content-security-policy"], f"{path} 要有 CSP")
+        ok(b"default-src 'self'" in metas[0] and b"frame-ancestors" not in metas[0],
+           f"{path} 的 CSP meta 要有 default-src 'self'、沒有 frame-ancestors")
     ok(b"<script>" not in index and b"<style" not in index, "index.html 有行內 script 或 style")
-    say(f"  {len(pages)} 個頁面網址（含 / 和 /reports/1）回 index.html：no-store、有 CSP、沒有行內 script")
+    say(f"  {len(pages)} 個頁面網址（含 / 和 /reports/1）回 index.html 加 CSP meta：no-store、有 CSP、沒有行內 script")
     assets = sorted((app_dir / "web" / "dist" / "assets").iterdir())
     check_head_and_trailing_slash(pages, f"/assets/{assets[0].name}")
     for asset in assets:
