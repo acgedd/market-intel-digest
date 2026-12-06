@@ -12,8 +12,7 @@
   - 照 `deploy_agent37.md` 第 11 節（`-CodeOnly -KeywordsPath "data\MIR_報告關鍵字清單_v1.xlsx"`），不用 migrate，`.env` 不用加欄位。伺服器上舊包 `~/mir-update.tar.gz`（`ac0d420`）先改名 `~/mir-update-ac0d420.tar.gz`。
   - 部署前確認沒有蒐集在跑（設定頁「最近執行」、`ps -ef | grep '[s]cheduled-run'`）；避開週一 03:00 之後幾個小時。
   - 部署後檢查：上次那組（公開網址各頁 200、未登入 API 401、`/.env` `/docs` 404、只有 1 個伺服器、server.log 沒錯誤沒 key、`MIR_SCHEDULER=true` 還在），加上第 10 節新的一條：`curl -s https://<公開網址>/login | grep -c 'http-equiv="Content-Security-Policy"'` 要是 `1`。請使用者用 Safari 看一次。
-  - Claude 連線方法（上次用的小工具在 scratchpad，可能已被清掉，要重寫）：Python 從主目錄 `.env` 讀 `AGENT37_API_KEY` 到記憶體（不印），執行 `C:\Windows\System32\OpenSSH\ssh.exe -o BatchMode=yes -o LogLevel=ERROR root@8i5z93vsk3.agent37.app "su - node -s /bin/sh -c 'sh -s'"`，指令從 stdin 送。**stdin 一定要用 bytes**（Windows 的文字模式會把換行變 `
-`，伺服器的 sh 會壞）；輸出遮蔽像 key 的字串。上傳打包檔：同樣方式，遠端執行 `cat > ~/mir-update.tar.gz.part && mv …`，再比對 md5。各段指令直接從 `deploy_agent37.md` 的程式區塊抽出來執行（停止伺服器那段**不要**在前面加 `set -e`，裡面的 `grep` 找不到會回傳 1）。
+  - Claude 連線方法（上次用的小工具在 scratchpad，可能已被清掉，要重寫）：Python 從主目錄 `.env` 讀 `AGENT37_API_KEY` 到記憶體（不印），執行 `C:\Windows\System32\OpenSSH\ssh.exe -o BatchMode=yes -o LogLevel=ERROR root@8i5z93vsk3.agent37.app "su - node -s /bin/sh -c 'sh -s'"`，指令從 stdin 送。**stdin 一定要用 bytes**（Windows 的文字模式會把換行變成 CRLF，伺服器的 sh 會壞）；輸出遮蔽像 key 的字串。上傳打包檔：同樣方式，遠端執行 `cat > ~/mir-update.tar.gz.part && mv …`，再比對 md5。各段指令直接從 `deploy_agent37.md` 的程式區塊抽出來執行（停止伺服器那段**不要**在前面加 `set -e`，裡面的 `grep` 找不到會回傳 1）。
 - 下一步 2：2026-12-07 週一 03:00 第一次正式排程，跑完看設定頁「最近執行」是成功還是已中斷。
 - 之後（都先問）：
   - B「已用於電子報」：照 AI x BDD 先寫例子（約 1 天，不花 AI 費用）。
