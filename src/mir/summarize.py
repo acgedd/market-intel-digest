@@ -976,6 +976,9 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             log_activity(STEP_RUN, run_id=summary.run_id,
                          reason=f"已花 US${summary.cost_usd:.4f}，達到單次上限 "
                                 f"US${settings.max_cost_usd_per_run:g}；尚有 {remaining} 篇未摘要",
+                         reason_code="activity.summarize_cost_limit",
+                         reason_params={"spent": round(summary.cost_usd, 4),
+                                        "limit": settings.max_cost_usd_per_run, "remaining": remaining},
                          error="cost limit reached; waiting for a person to decide", engine=engine)
             echo(f"  已達單次花費上限 US${settings.max_cost_usd_per_run:g}，停止。尚有 {remaining} 篇未摘要。")
             break
@@ -1019,6 +1022,8 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             remaining = len(reports) - len(summary.rows)
             log_activity(STEP_RUN, run_id=summary.run_id,
                          reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未摘要",
+                         reason_code="activity.summarize_monthly_stop",
+                         reason_params={"spent": round(summary.cost_usd, 4), "remaining": remaining},
                          error=str(exc), engine=engine)
             echo(f"  {exc}。尚有 {remaining} 篇未摘要。")
             break
@@ -1027,7 +1032,8 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             _save_error(engine, r.id, row.error)
             log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id,
                          source=r.source_domain, result_count=1, kept_count=0,
-                         reason=f"report_id={r.id} | basis={row.basis}", error=row.error, engine=engine)
+                         reason=f"report_id={r.id} | basis={row.basis}", reason_code="activity.summarize_error",
+                         reason_params={"report_id": r.id, "basis": row.basis}, error=row.error, engine=engine)
             echo(f"  [錯誤] #{r.id} {row.error}")
             continue
 
@@ -1048,6 +1054,11 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                              + (" | reasons_rewritten" if row.reasons_rewritten else "")
                              + (f" | reason_flag: {row.reason_flag}" if row.reason_flag else "")
                              + (f" | problems: {'；'.join(row.problems)}" if row.problems else "")),
+                     reason_code="activity.summarize_result",
+                     reason_params={"report_id": r.id, "check": row.check, "basis": row.basis,
+                                    "attempts": row.attempts, "library": cat.library,
+                                    "subfolder": cat.subfolder or "", "chars": len(row.output.summary),
+                                    "problems": len(row.problems)},
                      engine=engine)
         echo(f"  [{CHECK_LABEL[row.check]}] #{r.id} {cat.subfolder or '-'} {row.final_summary[:40]}…")
 
@@ -1061,6 +1072,10 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                  reason=(f"ok={c[CHECK_OK]} needs_review={c[CHECK_NEEDS_REVIEW]} error={c['error']} | "
                          f"snippet_only={sum(1 for r in summary.rows if r.basis == BASIS_SNIPPET_ONLY)} | "
                          f"cache saved US${summary.cache_savings_usd:.6f} | prompt={version}"),
+                 reason_code="activity.summarize_run",
+                 reason_params={"ok": c[CHECK_OK], "needs_review": c[CHECK_NEEDS_REVIEW], "error": c["error"],
+                                "snippet_only": sum(1 for r in summary.rows if r.basis == BASIS_SNIPPET_ONLY),
+                                "cache_saved": round(summary.cache_savings_usd, 6), "prompt": version},
                  engine=engine)
     return summary
 

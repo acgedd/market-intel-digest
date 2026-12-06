@@ -14,12 +14,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from mir import newsletter
 from mir.api.database import write_session
+from mir.api.errors import ApiError
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.curation import adopted_report_ids
 from mir.settings import load_newsletter_settings, load_summarize_settings
@@ -51,7 +52,7 @@ def _reader_name(reader_key: str) -> str:
     """404 for a key that is not one of the four (before any setting is read or any row is written)."""
     name = newsletter.READER_KEYS.get(reader_key)
     if name is None:
-        raise HTTPException(status_code=404, detail=UNKNOWN_READER)
+        raise ApiError(404, UNKNOWN_READER, code="newsletter.unknown_reader")
     return name
 
 
@@ -71,7 +72,8 @@ def get_newsletter(request: Request) -> dict:
     return {"issue_date": _now(app).astimezone(newsletter.TAIWAN).date().isoformat(),
             "adopted_total": adopted_total,
             "readers": readers,
-            "excluded": [{"id": e.report_id, "title": e.title, "reason": e.reason, "reader": e.reader}
+            "excluded": [{"id": e.report_id, "title": e.title, "reason": e.reason, "reader": e.reader,
+                          "code": e.code, "params": e.params}
                          for e in plan.excluded]}
 
 
@@ -87,7 +89,7 @@ def generate_newsletter(reader_key: str, body: GenerateBody, request: Request) -
             by=request.state.session.username, client=getattr(app.state, "llm_client", None),
             now=_now(app))
     except newsletter.NewsletterError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
 
 
 def save_newsletter(reader_key: str, body: EditBody, request: Request) -> dict:
@@ -101,7 +103,7 @@ def save_newsletter(reader_key: str, body: EditBody, request: Request) -> dict:
             write_session=lambda: write_session(app.state.write_engine), by=request.state.session.username,
             settings=settings, now=_now(app))
     except newsletter.NewsletterError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
 
 
 def register(app: FastAPI) -> None:

@@ -75,6 +75,15 @@ def budget_status(engine=None, now: datetime | None = None) -> dict:
     return {"month_spent_usd": round(spent, 6), "monthly_limit_usd": limit, "exceeded": spent >= limit}
 
 
+BUDGET_CODE = "budget.monthly_exceeded"      # i18n: the code of every "this month's AI limit is used up" answer
+
+
+def exceeded_params(status: dict) -> dict:
+    """Display values of the limit message, for the dashboard to put in its own sentence."""
+    return {"spent_usd": f"{status['month_spent_usd']:.2f}", "limit_usd": f"{status['monthly_limit_usd']:g}",
+            "period": "month"}
+
+
 def exceeded_message(status: dict) -> str:
     return (f"本月 AI 花費 US${status['month_spent_usd']:.2f} 已達上限 US${status['monthly_limit_usd']:g}，"
             "停止呼叫 AI")

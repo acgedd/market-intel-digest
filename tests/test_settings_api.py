@@ -105,7 +105,7 @@ def add_ai_spend(client, usd: float) -> None:
 def test_get_requires_login(make_client):
     client = make_client(log_in=False)
     r = client.get(URL)
-    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
 
 
 @pytest.mark.parametrize("url", [URL, RUN_NOW])
@@ -294,7 +294,7 @@ def test_put_settings_stale_updated_at_409(client):
     tab_b = body_from(first, schedule={"enabled": True, "weekday": 3, "hour": 6, "minute": 0})
     assert put(client, tab_a).status_code == 200
     r = put(client, tab_b)                                 # the second tab still holds null
-    assert r.status_code == 409 and r.json() == {"detail": "設定已被其他人修改，請重新載入"}
+    assert r.status_code == 409 and r.json() == {"detail": "設定已被其他人修改，請重新載入", "code": "settings.stale"}
     assert stored(client).weekday == 1 and stored(client).hour == 4        # the first save was not overwritten
     assert len(activity(client, "settings_update")) == 1
     current = get(client)
@@ -401,7 +401,7 @@ def run_now(client, body=None):
 def test_run_now_501_without_scheduler(client, monkeypatch):
     monkeypatch.setattr(routes_settings, "key_present", lambda name: True)
     r = run_now(client)
-    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有開啟排程（MIR_SCHEDULER）"}
+    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有開啟排程（MIR_SCHEDULER）", "code": "settings.no_scheduler"}
     assert client.app.state.spawn.calls == []
 
 
@@ -409,7 +409,7 @@ def test_run_now_501_without_tavily_key(client, monkeypatch):
     client.app.state.scheduler = object()
     monkeypatch.setattr(routes_settings, "key_present", lambda name: name != "TAVILY_API_KEY")
     r = run_now(client)
-    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有設定 Tavily key"}
+    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有設定 Tavily key", "code": "settings.no_search_key"}
     assert client.app.state.spawn.calls == []
 
 
@@ -426,7 +426,7 @@ def test_run_now_409_when_running(live):
     with Session(live.app.state.engine) as session, session.begin():
         session.add(ScheduledRun(trigger="schedule", status="running", pid=9, started_at=datetime.now(UTC).replace(tzinfo=None)))
     r = run_now(live)
-    assert r.status_code == 409 and r.json() == {"detail": "已經有一次蒐集在執行"}
+    assert r.status_code == 409 and r.json() == {"detail": "已經有一次蒐集在執行", "code": "settings.run_already_running"}
     assert live.app.state.spawn.calls == []
 
 
@@ -472,14 +472,14 @@ def test_run_now_501_without_ai_key(client, monkeypatch):
     client.app.state.scheduler = object()
     monkeypatch.setattr(routes_settings, "key_present", lambda name: name != "ANTHROPIC_API_KEY")
     r = run_now(client)
-    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有設定 AI key（ANTHROPIC_API_KEY）"}
+    assert r.status_code == 501 and r.json() == {"detail": "伺服器沒有設定 AI key（ANTHROPIC_API_KEY）", "code": "settings.no_ai_key"}
     assert client.app.state.spawn.calls == []
 
 
 def test_run_now_checks_the_tavily_key_before_the_ai_key(client, monkeypatch):
     client.app.state.scheduler = object()
     monkeypatch.setattr(routes_settings, "key_present", lambda name: False)
-    assert run_now(client).json() == {"detail": "伺服器沒有設定 Tavily key"}
+    assert run_now(client).json() == {"detail": "伺服器沒有設定 Tavily key", "code": "settings.no_search_key"}
 
 
 def test_next_run_at_is_null_when_the_server_has_no_scheduler(client):
@@ -533,7 +533,7 @@ def damage(client) -> None:
 def test_get_with_a_damaged_row_is_500_with_a_clear_message(client):
     damage(client)
     r = client.get(URL)
-    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"}
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）", "code": "settings.damaged"}
     assert SECRET_TEXT not in r.text
 
 
@@ -592,7 +592,7 @@ def get_defaults_body() -> dict:
 def test_run_now_with_a_damaged_row_is_500_with_the_same_message(live):
     damage(live)
     r = run_now(live)
-    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）"}
+    assert r.status_code == 500 and r.json() == {"detail": "設定資料損壞，請聯絡維護人員（重新儲存設定可取代）", "code": "settings.damaged"}
     assert live.app.state.spawn.calls == []
 
 
