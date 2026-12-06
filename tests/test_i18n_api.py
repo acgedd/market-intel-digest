@@ -129,18 +129,83 @@ def test_l06_trailing_slash_404_has_code(client):
     assert_coded(client.get("/api/reports/"), 404)
 
 
-def test_l06_monthly_budget_429_on_newsletter_has_code_and_detail(client):
+def assert_budget_params(body: dict) -> None:
+    """budget.* codes carry what the page needs to say how much: both amounts, as strings."""
+    params = body.get("params")
+    assert isinstance(params, dict) and set(params) == {"spent_usd", "limit_usd"}, body
+    assert all(isinstance(v, str) and v for v in params.values()), body
+
+
+def test_l06_monthly_budget_429_on_newsletter_has_code_and_detail(client, monkeypatch):
+    """The real monthly limit (AI rows whose source starts with claude-), not the newsletter's own 24 h cap."""
+    monkeypatch.setattr(newsletter, "has_api_key", lambda: True)
+    add_eligible(client, 1)
+    adopt(client, 1)
+    add_ai_spend(client, 12.0)                       # default monthly limit is US$10
+    ai = with_ai(client, answer((1,)))
+    body = assert_coded(put_generate(client), 429, ERROR_CODES["budgetExceeded"])
+    assert_budget_params(body)
+    assert "上限" in body["detail"] and ai.calls == []
+
+
+def test_l06_monthly_limit_set_to_zero_429_on_newsletter_has_the_monthly_code(client, monkeypatch):
+    from sqlalchemy.orm import Session
+    from mir.app_settings import load_run_settings, save_run_settings  # noqa: F401
+    monkeypatch.setattr(newsletter, "has_api_key", lambda: True)
+    add_eligible(client, 1)
+    adopt(client, 1)
+    state = client.get("/api/settings").json()
+    body = {"schedule": {k: state["schedule"][k] for k in ("enabled", "weekday", "hour", "minute")},
+            "limits": {**state["limits"], "monthly_ai_budget_usd": 0},
+            "topics": {t["id"]: t["enabled"] for t in state["topics"]}, "updated_at": state["updated_at"]}
+    saved = client.put("/api/settings", json=body, headers=CSRF)
+    assert saved.status_code == 200, saved.text
+    with_ai(client, answer((1,)))
+    assert_coded(put_generate(client), 429, ERROR_CODES["budgetExceeded"])
+
+
+def test_l06_daily_cap_429_has_daily_code(client, monkeypatch):
+    """The newsletter's own cap (US$ per 24 hours, config/newsletter.toml) is a different code from the monthly limit."""
+    monkeypatch.setattr(newsletter, "has_api_key", lambda: True)
     add_eligible(client, 1)
     adopt(client, 1)
     db.log_activity("newsletter", cost_usd=2.0, engine=client.app.state.engine)
-    with_ai(client, answer((1,)))
-    body = assert_coded(put_generate(client), 429, ERROR_CODES["budgetExceeded"])
-    assert "上限" in body["detail"]
+    ai = with_ai(client, answer((1,)))
+    body = assert_coded(put_generate(client), 429, ERROR_CODES["dailyExceeded"])
+    assert_budget_params(body)
+    assert "24 小時" in body["detail"] and ai.calls == []
+
+
+def test_l06_english_version_daily_cap_429_has_daily_code(client, monkeypatch):
+    from mir import summarize_en
+    from tests.test_summarize_en import FakeClient, add_api_report
+    from tests.test_summarize_en import answer as english_answer
+    monkeypatch.setattr(summarize_en, "has_api_key", lambda: True)
+    add_api_report(client, 1)
+    client.app.state.llm_client = FakeClient(english_answer())
+    db.log_activity("summarize_en", cost_usd=2.0, engine=client.app.state.engine)
+    body = assert_coded(client.put("/api/reports/1/english", json={}, headers=CSRF), 429, ERROR_CODES["dailyExceeded"])
+    assert_budget_params(body)
+
+
+def test_l06_english_version_monthly_limit_429_has_monthly_code(client, monkeypatch):
+    from mir import summarize_en
+    from tests.test_summarize_en import FakeClient, add_api_report
+    from tests.test_summarize_en import answer as english_answer
+    monkeypatch.setattr(summarize_en, "has_api_key", lambda: True)
+    add_api_report(client, 1)
+    fake = FakeClient(english_answer())
+    client.app.state.llm_client = fake
+    add_ai_spend(client, 12.0)
+    body = assert_coded(client.put("/api/reports/1/english", json={}, headers=CSRF), 429, ERROR_CODES["budgetExceeded"])
+    assert_budget_params(body)
+    assert fake.calls == []
 
 
 def test_l06_monthly_budget_429_on_run_now_has_the_same_code(live):
     add_ai_spend(live, 12.0)
     body = assert_coded(run_now(live), 429, ERROR_CODES["budgetExceeded"])
+    assert_budget_params(body)
     assert "本月 AI 花費" in body["detail"]
 
 
@@ -327,7 +392,7 @@ def test_l08_the_newsletter_markdown_is_unchanged_by_codes(client):
 
 def test_ts_and_python_code_tables_are_identical():
     """tests/i18n_codes.py and web/src/test/i18nContract.ts must list the same codes."""
-    from tests.i18n_codes import OMITTED_CODES
+    from tests.i18n_codes import NOTE_CODES, OMITTED_CODES, REASON_CODES, RUN_MESSAGE_CODES, TOPICS_ERROR_CODE, WARNING_CODES
     ts = (ROOT / "web" / "src" / "test" / "i18nContract.ts").read_text(encoding="utf-8")
     block = re.search(r"export const ERROR_CODES = \{(.*?)\} as const", ts, re.S).group(1)
     assert dict(re.findall(r"(\w+): \"([\w.]+)\"", block)) == ERROR_CODES
@@ -336,3 +401,8 @@ def test_ts_and_python_code_tables_are_identical():
     excluded = re.search(r"export const EXCLUDED_CASES = \[(.*?)\] as const;", ts, re.S).group(1)
     pairs = dict(re.findall(r"code: \"([\w.]+)\", reason: \"([^\"]+)\"", excluded))
     assert pairs == EXCLUDED_CASES
+    for name, table in (("WARNING_CODES", WARNING_CODES), ("NOTE_CODES", NOTE_CODES), ("RUN_MESSAGE_CODES", RUN_MESSAGE_CODES),
+                        ("REASON_CODES", REASON_CODES)):
+        body = re.search(rf"export const {name} = \{{(.*?)\}} as const;", ts, re.S).group(1)
+        assert dict(re.findall(r"\"([\w.]+)\": \"([^\"]*)\"", body)) == table, name
+    assert re.search(r"export const TOPICS_ERROR_CODE = \"([\w.]+)\"", ts).group(1) == TOPICS_ERROR_CODE
