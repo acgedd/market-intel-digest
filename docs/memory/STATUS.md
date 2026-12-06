@@ -1,6 +1,18 @@
 # 目前進度
 
-最後更新：2026-12-06 晚上（介面中英切換做完，等目視驗收；見「2026-12-06 介面中英切換 i18n」）
+最後更新：2026-12-06 晚上（介面中英切換已部署到 Agent37；見「2026-12-06 介面中英切換部署」）
+
+## 2026-12-06 介面中英切換部署（完成）
+
+- 使用者 2026-12-06 晚上：每頁中英兩版都看過，說「直接開始部屬」。main 快轉到 `65776f3`（= feat/i18n），已 push。
+- Claude 經 SSH 照 `deploy_agent37.md` 第 11 節部署（23:39 台灣時間）：
+  - `-CodeOnly -KeywordsPath` 打包 commit `65776f3`（5.19 MB，md5 `caedff05…005c`），上傳後 md5 相同、包內沒有資料庫；舊包改名 `~/mir-update-4e54b17.tar.gz`。
+  - 確認沒有蒐集在跑；停止伺服器；備份 `~/mir-db-backups/mir-20261206-153902.db`（integrity ok，reports 1051、activity_log 5377）。
+  - 換程式（舊版 `~/mir-old` = `4e54b17`）；migrate 新增 `activity_log.reason_code`、`reason_params`（升級前備份 `~/mir/data/mir.before-migrate-20261206-153930.db`）；啟動 PID 1815。
+- 檢查：本機 200/200/404/404/404/401；錯誤回應帶 `code`；公開網址 health、login、curate、upload、settings、activity、newsletter 200，`/api/reports`、`/api/auth/me` 401，`/.env`、`/docs`、`/data/mir.db` 404；CSP meta 1 個；JS、CSS 200，JS 內有 Need to review、Review & Classify、Needs manual check；只有 1 個伺服器；server.log 沒錯誤、沒 key；`MIR_SCHEDULER=true`、`MIR_KEYWORDS` 還在。
+- 告訴 client：網站預設英文，Settings → Language 可切中文；AI 內容仍是中文；英文字體選定後（L-14）下次更新一起上。
+- 下一步：2026-12-07 週一 03:00 第一次正式排程（第一次用新程式跑），跑完看設定頁「最近執行」；使用者選英文字體後做 L-14。
+- 2026-12-06 清理（使用者同意）：`mgr-i18n` 與 6 個 i18n worker worktree、分支刪除（都已合進 main；先拆 junction，主目錄 `.venv` 14535 個檔、`web/node_modules` 不變）。還留著：`mgr-ui`（`feat/ui-dark`，已合進 main）與舊分支 `feat/s20`、4 個 s20 的 `worktree-agent-*`（之前的，刪前先問）。
 
 ## 2026-12-06 介面中英切換 i18n（做完、全部測試通過，等使用者目視驗收）
 
