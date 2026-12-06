@@ -221,12 +221,12 @@ export default function ActivityPage() {
       </div>
 
       <div className={`${CARD} mt-4 flex flex-wrap items-end gap-4`}>
-        <label className="flex flex-col text-xs font-medium text-fg-sub">
+        <label className="flex min-w-0 max-w-full flex-col text-xs font-medium text-fg-sub">
           {t("activity.select_run")}
           <select
             value={runId ?? ""}
             onChange={(e) => setParam("run", e.target.value || null)}
-            className={`${INPUT} max-w-md px-2 py-1.5 text-sm`}
+            className={`${INPUT} w-full min-w-0 max-w-md px-2 py-1.5 text-sm`}
           >
             <option value="">{t("activity.all")}</option>
             {runId && !selectedRun && <option value={runId}>{runId}</option>}
