@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { backendText, translate, useLang, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
 import { withTimeout } from "../lib/timeout";
 import { ALERT_DANGER, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 
@@ -14,7 +15,29 @@ export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ["pdf", "pptx", "docx", "xlsx"];
 const OLD_FORMATS: Record<string, string> = { doc: "docx", ppt: "pptx", xls: "xlsx" };
 const MACRO_FORMATS = ["docm", "pptm", "xlsm"];
-const LOST_ANSWER_HINT = "請先看下方「最近上傳」，確認沒有送出再重試";
+
+/** A message the page shows: a catalog text (made at render time, in the language then chosen) or a text that came from the server. */
+type Msg = { key: MessageKey; params?: Params } | { missing: MessageKey[] } | { text: string };
+
+function show(t: TFunction, msg: Msg): string {
+  if ("text" in msg) return msg.text;
+  if ("missing" in msg) {
+    const items = msg.missing.map((key) => t("upload.missing_item", { name: t(key) }));
+    return t("upload.missing", { fields: items.join(t("upload.missing_sep")) });
+  }
+  return t(msg.key, msg.params);
+}
+
+/** What the server said about a failed upload, in the language chosen now. An invalid field gets its own sentence. */
+function failureText(err: unknown): string {
+  if (!(err instanceof ApiError)) return translate("upload.failed");
+  const field = err.params?.field;
+  const problem = err.params?.problem;
+  if (err.code === "invalid_field" && typeof field === "string" && typeof problem === "string" && /^[a-z_]+$/.test(field + problem)) {
+    return backendText(`upload.invalid_${field}_${problem}`, err.params, err.message) ?? err.message;
+  }
+  return err.message;
+}
 
 type UploadStatus = "processing" | "done" | "failed";
 
@@ -30,7 +53,11 @@ interface UploadList {
   items: UploadItem[];
 }
 
-const STATUS_LABEL: Record<UploadStatus, string> = { processing: "處理中", done: "完成", failed: "失敗" };
+const STATUS_LABEL: Record<UploadStatus, MessageKey> = {
+  processing: "upload.status_processing",
+  done: "upload.status_done",
+  failed: "upload.status_failed",
+};
 
 interface Fields {
   title: string;
@@ -45,26 +72,32 @@ const EMPTY: Fields = { title: "", publisher: "", publishedAt: "", licenseScope:
 
 const FIELD = `${INPUT} mt-1 block w-full px-3 py-2 text-sm`;
 
-function missingFields(file: File | null, f: Fields): string[] {
-  const out: string[] = [];
-  if (!file) out.push("檔案");
-  if (!f.title.trim()) out.push("標題");
-  if (!f.publisher.trim()) out.push("發布單位");
-  if (!f.publishedAt) out.push("發布日期");
-  if (!f.licenseScope.trim()) out.push("授權範圍");
+function missingFields(file: File | null, f: Fields): MessageKey[] {
+  const out: MessageKey[] = [];
+  if (!file) out.push("upload.field_file");
+  if (!f.title.trim()) out.push("upload.field_title");
+  if (!f.publisher.trim()) out.push("upload.field_publisher");
+  if (!f.publishedAt) out.push("upload.field_published");
+  if (!f.licenseScope.trim()) out.push("upload.field_license");
   return out;
 }
 
-/** What is wrong with the chosen file (checked in the browser, before sending), or null. */
-export function fileProblem(file: File): string | null {
+/** What is wrong with the chosen file (checked in the browser, before sending), as a catalog key with its params, or null. */
+function fileProblemMsg(file: File): { key: MessageKey; params?: Params } | null {
   const dot = file.name.lastIndexOf(".");
   const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : "";
-  if (OLD_FORMATS[ext]) return `請另存成 .${OLD_FORMATS[ext]} 再上傳`;
-  if (MACRO_FORMATS.includes(ext)) return "不接受含巨集的檔案";
-  if (!ALLOWED_EXTENSIONS.includes(ext)) return "只支援 PDF、PowerPoint、Word、Excel";
-  if (file.size === 0) return "檔案是空的";
-  if (file.size > MAX_UPLOAD_BYTES) return "檔案超過 75 MB 上限";
+  if (OLD_FORMATS[ext]) return { key: "upload.file_old_format", params: { to: OLD_FORMATS[ext] } };
+  if (MACRO_FORMATS.includes(ext)) return { key: "upload.file_macro" };
+  if (!ALLOWED_EXTENSIONS.includes(ext)) return { key: "upload.file_unsupported" };
+  if (file.size === 0) return { key: "upload.file_empty" };
+  if (file.size > MAX_UPLOAD_BYTES) return { key: "upload.file_too_large" };
   return null;
+}
+
+/** The same problem as a text in the language chosen now, or null. */
+export function fileProblem(file: File): string | null {
+  const problem = fileProblemMsg(file);
+  return problem ? translate(problem.key, problem.params) : null;
 }
 
 const TAIPEI_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -86,14 +119,16 @@ function maybeAccepted(err: unknown): boolean {
 }
 
 export default function UploadPage() {
+  const t = useT();
+  const [lang] = useLang();
   const [file, setFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0); // a new key empties the file input after a successful upload
   const [fields, setFields] = useState<Fields>(EMPTY);
   const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [formHint, setFormHint] = useState<string | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [formError, setFormError] = useState<Msg | null>(null);
+  const [lostHint, setLostHint] = useState(false);
+  const [fileError, setFileError] = useState<Msg | null>(null);
+  const [started, setStarted] = useState(false);
 
   const [items, setItems] = useState<UploadItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -119,7 +154,7 @@ export default function UploadPage() {
     } catch (err) {
       if (isAbort(err) || !mounted.current || mine !== seq.current) return;
       console.error("[upload] could not load the recent uploads", err);
-      setListError(err instanceof ApiError ? err.message : "讀不到最近上傳，請稍後再試");
+      setListError(err instanceof ApiError ? err.message : translate("upload.list_failed"));
       setRetry((n) => n + 1);
     }
   }, []);
@@ -142,28 +177,29 @@ export default function UploadPage() {
   function chooseFile(chosen: File | null) {
     setFile(chosen);
     setFormError(null);
-    setFormHint(null);
-    setFileError(chosen ? fileProblem(chosen) : null);
+    setLostHint(false);
+    setFileError(chosen ? fileProblemMsg(chosen) : null);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (submitting || !fields.confirmed) return;
-    setNotice(null);
-    setFormHint(null);
+    if (submitting) return;
+    setStarted(false);
+    setLostHint(false);
     const missing = missingFields(file, fields);
     if (missing.length > 0 || !file) {
-      setFormError(`請填寫：${missing.map((m) => `「${m}」`).join("、")}`);
+      setFormError({ missing });
       return;
     }
-    const problem = fileProblem(file);
+    if (!fields.confirmed) return; // the button is disabled then; this guards Enter in a field
+    const problem = fileProblemMsg(file);
     if (problem) {
       setFileError(problem);
       setFormError(problem);
       return;
     }
     if (fields.publishedAt > todayInTaipei()) {
-      setFormError("發布日期不能晚於今天");
+      setFormError({ key: "upload.future_date" });
       return;
     }
     setFormError(null);
@@ -183,15 +219,15 @@ export default function UploadPage() {
       setFile(null);
       setFileError(null);
       setFileKey((k) => k + 1);
-      setNotice("已上傳，處理中");
+      setStarted(true);
       void load();
     } catch (err) {
       // logged first: a failure that comes after the user left this page must still be in the console
       console.error("[upload] upload failed", err);
       if (!mounted.current) return;
-      setFormError(err instanceof ApiError ? err.message : "上傳失敗，請稍後再試");
+      setFormError({ text: failureText(err) });
       // no answer (timeout, lost connection) or a server error: the file may have been accepted anyway
-      if (maybeAccepted(err)) setFormHint(LOST_ANSWER_HINT);
+      if (maybeAccepted(err)) setLostHint(true);
       void load();
     } finally {
       if (mounted.current) setSubmitting(false);
@@ -199,19 +235,17 @@ export default function UploadPage() {
   }
 
   // the same text is never shown twice: a file problem already sits under the file input
-  const shownFormError = formError !== null && formError !== fileError ? formError : null;
+  const shownFormError = formError !== null && formError !== fileError ? show(t, formError) : null;
 
   return (
     <section className="max-w-3xl">
-      <h1 className={PAGE_TITLE}>上傳</h1>
-      <p className="mt-2 text-sm text-fg-sub">
-        上傳公司內部購買的產業報告（PDF、PowerPoint、Word、Excel，75 MB 以內）。系統只取出文字做摘要，不保留原檔。
-      </p>
+      <h1 className={PAGE_TITLE}>{t("nav.upload")}</h1>
+      <p className="mt-2 text-sm text-fg-sub">{t("upload.intro")}</p>
 
-      <form noValidate onSubmit={submit} className={`${CARD} mt-4 space-y-4`} aria-label="上傳報告">
+      <form noValidate onSubmit={submit} className={`${CARD} mt-4 space-y-4`} aria-label={t("upload.form_label")}>
         <div>
           <label htmlFor="up-file" className="text-sm font-medium">
-            檔案 <span aria-hidden="true">*</span>
+            {t("upload.field_file")} <span aria-hidden="true">*</span>
           </label>
           <input
             key={fileKey}
@@ -224,19 +258,19 @@ export default function UploadPage() {
           />
           {fileError && (
             <p role="alert" className="mt-1 text-sm text-danger">
-              {fileError}
+              {show(t, fileError)}
             </p>
           )}
         </div>
         <div>
           <label htmlFor="up-title" className="text-sm font-medium">
-            標題 <span aria-hidden="true">*</span>
+            {t("upload.field_title")} <span aria-hidden="true">*</span>
           </label>
           <input id="up-title" type="text" className={FIELD} value={fields.title} onChange={(e) => set("title", e.target.value)} />
         </div>
         <div>
           <label htmlFor="up-publisher" className="text-sm font-medium">
-            發布單位 <span aria-hidden="true">*</span>
+            {t("upload.field_publisher")} <span aria-hidden="true">*</span>
           </label>
           <input
             id="up-publisher"
@@ -248,7 +282,7 @@ export default function UploadPage() {
         </div>
         <div>
           <label htmlFor="up-date" className="text-sm font-medium">
-            發布日期 <span aria-hidden="true">*</span>
+            {t("upload.field_published")} <span aria-hidden="true">*</span>
           </label>
           <input
             id="up-date"
@@ -261,7 +295,7 @@ export default function UploadPage() {
         </div>
         <div>
           <label htmlFor="up-license" className="text-sm font-medium">
-            授權範圍 <span aria-hidden="true">*</span>
+            {t("upload.field_license")} <span aria-hidden="true">*</span>
           </label>
           <textarea
             id="up-license"
@@ -274,7 +308,7 @@ export default function UploadPage() {
         </div>
         <div>
           <label htmlFor="up-sharepoint" className="text-sm font-medium">
-            SharePoint 連結（選填）
+            {t("upload.field_sharepoint")}
           </label>
           <input
             id="up-sharepoint"
@@ -293,17 +327,17 @@ export default function UploadPage() {
             defaultChecked={fields.confirmed}
             onChange={(e) => set("confirmed", e.target.checked)}
           />
-          確認不是 Confidential
+          {t("upload.confirm")}
         </label>
         {shownFormError && (
           <p role="alert" className={ALERT_DANGER}>
             <span className="block">{shownFormError}</span>
-            {formHint && <span className="mt-1 block">{formHint}</span>}
+            {lostHint && <span className="mt-1 block">{t("upload.lost_answer_hint")}</span>}
           </p>
         )}
-        {notice && (
+        {started && (
           <p role="status" className="rounded-lg bg-chip px-3 py-2.5 text-sm text-fg">
-            {notice}
+            {t("upload.started")}
           </p>
         )}
         <button
@@ -313,34 +347,34 @@ export default function UploadPage() {
           aria-busy={submitting}
           className={`${BTN_STRONG} px-4 py-2 text-sm`}
         >
-          上傳
+          {t("upload.submit")}
         </button>
         {!fields.confirmed && !submitting && (
           <p id="up-confirm-hint" className="text-sm text-fg-sub">
-            請先勾選「確認不是 Confidential」才能上傳。
+            {t("upload.confirm_hint")}
           </p>
         )}
         {submitting && (
           <p role="status" className="text-sm text-fg-sub">
-            上傳中，請不要關閉這一頁…
+            {t("upload.submitting")}
           </p>
         )}
       </form>
 
       <section className="mt-8" aria-labelledby="up-recent">
         <h2 id="up-recent" className="text-base font-semibold">
-          最近上傳
+          {t("upload.recent")}
         </h2>
         {listError && (
           <p role="alert" className={`${ALERT_DANGER} mt-2`}>
             {listError}
           </p>
         )}
-        {/* a status change (處理中 → 完成 / 失敗) is announced to screen readers */}
+        {/* a status change (processing → done / failed) is announced to screen readers */}
         {items === null ? (
-          !listError && <p className="mt-2 text-sm text-fg-sub">載入中…</p>
+          !listError && <p className="mt-2 text-sm text-fg-sub">{t("common.loading")}</p>
         ) : items.length === 0 ? (
-          <p className="mt-2 text-sm text-fg-sub">還沒有上傳過報告。</p>
+          <p className="mt-2 text-sm text-fg-sub">{t("upload.empty")}</p>
         ) : (
           <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-surface">
             {items.map((item) => (
@@ -348,19 +382,19 @@ export default function UploadPage() {
                 <span className="min-w-0 flex-1">
                   {item.upload_status === "done" ? (
                     <Link to={`/reports/${item.id}`} className={LINK}>
-                      {item.title || `（沒有標題）#${item.id}`}
+                      {item.title || t("upload.untitled", { id: item.id })}
                     </Link>
                   ) : (
-                    item.title || `（沒有標題）#${item.id}`
+                    item.title || t("upload.untitled", { id: item.id })
                   )}
                 </span>
                 <span className="tabular-nums text-fg-sub">{formatDateTime(item.uploaded_at)}</span>
-                {/* only the status text is a live region: a change (處理中 → 完成 / 失敗) is announced, the first load is not read out row by row */}
+                {/* only the status text is a live region: a change (processing → done / failed) is announced, the first load is not read out row by row */}
                 <span aria-live="polite" className={item.upload_status === "failed" ? "font-medium text-danger" : "text-fg-sub"}>
-                  {STATUS_LABEL[item.upload_status] ?? item.upload_status}
+                  {STATUS_LABEL[item.upload_status] ? t(STATUS_LABEL[item.upload_status]) : item.upload_status}
                 </span>
                 {item.upload_status === "failed" && item.upload_error && (
-                  <span className="basis-full text-danger">{item.upload_error}</span>
+                  <span className="basis-full text-danger">{lang === "zh-Hant" ? item.upload_error : t("upload.processing_failed")}</span>
                 )}
               </li>
             ))}

@@ -22,12 +22,15 @@ export class ApiError extends Error {
   readonly status: number;
   /** The code of the failure, when there is one: from the backend's answer, or one of CODE_* above. */
   readonly code: string | null;
+  /** The `params` of the backend's answer (display values for the code), when it sent any. */
+  readonly params: Record<string, unknown> | null;
 
-  constructor(status: number, message: string, code: string | null = null) {
+  constructor(status: number, message: string, code: string | null = null, params: Record<string, unknown> | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.params = params;
   }
 }
 
@@ -78,6 +81,12 @@ export function errorMessage(status: number, data: unknown): string {
 function codeOf(data: unknown): string | null {
   const code = data && typeof data === "object" ? (data as { code?: unknown }).code : undefined;
   return typeof code === "string" ? code : null;
+}
+
+/** The `params` an answer carries, if it is a plain object (kept on the ApiError). */
+function paramsOf(data: unknown): Record<string, unknown> | null {
+  const params = data && typeof data === "object" ? (data as { params?: unknown }).params : undefined;
+  return params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : null;
 }
 
 export function isAbort(err: unknown): boolean {
@@ -141,7 +150,7 @@ async function failWith(path: string, response: Response, options: Pick<ApiOptio
     }
   }
   const body = isJson ? data : undefined;
-  const error = new ApiError(response.status, errorMessage(response.status, body), codeOf(body));
+  const error = new ApiError(response.status, errorMessage(response.status, body), codeOf(body), paramsOf(body));
   if (response.status === 401 && !options.skipAuthRedirect) {
     unauthorizedHandler?.();
   }
