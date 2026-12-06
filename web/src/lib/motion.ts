@@ -4,7 +4,7 @@
  * Simple one-off fade-ins are CSS (`animate-fade-in` in index.css), which the reduced-motion rule turns off;
  * toasts, the check mark, staggered cards and number changes use the `motion` package (m.* inside LazyMotion).
  */
-import type { Transition } from "motion/react";
+import { useReducedMotion, type Transition } from "motion/react";
 
 /** Expo-out: quick start, long soft stop (the feel taken from buck.co). */
 export const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -23,6 +23,21 @@ export const STAGGER_CARDS = 10;
 export const STAGGER_STEP = 0.02;
 
 export const ease = (duration: number = DUR.base): Transition => ({ duration, ease: EASE_OUT });
+
+type Start = Record<string, number | string>;
+
+/**
+ * The start of an enter motion, without movement when the system asks for reduced motion (motion.feature M-12).
+ * MotionConfig reducedMotion="user" skips the movement itself, but the first frame would still be drawn at the
+ * start position (8px low, a title under its mask) and then jump: dropping x, y and scale here avoids that jump.
+ * `false` (no enter motion) stays `false`.
+ */
+export function useStart<T extends Start | false>(start: T): T {
+  const reduce = useReducedMotion();
+  if (!reduce || start === false) return start;
+  const { x: _x, y: _y, scale: _scale, ...rest } = start as Start;
+  return rest as T;
+}
 
 /** A page's content when the address changes: fade in and rise 4px. */
 export const PAGE_ENTER = {

@@ -2,7 +2,7 @@ import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT, type MessageKey, type Params } from "./i18n";
-import { DUR, ease, MAX_TOASTS, NUMBER_ENTER, TOAST_MOTION, TOAST_MS } from "./motion";
+import { DUR, ease, MAX_TOASTS, NUMBER_ENTER, TOAST_MOTION, TOAST_MS, useStart } from "./motion";
 import { TOAST, TOAST_VIEWPORT } from "./ui";
 
 /**
@@ -94,11 +94,17 @@ function ToastCard({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
     const timer = window.setTimeout(() => dismiss(toast.id), TOAST_MS);
     return () => window.clearTimeout(timer);
   }, [toast.id, toast.n, paused, dismiss]);
+  const cardStart = useStart(TOAST_MOTION.initial);
+  const numberStart = useStart(NUMBER_ENTER.initial);
   const [one, many] = TEXT[toast.kind];
   const text = toast.n > 1 ? t(many, { ...toast.params, n: toast.n }) : t(one, toast.params);
   return (
+    // Not a button on purpose: a button named 「已採用」 would match every 「採用」 button query on the page. The toast
+    // only repeats what the page itself already shows (the pressed button, 「已儲存」, the check), so nothing is lost
+    // when it leaves; the pointer can hold it or close it.
     <m.div
       {...TOAST_MOTION}
+      initial={cardStart}
       data-testid="toast"
       data-kind={toast.kind}
       onMouseEnter={() => setPaused(true)}
@@ -107,7 +113,7 @@ function ToastCard({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
       className={TOAST}
     >
       <CheckMark />
-      <m.span key={toast.n} {...NUMBER_ENTER}>
+      <m.span key={toast.n} {...NUMBER_ENTER} initial={numberStart}>
         {text}
       </m.span>
     </m.div>

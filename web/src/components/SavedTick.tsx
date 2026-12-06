@@ -1,5 +1,6 @@
 import * as m from "motion/react-m";
-import { DUR, EASE_OUT, TICK_MS } from "../lib/motion";
+import { DUR, EASE_OUT, TICK_MS, useStart } from "../lib/motion";
+import { useReducedMotion } from "motion/react";
 import { CheckMark } from "../lib/toasts";
 
 /**
@@ -11,6 +12,8 @@ import { CheckMark } from "../lib/toasts";
 const TOTAL = TICK_MS / 1000 + DUR.base; // shown 1.5 s, then a 0.2 s fade
 const SHOWN = DUR.base / TOTAL;
 export default function SavedTick({ signal, className = "" }: { signal: number; className?: string }) {
+  const start = useStart({ opacity: 0, scale: 0.8 });
+  const reduce = useReducedMotion();
   return (
     <span aria-hidden="true" className={`inline-flex w-4 shrink-0 items-center justify-center text-fg ${className}`}>
       {signal > 0 && (
@@ -18,8 +21,8 @@ export default function SavedTick({ signal, className = "" }: { signal: number; 
           key={signal}
           data-testid="saved-tick"
           className="inline-flex"
-          initial={{ opacity: 0, scale: 0.8 }}
-          animate={{ opacity: [0, 1, 1, 0], scale: [0.8, 1, 1, 1] }}
+          initial={start}
+          animate={reduce ? { opacity: [0, 1, 1, 0] } : { opacity: [0, 1, 1, 0], scale: [0.8, 1, 1, 1] }}
           transition={{ duration: TOTAL, times: [0, SHOWN, 1 - SHOWN, 1], ease: EASE_OUT }}
         >
           <CheckMark />

@@ -72,3 +72,54 @@ describe("CurationControls motion", () => {
     expect(screen.queryByTestId("saved-tick")).toBeNull();
   });
 });
+
+describe("CurationControls motion: late and lost answers", () => {
+  function pending() {
+    let release: (r: Response) => void = () => {};
+    const promise = new Promise<Response>((resolve) => (release = resolve));
+    return { promise: () => promise, release: (r: Response) => release(r) };
+  }
+  const wrap = (child: React.ReactNode) => (
+    <LanguageProvider>
+      <ToastProvider>{child}</ToastProvider>
+    </LanguageProvider>
+  );
+  const controls = <CurationControls reportId={1} curation={makeCuration(1)} reportStatus="summarized" />;
+
+  it("M-01 a save that ends after the row was left still shows its toast", async () => {
+    const put = pending();
+    installFetch({ "PUT /api/reports/1/decision": put.promise });
+    const { rerender } = render(wrap(controls));
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    rerender(wrap(<div />)); // the row is gone
+    put.release(result(makeCuration(1, { decision: "adopted" })));
+    await waitFor(() => expect(toastTexts()).toEqual(["已採用"]));
+  });
+
+  it("M-01 a lost answer, then the check finds the change saved: the toast and the check", async () => {
+    installFetch({
+      "PUT /api/reports/1/decision": () => {
+        throw new TypeError("down");
+      },
+      "GET /api/reports/1/curation": () => json(200, { curation: makeCuration(1, { decision: "adopted" }), history: [] }),
+    });
+    render(wrap(controls));
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["已採用"]));
+    expect(within(decisionRow()).getByTestId("saved-tick")).toBeInTheDocument();
+  });
+
+  it("M-06 a lost answer, then the check finds a different change (another tab): no toast for this save", async () => {
+    installFetch({
+      "PUT /api/reports/1/decision": () => {
+        throw new TypeError("down");
+      },
+      "GET /api/reports/1/curation": () => json(200, { curation: makeCuration(1, { decision: "rejected" }), history: [] }),
+    });
+    render(wrap(controls));
+    await userEvent.click(screen.getByRole("button", { name: "採用" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "不採用" })).toHaveAttribute("aria-pressed", "true"));
+    expect(toastTexts()).toEqual([]);
+    expect(screen.queryByTestId("saved-tick")).toBeNull();
+  });
+});

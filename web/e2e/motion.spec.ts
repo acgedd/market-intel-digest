@@ -48,17 +48,40 @@ test("M-02 adopting three reports in a row gives one toast 已採用 3 篇, and 
   expect(errors).toEqual([]);
 });
 
+/** Records the computed transform of each toast at the moment it is added (the first frame of its motion). */
+async function watchToastTransforms(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __toastTransforms: string[] }).__toastTransforms = seen;
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof HTMLElement && node.dataset.testid === "toast") seen.push(getComputedStyle(node).transform);
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+}
+const toastTransforms = (page: Page) => page.evaluate(() => (window as unknown as { __toastTransforms: string[] }).__toastTransforms);
+const STILL = ["none", "matrix(1, 0, 0, 1, 0, 0)"];
+
 test("M-12 with reduced motion the toast still shows, without any movement", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   const errors = collectPageErrors(page);
   await openCurate(page);
+  await watchToastTransforms(page);
+  // normal motion first: the new toast starts 8px low (this shows the measurement can see movement)
   await adopt(page, 2);
   await expect(adoptToasts(page)).toHaveText("已採用");
-  const transform = await adoptToasts(page).evaluate((el) => getComputedStyle(el).transform);
-  expect(["none", "matrix(1, 0, 0, 1, 0, 0)"]).toContain(transform);
-  const title = page.getByRole("heading", { name: "挑選與歸類" }).locator("span");
-  const titleTransform = await title.evaluate((el) => getComputedStyle(el).transform);
-  expect(["none", "matrix(1, 0, 0, 1, 0, 0)"]).toContain(titleTransform);
+  expect(STILL).not.toContain((await toastTransforms(page))[0]);
+  await adoptToasts(page).click(); // close it, so the next success makes a new card
+  await expect(adoptToasts(page)).toHaveCount(0);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await adopt(page, 3);
+  await expect(adoptToasts(page)).toHaveText("已採用");
+  expect(STILL).toContain((await toastTransforms(page))[1]);
+  // a new page: its title does not rise either
+  await page.getByRole("link", { name: "設定" }).click();
+  const title = page.getByRole("heading", { name: "設定", level: 1 }).locator("span");
+  expect(STILL).toContain(await title.evaluate((el) => getComputedStyle(el).transform));
   expect(errors).toEqual([]);
 });
 
@@ -69,6 +92,7 @@ test("M-13 on a 375px screen the toast is at the top, centred, and the page does
   await adopt(page, 2);
   await expect(adoptToasts(page)).toHaveText("已採用");
   const box = (await adoptToasts(page).boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(56); // under the 56px header, not over it
   expect(box.y).toBeLessThan(160);
   expect(Math.abs(box.x + box.width / 2 - 375 / 2)).toBeLessThan(4);
   const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);

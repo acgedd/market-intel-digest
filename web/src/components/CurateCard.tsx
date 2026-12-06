@@ -4,7 +4,7 @@ import { curationBadges, uploadBadges } from "../lib/badges";
 import { warningTexts } from "../lib/backendLabels";
 import { formatDate } from "../lib/format";
 import { useT } from "../lib/i18n";
-import { DUR, ease, STAGGER_CARDS, STAGGER_STEP } from "../lib/motion";
+import { DUR, ease, STAGGER_CARDS, STAGGER_STEP, useStart } from "../lib/motion";
 import type { PushError } from "../lib/notices";
 import { READERS } from "../lib/reportFilters";
 import type { Curation, CurationListItem, CurationReader } from "../lib/types";
@@ -48,69 +48,70 @@ export function CurateCard({
   // The fade-in is on a wrapper, so the card's own FADED opacity (a class) is never overridden by an inline style.
   // Only when the card first appears: a quiet refresh keeps the same keys and does not replay it.
   const stagger = index < STAGGER_CARDS;
+  const start = useStart(stagger ? { opacity: 0, y: 4 } : false);
   return (
     <m.div
-      initial={stagger ? { opacity: 0, y: 4 } : false}
+      initial={start}
       animate={{ opacity: 1, y: 0 }}
       transition={{ ...ease(DUR.base), delay: stagger ? index * STAGGER_STEP : 0 }}
     >
-    <article
-      className={`${CARD} transition-[opacity] duration-200 ${note !== null ? FADED : ""}`}
-      data-testid="curate-row"
-      data-off-filter={note !== null ? "true" : undefined}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 break-words font-title font-medium text-fg">
-          <Link
-            to={`/reports/${item.id}`}
-            state={{ from }}
-            className={`rounded-sm hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
-          >
-            {item.title || t("curate.no_title", { id: item.id })}
-          </Link>
+      <article
+        className={`${CARD} transition-[opacity] duration-200 ${note !== null ? FADED : ""}`}
+        data-testid="curate-row"
+        data-off-filter={note !== null ? "true" : undefined}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 break-words font-title font-medium text-fg">
+            <Link
+              to={`/reports/${item.id}`}
+              state={{ from }}
+              className={`rounded-sm hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
+            >
+              {item.title || t("curate.no_title", { id: item.id })}
+            </Link>
+          </div>
+          {published !== "—" && <span className="shrink-0 text-sm text-fg-sub tabular-nums">{published}</span>}
         </div>
-        {published !== "—" && <span className="shrink-0 text-sm text-fg-sub tabular-nums">{published}</span>}
-      </div>
-      <p className="mt-1 min-w-0 break-words text-xs text-fg-sub">{meta.join(" · ") || "—"}</p>
-      {item.summary_preview && <p className="mt-2 text-sm leading-relaxed text-fg-sub">{item.summary_preview}</p>}
-      {warningTexts(item.warnings, item.warning_codes).map((w, i) => (
-        <p key={`${i}-${w}`} className="mt-1.5 text-sm text-warn">
-          {w}
-        </p>
-      ))}
-      <div className="mt-3 flex flex-wrap items-center gap-1">
-        <RelevanceTag level={item.relevance_level} />
-        {/* A plain space between the chips: invisible in the flex row, but the card's text then reads "High Summary
-            pending" (not "HighSummary pending") to copy, search and screen readers. */}
-        {" "}
-        <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
-        {note !== null && (
-          <>
-            <span data-testid="off-filter-note" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
-              {note}
-            </span>
-            <span className="sr-only">{t("curate.off_filter_hint")}</span>
-          </>
-        )}
-      </div>
+        <p className="mt-1 min-w-0 break-words text-xs text-fg-sub">{meta.join(" · ") || "—"}</p>
+        {item.summary_preview && <p className="mt-2 text-sm leading-relaxed text-fg-sub">{item.summary_preview}</p>}
+        {warningTexts(item.warnings, item.warning_codes).map((w, i) => (
+          <p key={`${i}-${w}`} className="mt-1.5 text-sm text-warn">
+            {w}
+          </p>
+        ))}
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <RelevanceTag level={item.relevance_level} />
+          {/* A plain space between the chips: invisible in the flex row, but the card's text then reads "High Summary
+              pending" (not "HighSummary pending") to copy, search and screen readers. */}
+          {" "}
+          <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
+          {note !== null && (
+            <>
+              <span data-testid="off-filter-note" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+                {note}
+              </span>
+              <span className="sr-only">{t("curate.off_filter_hint")}</span>
+            </>
+          )}
+        </div>
 
-      <div className="mt-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-t border-line pt-3">
-        <div data-testid="reader-scores" className="min-w-0 py-1 text-sm">
-          <ReaderScores readers={item.readers} primary={item.primary_reader} />
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-t border-line pt-3">
+          <div data-testid="reader-scores" className="min-w-0 py-1 text-sm">
+            <ReaderScores readers={item.readers} primary={item.primary_reader} />
+          </div>
+          <CurationControls
+            reportId={item.id}
+            curation={item.curation}
+            reportStatus={item.status}
+            compact
+            onSaved={(c) => onSaved(item.id, c)}
+            onLateSaved={onLateSaved}
+            onError={onError}
+            onSaveStart={onSaveStart}
+            onSaveEnd={onSaveEnd}
+          />
         </div>
-        <CurationControls
-          reportId={item.id}
-          curation={item.curation}
-          reportStatus={item.status}
-          compact
-          onSaved={(c) => onSaved(item.id, c)}
-          onLateSaved={onLateSaved}
-          onError={onError}
-          onSaveStart={onSaveStart}
-          onSaveEnd={onSaveEnd}
-        />
-      </div>
-    </article>
+      </article>
     </m.div>
   );
 }

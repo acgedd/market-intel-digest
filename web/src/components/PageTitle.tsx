@@ -1,6 +1,6 @@
 import * as m from "motion/react-m";
 import type { ReactNode } from "react";
-import { DUR, ease } from "../lib/motion";
+import { DUR, ease, useStart } from "../lib/motion";
 import { PAGE_TITLE } from "../lib/ui";
 
 /**
@@ -9,9 +9,10 @@ import { PAGE_TITLE } from "../lib/ui";
  * With reduced motion the rise is dropped by MotionConfig and the title just appears.
  */
 export default function PageTitle({ children, className = "" }: { children: ReactNode; className?: string }) {
+  const start = useStart({ y: "100%" });
   return (
     <h1 className={`${PAGE_TITLE} overflow-hidden ${className}`}>
-      <m.span className="block" initial={{ y: "100%" }} animate={{ y: 0 }} transition={ease(DUR.slow)}>
+      <m.span className="block" initial={start} animate={{ y: 0 }} transition={ease(DUR.slow)}>
         {children}
       </m.span>
     </h1>

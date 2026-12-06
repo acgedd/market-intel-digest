@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { useAuth } from "../lib/auth";
 import { formatDateTime } from "../lib/format";
-import { PAGE_ENTER } from "../lib/motion";
+import { PAGE_ENTER, useStart } from "../lib/motion";
 import { useT } from "../lib/i18n";
 import { NoticeList, NoticeProvider } from "../lib/notices";
 import { BTN, FOCUS_RING } from "../lib/ui";
@@ -13,6 +13,7 @@ export default function Layout() {
   const auth = useAuth();
   const t = useT();
   const { pathname } = useLocation();
+  const pageStart = useStart(PAGE_ENTER.initial);
   // On a phone the 13rem menu would leave about 120px for the page: start closed below 768px wide
   // (where matchMedia does not exist, for example in unit tests, it starts open).
   const [menuOpen, setMenuOpen] = useState(() => !window.matchMedia || window.matchMedia("(min-width: 768px)").matches);
@@ -63,7 +64,7 @@ export default function Layout() {
             <NoticeList />
             {/* A new address fades the page in and lifts it 4px (motion.feature M-16). Enter only, no exit: the
                 next page never waits for the last one. The search part is not in the key, so filters do not replay it. */}
-            <m.div key={pathname} {...PAGE_ENTER}>
+            <m.div key={pathname} {...PAGE_ENTER} initial={pageStart}>
               <Outlet />
             </m.div>
           </main>
