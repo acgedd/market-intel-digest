@@ -1,8 +1,30 @@
 # 目前進度
 
-最後更新：2026-12-06 中午（UI 深色改版完成：驗收、加「已採用 N」、合進 main、push、部署 Agent37；見「下次從這裡接」）
+最後更新：2026-12-06 下午（UI 深色改版已上線；CSP 修正已 push、還沒部署；見「下次從這裡接」）
 
-## 下次從這裡接（2026-12-06 上午）
+## 下次從這裡接（2026-12-06 下午）
+
+- 現況：
+  - GitHub main = `3f0f914`（工作區乾淨，只有 `.claude/` 沒進 Git）。
+  - Agent37 跑 `ac0d420`（UI 深色改版、「已採用 N」）。CSP 修正（`9b3e897` 起，到 `3f0f914`）還沒部署：公開網址的 CSP 仍被代理換成 `frame-ancestors *`。
+  - worktree 只剩 `.claude/worktrees/mgr-ui`（`feat/ui-dark`，已合進 main，可刪，刪前先問）。
+- **下一步 1：部署 CSP 修正到 Agent37。** 使用者 2026-12-06 說「可以 開始部屬」，隨後打斷，要先 /clear 再部署；新的 session 開工前再跟使用者確認一次。
+  - 照 `deploy_agent37.md` 第 11 節（`-CodeOnly -KeywordsPath "data\MIR_報告關鍵字清單_v1.xlsx"`），不用 migrate，`.env` 不用加欄位。伺服器上舊包 `~/mir-update.tar.gz`（`ac0d420`）先改名 `~/mir-update-ac0d420.tar.gz`。
+  - 部署前確認沒有蒐集在跑（設定頁「最近執行」、`ps -ef | grep '[s]cheduled-run'`）；避開週一 03:00 之後幾個小時。
+  - 部署後檢查：上次那組（公開網址各頁 200、未登入 API 401、`/.env` `/docs` 404、只有 1 個伺服器、server.log 沒錯誤沒 key、`MIR_SCHEDULER=true` 還在），加上第 10 節新的一條：`curl -s https://<公開網址>/login | grep -c 'http-equiv="Content-Security-Policy"'` 要是 `1`。請使用者用 Safari 看一次。
+  - Claude 連線方法（上次用的小工具在 scratchpad，可能已被清掉，要重寫）：Python 從主目錄 `.env` 讀 `AGENT37_API_KEY` 到記憶體（不印），執行 `C:\Windows\System32\OpenSSH\ssh.exe -o BatchMode=yes -o LogLevel=ERROR root@8i5z93vsk3.agent37.app "su - node -s /bin/sh -c 'sh -s'"`，指令從 stdin 送。**stdin 一定要用 bytes**（Windows 的文字模式會把換行變 `
+`，伺服器的 sh 會壞）；輸出遮蔽像 key 的字串。上傳打包檔：同樣方式，遠端執行 `cat > ~/mir-update.tar.gz.part && mv …`，再比對 md5。各段指令直接從 `deploy_agent37.md` 的程式區塊抽出來執行（停止伺服器那段**不要**在前面加 `set -e`，裡面的 `grep` 找不到會回傳 1）。
+- 下一步 2：2026-12-07 週一 03:00 第一次正式排程，跑完看設定頁「最近執行」是成功還是已中斷。
+- 之後（都先問）：
+  - B「已用於電子報」：照 AI x BDD 先寫例子（約 1 天，不花 AI 費用）。
+  - 使用者想加 motion design 與小小的 sound design：先做並排樣張（動態 150–250ms、`prefers-reduced-motion` 關掉；音效預設關、設定頁開、只用在少數事件、Safari 要先有使用者點擊、CSP 要加 `media-src 'self'`）。
+  - Release：等 s27 驗收、投稿前打版本標記（例如 `v1.0`）；Package 不需要。
+  - 公開 repo：還沒決定；掃描結果與建議在下面「2026-12-06 紀錄」。要先問 client、確認比賽規則。
+  - s27 階段 2 驗收、投稿 s30–s33（截止 2026-12-31）；s24 PWA、s28、s29、n2、n4–n6 看時間。
+- 已知偶發失敗：pytest `test_upload_api.py::test_fake_ai_mode_passes_the_key_check` 整套跑時失敗過一次（單獨、整檔重跑都過）；WebKit 的 access control checks 已在 `collectPageErrors` 處理。
+- 連 Agent37、會花錢的動作，一律先問使用者。
+
+## 2026-12-06 紀錄（UI 改版驗收與上線、CSP 修正、README、清理）
 
 - 現況：
   - main 和伺服器沒變（伺服器跑 `5050a3d`）。
