@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { ApiError, apiFetch, setUnauthorizedHandler } from "./api";
 import { translate } from "./i18n";
 import { loginPath } from "./nextPath";
+import { useToasts } from "./toasts";
 import type { Me } from "./types";
 
 export type AuthStatus = "checking" | "in" | "out" | "error";
@@ -33,6 +34,7 @@ function messageOf(err: unknown): string {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const toasts = useToasts();
   const location = useLocation();
   const where = useRef(location);
   useEffect(() => {
@@ -76,6 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let notice: string | null = null;
     try {
       await apiFetch<void>("/api/auth/logout", { json: {}, skipAuthRedirect: true });
+      toasts.success("signed_out");
     } catch (err) {
       console.error("[auth] logout failed", err);
       notice = translate("auth.logout_failed");
@@ -83,7 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // RequireAuth sends a logged-out person to plain /login (no ?next=), see `loggedOut`.
     setState({ status: "out", me: null, error: null, notice, loggedOut: true });
     navigate("/login", { replace: true });
-  }, [navigate]);
+  }, [navigate, toasts]);
 
   const value = useMemo<AuthApi>(
     () => ({ ...state, check, loggedIn, logout, expire }),

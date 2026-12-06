@@ -509,3 +509,52 @@ describe("NewsletterPage standalone", () => {
     expect(await screen.findByRole("tab", { name: /業務/ })).toBeInTheDocument();
   });
 });
+
+// ---------- motion.feature ----------
+describe("NewsletterPage motion", () => {
+  const toastTexts = () => screen.queryAllByTestId("toast").map((el) => el.textContent);
+
+  it("M-08 generating all four: one merged toast 已產生 4 份電子報", async () => {
+    setup(state());
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "產生四份電子報" }));
+    await waitFor(() => expect(screen.getAllByText("完成").length).toBe(4));
+    expect(toastTexts()).toEqual(["已產生 4 份電子報"]);
+  });
+
+  it("M-08 one generate names the reader; save, copy and download each have a toast and the panel's check", async () => {
+    setup(state({ sales: draft("sales") }), {
+      "PUT /api/newsletter/sales": () =>
+        json(200, { reader: reader("sales", draft("sales", { edited: true, updated_at: "2026-12-01T02:00:00.456Z" })) }),
+    });
+    renderApp("/newsletter");
+    fireEvent.change(await screen.findByLabelText("編輯內容"), { target: { value: md("sales", "\n加一行") } });
+    await userEvent.click(screen.getByRole("button", { name: "儲存修改" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["電子報已儲存"]));
+    expect(screen.getByTestId("saved-tick")).toBeInTheDocument();
+    copyRich.mockResolvedValueOnce("rich");
+    await userEvent.click(screen.getByRole("button", { name: "複製" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["電子報已儲存", "複製完成"]));
+    await userEvent.click(screen.getByRole("button", { name: "下載 Markdown" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["電子報已儲存", "複製完成", "已下載"]));
+  });
+
+  it("M-08 a single generate: 電子報已產生：業務", async () => {
+    setup(state({ sales: draft("sales") }));
+    renderApp("/newsletter");
+    await userEvent.click(await screen.findByRole("button", { name: "重新產生這份" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["電子報已產生：業務"]));
+  });
+
+  it("M-06 a failed save or copy has no toast", async () => {
+    setup(state({ sales: draft("sales") }), { "PUT /api/newsletter/sales": () => json(409, { detail: "x" }) });
+    renderApp("/newsletter");
+    fireEvent.change(await screen.findByLabelText("編輯內容"), { target: { value: "我的修改" } });
+    await userEvent.click(screen.getByRole("button", { name: "儲存修改" }));
+    await screen.findByRole("alert");
+    copyRich.mockRejectedValueOnce(new Error("denied"));
+    await userEvent.click(screen.getByRole("button", { name: "複製" }));
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+    expect(toastTexts()).toEqual([]);
+  });
+});

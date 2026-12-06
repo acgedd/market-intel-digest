@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useLang, useT, type Lang } from "../lib/i18n";
+import { useToasts } from "../lib/toasts";
 import { BTN, CARD, SEG_ON } from "../lib/ui";
 
 const OPTIONS: { lang: Lang; labelKey: "lang.zh" | "lang.en" }[] = [
@@ -15,6 +16,13 @@ const OPTIONS: { lang: Lang; labelKey: "lang.zh" | "lang.en" }[] = [
 export default function LanguageSwitch() {
   const t = useT();
   const [lang, setLang] = useLang();
+  const toasts = useToasts();
+  // a real change only: the toast is written in the new language (motion.feature M-11)
+  const choose = (next: Lang) => {
+    if (next === lang) return;
+    setLang(next);
+    toasts.success("language");
+  };
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Arrow keys move the choice, like a native radio group (only the selected button is a tab stop).
@@ -23,7 +31,7 @@ export default function LanguageSwitch() {
     if (step === 0) return;
     event.preventDefault();
     const next = (index + step + OPTIONS.length) % OPTIONS.length;
-    setLang(OPTIONS[next].lang);
+    choose(OPTIONS[next].lang);
     refs.current[next]?.focus();
   };
 
@@ -46,7 +54,7 @@ export default function LanguageSwitch() {
               aria-checked={checked}
               tabIndex={checked ? 0 : -1}
               lang={option.lang}
-              onClick={() => setLang(option.lang)}
+              onClick={() => choose(option.lang)}
               onKeyDown={(e) => onKeyDown(e, i)}
               // BTN gives border, hover, press and focus styles. The chosen one adds SEG_ON; the important text-canvas!
               // and hover override keep BTN's text-fg and its hover tint from clashing with SEG_ON.

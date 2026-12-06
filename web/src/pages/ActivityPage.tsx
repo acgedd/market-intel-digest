@@ -1,3 +1,4 @@
+import PageTitle from "../components/PageTitle";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
@@ -11,7 +12,7 @@ import { translate, useLang, useT, type MessageKey } from "../lib/i18n";
 import { stepName } from "../lib/steps";
 import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
 import { BudgetBanner } from "../components/BudgetBanner";
-import { BTN, BTN_STRONG, CARD, CHIP, CHIP_DANGER, CHIP_WARN, FOCUS_RING, INPUT, PAGE_TITLE } from "../lib/ui";
+import { BTN, BTN_STRONG, CARD, CHIP, CHIP_DANGER, CHIP_WARN, FOCUS_RING, INPUT } from "../lib/ui";
 
 const PAGE = 100;
 const RUN_ID = /^[0-9a-fA-F]{1,32}$/;
@@ -204,7 +205,7 @@ export default function ActivityPage() {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className={PAGE_TITLE}>{t("nav.activity")}</h1>
+        <PageTitle>{t("nav.activity")}</PageTitle>
         <span data-testid="stream-status" className={`rounded px-2 py-0.5 text-sm font-medium ${view.cls}`}>
           {t(view.key)}
         </span>

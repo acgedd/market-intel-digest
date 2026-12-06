@@ -78,3 +78,33 @@ describe("login state", () => {
     expect(await screen.findByText("伺服器可能沒收到登出，請確認")).toBeInTheDocument();
   });
 });
+
+describe("auth motion", () => {
+  it("M-11 signing out shows the toast 已登出 on the login page; a logout the server may not have got shows none", async () => {
+    let loggedIn = true;
+    installFetch({
+      "GET /api/auth/me": () => (loggedIn ? json(200, ME) : json(401, { detail: "請先登入" })),
+      "POST /api/auth/logout": () => {
+        loggedIn = false;
+        return noContent();
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "登出" }));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\/login$/));
+    expect(screen.getAllByTestId("toast").map((el) => el.textContent)).toEqual(["已登出"]);
+  });
+
+  it("M-06 a failed logout has no toast", async () => {
+    installFetch({
+      "GET /api/auth/me": () => json(200, ME),
+      "POST /api/auth/logout": () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "登出" }));
+    expect(await screen.findByText("伺服器可能沒收到登出，請確認")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("toast")).toHaveLength(0);
+  });
+});

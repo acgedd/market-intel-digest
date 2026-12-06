@@ -1,0 +1,47 @@
+/**
+ * Motion values of the whole site (docs/superpowers/specs/2026-12-06-motion-design.md). Components take their
+ * timings and curve from here: short (0.15-0.25 s) and one decelerating curve, so the site moves as one system.
+ * Simple one-off fade-ins are CSS (`animate-fade-in` in index.css), which the reduced-motion rule turns off;
+ * toasts, the check mark, staggered cards and number changes use the `motion` package (m.* inside LazyMotion).
+ */
+import type { Transition } from "motion/react";
+
+/** Expo-out: quick start, long soft stop (the feel taken from buck.co). */
+export const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+
+/** Seconds. Every motion of the site is one of these. */
+export const DUR = { fast: 0.15, base: 0.2, slow: 0.25 } as const;
+
+/** A toast stays this long after its last success (paused while the pointer is on it). */
+export const TOAST_MS = 3000;
+/** At most this many toasts at once; a new kind pushes out the oldest. */
+export const MAX_TOASTS = 3;
+/** The in-place check mark stays this long before it fades. */
+export const TICK_MS = 1500;
+/** Curate cards: the first this many fade in one after another, this far apart (seconds). */
+export const STAGGER_CARDS = 10;
+export const STAGGER_STEP = 0.02;
+
+export const ease = (duration: number = DUR.base): Transition => ({ duration, ease: EASE_OUT });
+
+/** A page's content when the address changes: fade in and rise 4px. */
+export const PAGE_ENTER = {
+  initial: { opacity: 0, y: 4 },
+  animate: { opacity: 1, y: 0 },
+  transition: ease(DUR.fast),
+} as const;
+
+/** Toasts: rise 8px in; fade out. */
+export const TOAST_MOTION = {
+  initial: { opacity: 0, y: 8 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, transition: ease(DUR.fast) },
+  transition: ease(DUR.base),
+} as const;
+
+/** A number that changed: the new value fades in from 3px below. */
+export const NUMBER_ENTER = {
+  initial: { opacity: 0, y: 3 },
+  animate: { opacity: 1, y: 0 },
+  transition: ease(DUR.base),
+} as const;

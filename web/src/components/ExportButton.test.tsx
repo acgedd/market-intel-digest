@@ -2,6 +2,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFetch, json, type FakeCall } from "../test/fakeFetch";
+import { LanguageProvider } from "../lib/i18n";
+import { ToastProvider } from "../lib/toasts";
 import { ExportButton } from "./ExportButton";
 
 const { saveBlob } = vi.hoisted(() => ({ saveBlob: vi.fn() }));
@@ -160,5 +162,36 @@ describe("ExportButton", () => {
     await userEvent.click(button());
     expect(await screen.findByTestId("export-done")).toBeInTheDocument();
     expect(screen.queryByTestId("export-error")).toBeNull();
+  });
+});
+
+// ---------- motion.feature ----------
+describe("ExportButton motion", () => {
+  const renderWithToasts = () =>
+    render(
+      <LanguageProvider>
+        <ToastProvider>
+          <ExportButton adoptedTotal={3} />
+        </ToastProvider>
+      </LanguageProvider>,
+    );
+  const toastTexts = () => screen.queryAllByTestId("toast").map((el) => el.textContent);
+
+  it("M-07 a finished export: a check by the button and the toast 已匯出 3 篇", async () => {
+    installFetch({ "GET /api/curation/export": () => zip() });
+    renderWithToasts();
+    await userEvent.click(button());
+    await screen.findByTestId("export-done");
+    expect(toastTexts()).toEqual(["已匯出 3 篇"]);
+    expect(screen.getByTestId("saved-tick")).toBeInTheDocument();
+  });
+
+  it("M-06 a failed export shows its error and no toast", async () => {
+    installFetch({ "GET /api/curation/export": () => json(500, { detail: "壞了" }) });
+    renderWithToasts();
+    await userEvent.click(button());
+    await screen.findByTestId("export-error");
+    expect(toastTexts()).toEqual([]);
+    expect(screen.queryByTestId("saved-tick")).toBeNull();
   });
 });

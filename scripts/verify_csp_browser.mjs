@@ -57,6 +57,23 @@ try {
   const styled = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   if (styled === "rgba(0, 0, 0, 0)") problems.push("樣式沒有套用（CSS 被擋或沒載入）");
 
+  await step("M-15 pressing 採用 under the real CSP shows the success toast, with no CSP violation", async () => {
+    // docs/features/motion.feature M-15: the toast, the check and the card motion set styles from script only
+    // (never a <style> element or a style attribute in the markup), so style-src 'self' must hold.
+    await page.goto(`${base}/curate`);
+    const card = page.locator('[data-testid="curation-controls"]').first();
+    await card.waitFor();
+    const adopt = card.getByRole("button", { name: "採用", exact: true });
+    const undecided = card.getByRole("button", { name: "未決定", exact: true });
+    const wasAdopted = (await adopt.getAttribute("aria-pressed")) === "true";
+    await (wasAdopted ? undecided : adopt).click();
+    await page.locator('[data-testid="toast"]').filter({ hasText: wasAdopted ? "已改回未決定" : "已採用" }).waitFor();
+    await card.getByTestId("saved-tick").waitFor({ state: "attached" });
+    await (wasAdopted ? adopt : undecided).click(); // put the report back as it was
+    await page.locator('[data-testid="toast"]').filter({ hasText: wasAdopted ? "已採用" : "已改回未決定" }).waitFor();
+    console.log("  M-15：在 CSP 下按採用，出現通知與勾，沒有 CSP 違規");
+  });
+
   await page.goto(`${base}/activity`);
   await page.getByText("已連線", { exact: false }).first().waitFor();
   console.log("  即時動態顯示「已連線」");

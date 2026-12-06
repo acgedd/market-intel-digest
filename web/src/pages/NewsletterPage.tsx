@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { NewsletterPreview } from "../components/NewsletterPreview";
+import PageTitle from "../components/PageTitle";
+import SavedTick from "../components/SavedTick";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort, saveBlob } from "../lib/api";
 import { codedText, excludedReasonText, newsletterTabTitle, warningTexts } from "../lib/backendLabels";
@@ -9,7 +11,8 @@ import { translate, useT, type MessageKey } from "../lib/i18n";
 import { htmlDocumentTitle } from "../lib/newsletterExport";
 import { parseNewsletter, toHtmlDocument, toHtmlFragment } from "../lib/newsletterMarkdown";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
-import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CHIP, CHIP_DANGER, INPUT, LINK, PAGE_TITLE, SEG_ON } from "../lib/ui";
+import { useToasts } from "../lib/toasts";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CHIP, CHIP_DANGER, FADE_IN, INPUT, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 import type {
   NewsletterGenerateResult,
@@ -69,6 +72,12 @@ function tabLabels(r: ReaderState, dirty: boolean): { key: string; labelKey: Mes
 export default function NewsletterPage() {
   const t = useT();
   const labels = useValueLabels();
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
+  const toasts = useToasts();
+  // one check per reader panel, for any success of that panel (generate, save, copy, download)
+  const [ticks, setTicks] = useState<Partial<Record<NewsletterReaderKey, number>>>({});
+  const tick = useCallback((key: NewsletterReaderKey) => setTicks((t) => ({ ...t, [key]: (t[key] ?? 0) + 1 })), []);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [active, setActive] = useState<NewsletterReaderKey>("sales");
   const [edits, setEdits] = useState<Partial<Record<NewsletterReaderKey, string>>>({});
@@ -141,6 +150,8 @@ export default function NewsletterPage() {
             setSaves((s) => ({ ...s, [key]: { status: "idle" } }));
             setCopies((c) => ({ ...c, [key]: null }));
             setGen((g) => ({ ...g, [key]: { status: "ok", warnings, codes: res.warning_codes } }));
+            tick(key);
+            toasts.success("newsletter_generated", { reader: labelsRef.current.reader(res.reader.reader) });
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
             const message = messageOf(err);
@@ -155,7 +166,7 @@ export default function NewsletterPage() {
         generating.current = false;
       }
     },
-    [replaceReader],
+    [replaceReader, tick, toasts],
   );
 
   const running = Object.keys(queued).length > 0;
@@ -197,6 +208,8 @@ export default function NewsletterPage() {
         return rest;
       });
       setSaves((s) => ({ ...s, [key]: { status: "saved" } }));
+      tick(key);
+      toasts.success("newsletter_saved");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
       const message = err instanceof ApiError && err.status === 409 ? translate("newsletter.conflict") : messageOf(err);
@@ -214,6 +227,8 @@ export default function NewsletterPage() {
         ...c,
         [r.key]: { kind: "ok", key: how === "rich" ? "newsletter.copied_rich" : "newsletter.copied_plain" },
       }));
+      tick(r.key);
+      toasts.success("copied");
     } catch (err) {
       console.error("[newsletter] copy failed", err);
       setCopies((c) => ({ ...c, [r.key]: { kind: "error", key: "newsletter.copy_failed" } }));
@@ -225,16 +240,18 @@ export default function NewsletterPage() {
     const name = `newsletter-${r.key}-${issueDate}.${kind}`;
     if (kind === "md") {
       saveBlob(new Blob([text], { type: "text/markdown;charset=utf-8" }), name);
-      return;
+    } else {
+      const html = toHtmlDocument(parseNewsletter(text), htmlDocumentTitle(r.title, issueDate));
+      saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), name);
     }
-    const html = toHtmlDocument(parseNewsletter(text), htmlDocumentTitle(r.title, issueDate));
-    saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), name);
+    tick(r.key);
+    toasts.success("downloaded");
   };
 
   if (load.status === "loading") {
     return (
       <section>
-        <h1 className={`${PAGE_TITLE} mb-4`}>{t("nav.newsletter")}</h1>
+        <PageTitle className="mb-4">{t("nav.newsletter")}</PageTitle>
         <LoadingBlock rows={4} />
       </section>
     );
@@ -242,7 +259,7 @@ export default function NewsletterPage() {
   if (load.status === "error") {
     return (
       <section>
-        <h1 className={`${PAGE_TITLE} mb-4`}>{t("nav.newsletter")}</h1>
+        <PageTitle className="mb-4">{t("nav.newsletter")}</PageTitle>
         <ErrorState message={load.message} onRetry={() => fetchState()} />
       </section>
     );
@@ -254,7 +271,7 @@ export default function NewsletterPage() {
 
   return (
     <section className="max-w-6xl">
-      <h1 className={PAGE_TITLE}>{t("nav.newsletter")}</h1>
+      <PageTitle>{t("nav.newsletter")}</PageTitle>
       <p className="mt-2 text-sm text-fg-sub">{t("newsletter.intro", { n: data.adopted_total })}</p>
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -370,6 +387,7 @@ export default function NewsletterPage() {
           onSave={() => void save(current)}
           onCopy={() => void copy(current)}
           onDownload={(kind) => download(current, data.issue_date, kind)}
+          tick={ticks[current.key] ?? 0}
           onRegenerate={() => requestGenerate(current.key)}
         />
       </div>
@@ -430,6 +448,8 @@ interface PanelProps {
   onSave: () => void;
   onCopy: () => void;
   onDownload: (kind: "html" | "md") => void;
+  /** Goes up on each success of this panel: the check next to its buttons. */
+  tick: number;
   onRegenerate: () => void;
 }
 
@@ -493,10 +513,11 @@ function ReaderPanel(p: PanelProps) {
         <button type="button" className={BUTTON} onClick={p.onRegenerate} disabled={p.busy}>
           {p.working ? t("newsletter.generating") : t("newsletter.regenerate_one")}
         </button>
+        <SavedTick signal={p.tick} />
       </div>
 
       {p.save.status === "saved" && (
-        <p role="status" className="mt-2 text-sm text-fg">
+        <p role="status" className={`${FADE_IN} mt-2 text-sm text-fg`}>
           {t("newsletter.saved")}
         </p>
       )}
@@ -506,7 +527,7 @@ function ReaderPanel(p: PanelProps) {
         </p>
       )}
       {p.copyNotice?.kind === "ok" && (
-        <p role="status" className="mt-2 text-sm text-fg">
+        <p role="status" className={`${FADE_IN} mt-2 text-sm text-fg`}>
           {t(p.copyNotice.key)}
         </p>
       )}
