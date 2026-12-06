@@ -78,3 +78,21 @@ describe("LoginPage", () => {
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/activity"));
   });
 });
+
+describe("LoginPage motion", () => {
+  it("M-11 a successful login shows the toast 已登入 on the page it goes to", async () => {
+    setup(() => noContent());
+    renderApp("/login?next=%2Fsettings");
+    await fillAndSubmit();
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/settings"));
+    expect(screen.getAllByTestId("toast").map((el) => el.textContent)).toEqual(["已登入"]);
+  });
+
+  it("M-06 a wrong password has no toast", async () => {
+    setup(() => json(401, { detail: "帳號或密碼錯誤", code: "auth.bad_credentials" }));
+    renderApp("/login");
+    await fillAndSubmit();
+    await screen.findByRole("alert");
+    expect(screen.queryAllByTestId("toast")).toHaveLength(0);
+  });
+});

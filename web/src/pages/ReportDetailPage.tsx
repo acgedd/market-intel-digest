@@ -19,7 +19,8 @@ import {
 import { formatDate, formatDateTime } from "../lib/format";
 import { translate, useT, type TFunction } from "../lib/i18n";
 import { safeExternalUrl } from "../lib/safeUrl";
-import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, LINK, SEG_ON } from "../lib/ui";
+import { useToasts } from "../lib/toasts";
+import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, FADE_IN, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
@@ -426,6 +427,7 @@ function EnglishView({
   setWrite: (w: WriteState) => void;
 }) {
   const t = useT();
+  const toasts = useToasts();
   const en = r.english;
 
   const generate = () => {
@@ -436,6 +438,7 @@ function EnglishView({
         for (const w of res.warnings) console.warn("[english]", r.id, w);
         setWrite({ status: "idle" });
         onEnglish(r.id, res.english);
+        toasts.success("english_ready");
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
@@ -476,7 +479,7 @@ function EnglishView({
 
   const scores = new Map(r.readers.map((x) => [x.reader, x.score]));
   return (
-    <div data-testid="english">
+    <div data-testid="english" className={FADE_IN}>
       {en.check === "needs_review" && (
         <p role="status" className={`${ALERT_DANGER} mt-4`}>
           <span className="font-semibold">{t("detail.english_needs_review")}</span>

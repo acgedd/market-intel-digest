@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
+import PageTitle from "../components/PageTitle";
 import { ApiError, apiFetch } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { translate, useT } from "../lib/i18n";
 import { safeNext } from "../lib/nextPath";
+import { useToasts } from "../lib/toasts";
 import type { Me } from "../lib/types";
-import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, INPUT, PAGE_TITLE } from "../lib/ui";
+import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, INPUT } from "../lib/ui";
 
 function loginErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return translate("common.unexpected_error");
@@ -23,6 +25,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toasts = useToasts();
 
   if (auth.status === "in") return <Navigate to={next} replace />;
 
@@ -35,6 +38,7 @@ export default function LoginPage() {
       await apiFetch<void>("/api/auth/login", { json: { username, password }, skipAuthRedirect: true });
       const me = await apiFetch<Me>("/api/auth/me", { skipAuthRedirect: true });
       auth.loggedIn(me);
+      toasts.success("signed_in");
       navigate(next, { replace: true });
     } catch (err) {
       setError(loginErrorMessage(err));
@@ -46,7 +50,7 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <form onSubmit={submit} className={`${CARD} w-full max-w-sm`} noValidate>
-        <h1 className={PAGE_TITLE}>{t("app.title")}</h1>
+        <PageTitle>{t("app.title")}</PageTitle>
         <p className="mt-1 text-sm text-fg-sub">{t("login.prompt")}</p>
         {auth.notice && (
           <p role="status" className={`${ALERT_WARN} mt-4`}>

@@ -642,3 +642,47 @@ describe("ActivityPage budget banner", () => {
     expect(screen.queryByText(/伺服器暫時沒有回應/)).toBeNull();
   });
 });
+
+// ---------- motion.feature: success toasts and checks on the settings page ----------
+describe("SettingsPage motion", () => {
+  const toastTexts = () => screen.queryAllByTestId("toast").map((el) => el.textContent);
+
+  it("M-09 save shows a check and the toast 設定已儲存, next to the existing 已儲存", async () => {
+    setup(settings(), { "PUT /api/settings": () => json(200, settings({ updated_at: "2026-12-04T01:00:00.000Z" })) });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText(/TE-01/));
+    await userEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    expect(await screen.findByText("已儲存")).toBeInTheDocument();
+    expect(toastTexts()).toEqual(["設定已儲存"]);
+    expect(screen.getAllByTestId("saved-tick")).toHaveLength(1);
+  });
+
+  it("M-09 run now shows the toast 已開始蒐集", async () => {
+    setup(settings(), { "PUT /api/settings/run-now": () => json(202, { run: { ...RUN, status: "running" } }) });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "立即執行一次" }));
+    await userEvent.click(screen.getByRole("button", { name: "確定立即執行" }));
+    expect(await screen.findByTestId("run-now-status")).toBeInTheDocument();
+    await waitFor(() => expect(toastTexts()).toEqual(["已開始蒐集"]));
+  });
+
+  it("M-06 a failed save shows its alert and no toast, no check", async () => {
+    setup(settings(), { "PUT /api/settings": () => json(409, { detail: "x" }) });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText(/TE-01/));
+    await userEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("設定已在別處被修改，請重新整理");
+    expect(toastTexts()).toEqual([]);
+    expect(screen.queryByTestId("saved-tick")).toBeNull();
+  });
+
+  it("M-11 changing the interface language shows a toast written in the new language", async () => {
+    setup(settings());
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("radio", { name: "English" }));
+    await waitFor(() => expect(toastTexts()).toEqual(["Interface language changed"]));
+    // choosing the language already in use is not a change
+    await userEvent.click(screen.getByRole("radio", { name: "English" }));
+    expect(toastTexts()).toEqual(["Interface language changed"]);
+  });
+});

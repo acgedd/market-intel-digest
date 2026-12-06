@@ -1,3 +1,5 @@
+import * as m from "motion/react-m";
+import { NUMBER_ENTER } from "../lib/motion";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, isTimeoutError } from "../lib/api";
 import { countApiQuery, type CountKind } from "../lib/curateCounts";
@@ -72,7 +74,10 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
           className={`rounded-md py-1 text-left hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
         >
           <span>{t(labelKey)}</span>{" "}
-          <span className="font-semibold text-fg tabular-nums">{counts[kind] ?? "—"}</span>
+          {/* a new number fades in from 3px below (motion.feature M-16); the text is right at once */}
+          <m.span key={String(counts[kind] ?? "—")} {...NUMBER_ENTER} className="inline-block font-semibold text-fg tabular-nums">
+            {counts[kind] ?? "—"}
+          </m.span>
         </button>
       ))}
     </div>

@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { ApiError, apiDownload, saveBlob } from "../lib/api";
 import { translate, useT } from "../lib/i18n";
-import { BTN_STRONG } from "../lib/ui";
+import { useToasts } from "../lib/toasts";
+import { BTN_STRONG, FADE_IN } from "../lib/ui";
+import SavedTick from "./SavedTick";
 
 type ExportState =
   | { status: "idle" }
@@ -20,6 +22,8 @@ function warningText(warning: string): string {
 export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) {
   const t = useT();
   const [state, setState] = useState<ExportState>({ status: "idle" });
+  const toasts = useToasts();
+  const [done, setDone] = useState(0);
   const running = state.status === "running";
   const empty = adoptedTotal === 0;
   const disabled = running || adoptedTotal === null || empty;
@@ -30,6 +34,9 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
       const result = await apiDownload("/api/curation/export");
       saveBlob(result.blob, result.filename);
       setState({ status: "done", count: result.count, warning: result.warning });
+      setDone((n) => n + 1);
+      if (result.count === null) toasts.success("downloaded");
+      else toasts.success("export", { count: result.count });
     } catch (err) {
       console.error("[export]", err);
       setState({
@@ -41,6 +48,8 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
 
   return (
     <div className="flex flex-col items-end gap-1 text-right" data-testid="export-box">
+      <div className="flex items-center gap-1.5">
+      <SavedTick signal={done} />
       <button
         type="button"
         disabled={disabled}
@@ -53,12 +62,13 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
             ? t("curate.export_button_unknown")
             : t("curate.export_button", { n: adoptedTotal })}
       </button>
+      </div>
       {empty && !running && <p className="text-xs text-fg-sub">{t("curate.export_none")}</p>}
       <p className="text-xs text-fg-sub">{t("curate.export_note")}</p>
       <div aria-live="polite">
         {state.status === "done" && (
           <>
-            <p className="text-sm text-fg" data-testid="export-done">
+            <p className={`${FADE_IN} text-sm text-fg`} data-testid="export-done">
               {state.count === null ? t("curate.export_done") : t("curate.export_done_count", { n: state.count })}
             </p>
             {state.warning && (

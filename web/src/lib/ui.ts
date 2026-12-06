@@ -23,8 +23,23 @@ export const INPUT = `bg-surface border border-line-strong text-fg rounded-md ${
 
 export const CARD = "rounded-xl border border-line bg-surface px-5 py-[18px]";
 
-export const ALERT_DANGER = "rounded-lg bg-danger-base/20 px-3 py-2.5 text-sm text-danger";
-export const ALERT_WARN = "rounded-lg bg-warn-base/18 px-3 py-2.5 text-sm text-warn";
+/** Error and warning lines fade in (CSS, so the reduced-motion rule in index.css turns it off). No shake. */
+export const ALERT_DANGER = "animate-fade-in rounded-lg bg-danger-base/20 px-3 py-2.5 text-sm text-danger";
+export const ALERT_WARN = "animate-fade-in rounded-lg bg-warn-base/18 px-3 py-2.5 text-sm text-warn";
+
+/** A success line next to a control (「已儲存」 and the like): fades in. */
+export const FADE_IN = "animate-fade-in";
+
+/**
+ * Success toasts (lib/toasts.tsx): bottom right on a wide screen, top centre under the header on a phone (the
+ * newest nearest the edge, so an older card leaving does not move the others). Only the cards take clicks.
+ */
+export const TOAST_VIEWPORT =
+  "pointer-events-none fixed inset-x-4 top-16 z-40 flex flex-col-reverse items-center gap-2 " +
+  "md:inset-x-auto md:top-auto md:right-6 md:bottom-6 md:flex-col md:items-end";
+export const TOAST =
+  "pointer-events-auto flex max-w-sm cursor-default items-center gap-2 rounded-xl border border-line-strong " +
+  "bg-surface px-4 py-3 text-sm text-fg tabular-nums";
 
 /** Labels: a soft tint, no border. */
 export const CHIP = "bg-chip text-fg";

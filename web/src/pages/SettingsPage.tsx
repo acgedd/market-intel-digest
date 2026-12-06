@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { BudgetBanner, formatUsd } from "../components/BudgetBanner";
 import LanguageSwitch from "../components/LanguageSwitch";
+import PageTitle from "../components/PageTitle";
+import SavedTick from "../components/SavedTick";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { backendText, translate, useLang, useT, type MessageKey, type TFunction } from "../lib/i18n";
-import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, FADE_IN, INPUT, LINK } from "../lib/ui";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
+import { useToasts } from "../lib/toasts";
 import type {
   SettingsRun,
   SettingsRunNowResult,
@@ -140,6 +143,9 @@ export default function SettingsPage() {
   const [draft, setDraft] = useState<Form | null>(null);
   const [save, setSave] = useState<SaveStatus>({ status: "idle" });
   const [runNow, setRunNow] = useState<RunNow>({ status: "idle" });
+  const toasts = useToasts();
+  // the checks next to 儲存 and 立即執行一次
+  const [ticks, setTicks] = useState({ save: 0, run: 0 });
   /** Checkboxes are rebuilt when their value changes (the `key` rule); this puts keyboard focus back on the new one. */
   const boxes = useRef<Record<string, HTMLInputElement | null>>({});
   const pendingFocus = useRef<string | null>(null);
@@ -241,6 +247,8 @@ export default function SettingsPage() {
       // clear the draft only if it is still what was sent; anything typed meanwhile stays
       setDraft((d) => (d !== null && sameForm(d, sent) ? null : d));
       setSave({ status: "saved" });
+      setTicks((n) => ({ ...n, save: n.save + 1 }));
+      toasts.success("settings_saved");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
       const message = err instanceof ApiError && err.status === 409 ? t("settings.conflict") : messageOf(err);
@@ -301,6 +309,8 @@ export default function SettingsPage() {
         }
         return;
       }
+      setTicks((n) => ({ ...n, run: n.run + 1 }));
+      toasts.success("run_started");
       const refreshError = await refreshRunState();
       setRunNow({ status: "ok", refreshError: refreshError && t("settings.refresh_failed", { message: refreshError }) });
     } finally {
@@ -335,7 +345,7 @@ export default function SettingsPage() {
 
   return (
     <section className="max-w-4xl">
-      <h1 className={PAGE_TITLE}>{t("nav.settings")}</h1>
+      <PageTitle>{t("nav.settings")}</PageTitle>
 
       <LanguageSwitch />
 
@@ -538,8 +548,9 @@ export default function SettingsPage() {
             {saving ? t("settings.saving") : t("settings.save")}
           </button>
           {dirty && !saving && <span className="text-xs text-warn">{t("settings.unsaved")}</span>}
+          <SavedTick signal={ticks.save} />
           {save.status === "saved" && (
-            <span role="status" className="text-sm text-fg">
+            <span role="status" className={`${FADE_IN} text-sm text-fg`}>
               {t("settings.saved")}
             </span>
           )}
@@ -568,6 +579,7 @@ export default function SettingsPage() {
           >
             {runNow.status === "working" ? t("settings.run_starting") : t("settings.run_now")}
           </button>
+          <SavedTick signal={ticks.run} />
           {data.running && <span className="text-sm text-fg-sub">{t("settings.run_active")}</span>}
           {blockedReason && (
             <span data-testid="run-now-blocked" className="text-sm text-warn">
@@ -599,7 +611,7 @@ export default function SettingsPage() {
         )}
         {runNow.status === "ok" && (
           <div className="mt-3 space-y-1">
-            <p role="status" data-testid="run-now-status" className="text-sm text-fg">
+            <p role="status" data-testid="run-now-status" className={`${FADE_IN} text-sm text-fg`}>
               {t("settings.run_started_before")}
               <Link to="/activity" className={LINK}>
                 {t("settings.run_started_link")}

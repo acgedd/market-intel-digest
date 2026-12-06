@@ -1,3 +1,4 @@
+import PageTitle from "../components/PageTitle";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { CurateCard } from "../components/CurateCard";
@@ -21,7 +22,7 @@ import { useNotices, type PushError } from "../lib/notices";
 import { PAGE_SIZE } from "../lib/reportFilters";
 import { QUIET_REFRESH_TIMEOUT_MS } from "../lib/timeout";
 import type { Curation, CurationListItem, CurationPage, Decision, FilterOptions } from "../lib/types";
-import { ALERT_DANGER, BTN, FOCUS_RING, LINK, PAGE_TITLE } from "../lib/ui";
+import { ALERT_DANGER, BTN, FOCUS_RING, LINK } from "../lib/ui";
 
 type ListState =
   | { status: "loading" }
@@ -355,7 +356,7 @@ export default function CuratePage() {
     <section>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className={PAGE_TITLE}>{t("nav.curate")}</h1>
+          <PageTitle>{t("nav.curate")}</PageTitle>
           <CurateCounts refreshKey={reload + savedCount} onPick={pickCount} />
         </div>
         <ExportButton adoptedTotal={adoptedTotal} />
@@ -437,9 +438,10 @@ function CurateList({
         {t("curate.total", { total: data.total, page: data.page, pages })}
       </p>
       <div className="space-y-3">
-        {data.items.map((item) => (
+        {data.items.map((item, index) => (
           <CurateCard
             key={item.id}
+            index={index}
             item={item}
             from={from}
             note={item.id in offFilter ? offNoteText(offFilter[item.id], t) : null}

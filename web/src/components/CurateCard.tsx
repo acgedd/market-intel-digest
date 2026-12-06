@@ -1,8 +1,10 @@
+import * as m from "motion/react-m";
 import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
 import { warningTexts } from "../lib/backendLabels";
 import { formatDate } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { DUR, ease, STAGGER_CARDS, STAGGER_STEP } from "../lib/motion";
 import type { PushError } from "../lib/notices";
 import { READERS } from "../lib/reportFilters";
 import type { Curation, CurationListItem, CurationReader } from "../lib/types";
@@ -26,8 +28,11 @@ export function CurateCard({
   onError,
   onSaveStart,
   onSaveEnd,
+  index = STAGGER_CARDS,
 }: {
   item: CurationListItem;
+  /** Place on the page: the first 10 fade in one after another when they appear (motion.feature M-16). */
+  index?: number;
   from: string;
   /** Set when a save moved this report out of the current filters: the card stays, faded, with this label. */
   note: string | null;
@@ -40,9 +45,17 @@ export function CurateCard({
   const t = useT();
   const published = formatDate(item.published_at);
   const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
+  // The fade-in is on a wrapper, so the card's own FADED opacity (a class) is never overridden by an inline style.
+  // Only when the card first appears: a quiet refresh keeps the same keys and does not replay it.
+  const stagger = index < STAGGER_CARDS;
   return (
+    <m.div
+      initial={stagger ? { opacity: 0, y: 4 } : false}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...ease(DUR.base), delay: stagger ? index * STAGGER_STEP : 0 }}
+    >
     <article
-      className={`${CARD} ${note !== null ? FADED : ""}`}
+      className={`${CARD} transition-[opacity] duration-200 ${note !== null ? FADED : ""}`}
       data-testid="curate-row"
       data-off-filter={note !== null ? "true" : undefined}
     >
@@ -98,6 +111,7 @@ export function CurateCard({
         />
       </div>
     </article>
+    </m.div>
   );
 }
 

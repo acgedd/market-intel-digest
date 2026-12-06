@@ -359,3 +359,30 @@ describe("UploadPage recent uploads (U-34)", () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 });
+
+// ---------- motion.feature ----------
+describe("UploadPage motion", () => {
+  const toastTexts = () => screen.queryAllByTestId("toast").map((el) => el.textContent);
+
+  it("M-10 an accepted upload: a check by the button and the toast 已上傳，開始處理", async () => {
+    setup({ "POST /api/uploads": () => json(202, { id: 31, upload_status: "processing" }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm();
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(toastTexts()).toEqual(["已上傳，開始處理"]));
+    expect(screen.getByTestId("saved-tick")).toBeInTheDocument();
+  });
+
+  it("M-06 a refused upload (409) has no toast", async () => {
+    setup({ "POST /api/uploads": () => json(409, { detail: "這份檔案已經上傳過（#120）", code: "duplicate", report_id: 120 }) });
+    renderApp("/upload");
+    await screen.findByRole("heading", { name: "上傳" });
+    const user = await fillForm();
+    await user.click(confirmBox());
+    await user.click(submitButton());
+    await waitFor(() => expect(alertText()).toContain("這份檔案已經上傳過"));
+    expect(toastTexts()).toEqual([]);
+  });
+});

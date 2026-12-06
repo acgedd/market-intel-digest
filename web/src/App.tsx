@@ -1,8 +1,10 @@
+import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import Layout from "./components/Layout";
 import RequireAuth from "./components/RequireAuth";
 import { AuthProvider } from "./lib/auth";
 import { LanguageProvider } from "./lib/i18n";
+import { ToastProvider } from "./lib/toasts";
 import { NOT_OPEN_ITEMS } from "./nav";
 import ActivityPage from "./pages/ActivityPage";
 import CuratePage from "./pages/CuratePage";
@@ -23,6 +25,23 @@ function ReportsRedirect() {
 export default function App() {
   return (
     <LanguageProvider>
+      {/* Motion (docs/superpowers/specs/2026-12-06-motion-design.md): reduced motion from the system drops movement and
+          keeps fades; `strict` makes a stray full `motion.*` component an error (only the small `m.*` is used). The
+          features load with the page, not later: content that starts at opacity 0 must never wait on a second file.
+          Toasts sit outside the routes, so the login page shows the signed-in / signed-out toasts too. */}
+      <MotionConfig reducedMotion="user">
+        <LazyMotion features={domAnimation} strict>
+          <ToastProvider>
+            <AppRoutes />
+          </ToastProvider>
+        </LazyMotion>
+      </MotionConfig>
+    </LanguageProvider>
+  );
+}
+
+function AppRoutes() {
+  return (
       <AuthProvider>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
@@ -48,6 +67,5 @@ export default function App() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </AuthProvider>
-    </LanguageProvider>
   );
 }

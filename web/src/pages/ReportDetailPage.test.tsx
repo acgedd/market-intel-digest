@@ -277,3 +277,31 @@ describe("ReportDetailPage English request in progress", () => {
     expect(screen.getByRole("button", { name: "產生英文版" })).toBeEnabled();
   });
 });
+
+describe("ReportDetailPage English version motion", () => {
+  it("M-11 a written English version shows the toast 英文版已產生; a refused one shows none", async () => {
+    installFetch({
+      ...CURATION_ROUTES,
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1)),
+      "PUT /api/reports/1/english": () => json(200, { english: EN, generated: true, cost_usd: 0.03, warnings: [] }),
+    });
+    renderApp("/reports/1?lang=en");
+    await userEvent.click(await screen.findByRole("button", { name: "產生英文版" }));
+    expect(await screen.findByText(EN.summary)).toBeInTheDocument();
+    expect(screen.getAllByTestId("toast").map((el) => el.textContent)).toEqual(["英文版已產生"]);
+  });
+
+  it("M-06 a refused English version (429) has no toast", async () => {
+    installFetch({
+      ...CURATION_ROUTES,
+      "GET /api/auth/me": () => json(200, ME),
+      "GET /api/reports/1": () => json(200, detail(1)),
+      "PUT /api/reports/1/english": () => json(429, { detail: "過去 24 小時英文版已花 US$1.02，達到上限 US$1" }),
+    });
+    renderApp("/reports/1?lang=en");
+    await userEvent.click(await screen.findByRole("button", { name: "產生英文版" }));
+    await screen.findByRole("alert");
+    expect(screen.queryAllByTestId("toast")).toHaveLength(0);
+  });
+});

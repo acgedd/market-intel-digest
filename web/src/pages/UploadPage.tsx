@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import PageTitle from "../components/PageTitle";
+import SavedTick from "../components/SavedTick";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { backendText, translate, useLang, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
 import { withTimeout } from "../lib/timeout";
-import { ALERT_DANGER, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
+import { useToasts } from "../lib/toasts";
+import { ALERT_DANGER, BTN_STRONG, CARD, FADE_IN, INPUT, LINK } from "../lib/ui";
 
 /** An upload that gets no answer for this long fails as a lost connection (big files, slow links). */
 export const UPLOAD_TIMEOUT_MS = 120_000;
@@ -129,6 +132,8 @@ export default function UploadPage() {
   const [lostHint, setLostHint] = useState(false);
   const [fileError, setFileError] = useState<Msg | null>(null);
   const [started, setStarted] = useState(false);
+  const toasts = useToasts();
+  const [done, setDone] = useState(0);
 
   const [items, setItems] = useState<UploadItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -214,7 +219,9 @@ export default function UploadPage() {
     form.append("confirm_not_confidential", "true");
     try {
       await withTimeout((signal) => apiFetch("/api/uploads", { method: "POST", form, signal }), UPLOAD_TIMEOUT_MS, "upload");
+      toasts.success("upload_started"); // the server took it, even if this page was left meanwhile
       if (!mounted.current) return;
+      setDone((n) => n + 1);
       setFields(EMPTY);
       setFile(null);
       setFileError(null);
@@ -239,7 +246,7 @@ export default function UploadPage() {
 
   return (
     <section className="max-w-3xl">
-      <h1 className={PAGE_TITLE}>{t("nav.upload")}</h1>
+      <PageTitle>{t("nav.upload")}</PageTitle>
       <p className="mt-2 text-sm text-fg-sub">{t("upload.intro")}</p>
 
       <form noValidate onSubmit={submit} className={`${CARD} mt-4 space-y-4`} aria-label={t("upload.form_label")}>
@@ -336,19 +343,22 @@ export default function UploadPage() {
           </p>
         )}
         {started && (
-          <p role="status" className="rounded-lg bg-chip px-3 py-2.5 text-sm text-fg">
+          <p role="status" className={`${FADE_IN} rounded-lg bg-chip px-3 py-2.5 text-sm text-fg`}>
             {t("upload.started")}
           </p>
         )}
-        <button
-          type="submit"
-          disabled={!fields.confirmed || submitting}
-          aria-describedby={!fields.confirmed ? "up-confirm-hint" : undefined}
-          aria-busy={submitting}
-          className={`${BTN_STRONG} px-4 py-2 text-sm`}
-        >
-          {t("upload.submit")}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="submit"
+            disabled={!fields.confirmed || submitting}
+            aria-describedby={!fields.confirmed ? "up-confirm-hint" : undefined}
+            aria-busy={submitting}
+            className={`${BTN_STRONG} px-4 py-2 text-sm`}
+          >
+            {t("upload.submit")}
+          </button>
+          <SavedTick signal={done} />
+        </div>
         {!fields.confirmed && !submitting && (
           <p id="up-confirm-hint" className="text-sm text-fg-sub">
             {t("upload.confirm_hint")}

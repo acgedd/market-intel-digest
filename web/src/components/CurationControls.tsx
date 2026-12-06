@@ -4,10 +4,12 @@ import { SAVE_TIMEOUT_MS, TIMEOUT_MESSAGE, withTimeout } from "../lib/timeout";
 import { LIBRARIES } from "../lib/curateFilters";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import { useNotices, type NoticeKind } from "../lib/notices";
+import { useToasts, type ToastKind } from "../lib/toasts";
 import { CATEGORIES } from "../lib/reportFilters";
 import type { Curation, CurationWriteResult, Decision, Library, ReportCuration } from "../lib/types";
 import { ALERT_DANGER, ALERT_WARN, INPUT, SEG_ON } from "../lib/ui";
 import { ManualMark } from "./ManualMark";
+import SavedTick from "./SavedTick";
 
 /**
  * Review & Classify controls for one report: Adopt / Reject / Undecided buttons plus the Library and Subfolder selects.
@@ -16,6 +18,12 @@ import { ManualMark } from "./ManualMark";
  */
 
 export const AUTO = "auto";
+
+/** The success toast of a saved change (motion.feature M-01, M-05): the decision it now has, or a classification. */
+function savedKind(path: string, curation: Curation): ToastKind {
+  if (path !== "decision") return "classify";
+  return curation.decision === "adopted" ? "adopt" : curation.decision === "rejected" ? "reject" : "undecided";
+}
 const INTERNAL: Library = "Internal Insight";
 
 // The timeout helper lives in lib/timeout.ts (shared with the newsletter page); re-exported for existing importers.
@@ -138,11 +146,18 @@ export function CurationControls({
   }
   const current: Status = status.id === reportId ? status : IDLE(reportId);
   const saving = current.saving;
+  const toasts = useToasts();
+  // a check next to the control that saved (decision buttons or the selects), plus the toast
+  const [ticks, setTicks] = useState({ decision: 0, field: 0 });
+  const succeeded = (path: string, curation: Curation) => {
+    setTicks((n) => (path === "decision" ? { ...n, decision: n.decision + 1 } : { ...n, field: n.field + 1 }));
+    toasts.success(savedKind(path, curation));
+  };
   const excluded = reportStatus === "excluded";
   const internalOnly = value.internal_only;
 
   /** The server may have saved even though the answer never came: ask it, and follow it. */
-  const resync = (requestId: number, mine: number, noticeMark: number): Promise<void> => {
+  const resync = (requestId: number, mine: number, noticeMark: number, path: string): Promise<void> => {
     return withSaveTimeout((signal) => apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`, { signal }))
       .then((data) => {
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
@@ -153,6 +168,7 @@ export function CurationControls({
         if (sameState(data.curation, latest.current.value)) return;
         setLocal((p) => ({ from: p.from, value: data.curation }));
         latest.current.clearReport(requestId, noticeMark); // the server did save: the notices up to this check
+        succeeded(path, data.curation);
         latest.current.onSaved?.(data.curation);
       })
       .catch((err) => {
@@ -190,12 +206,14 @@ export function CurationControls({
         // is shown (wrong-row protection), but the parent hears that the server did save
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
           latest.current.onLateSaved?.(requestId, res.curation);
+          toasts.success(savedKind(path, res.curation)); // saved after the row was left: the toast still says so
           end();
           return;
         }
         setLocal((p) => ({ from: p.from, value: res.curation }));
         setStatus({ id: requestId, saving: false, error: null, warnings: res.warnings });
         for (const w of res.warnings) console.warn("[curation]", requestId, w);
+        succeeded(path, res.curation);
         latest.current.onSaved?.(res.curation);
         end();
       })
@@ -216,7 +234,7 @@ export function CurationControls({
         }
         // A lost answer: the save is over only when the check has told whether the server saved. This also
         // runs for a row that was left: the check then reports to onLateSaved, so the parent's list is not stale.
-        if (lost) void resync(requestId, mine, latest.current.mark()).finally(end);
+        if (lost) void resync(requestId, mine, latest.current.mark(), path).finally(end);
         else end();
       });
   };
@@ -270,6 +288,7 @@ export function CurationControls({
             );
           })}
         </div>
+        <SavedTick signal={ticks.decision} />
         {/* always mounted, so screen readers announce what appears in it */}
         <div role="status" aria-live="polite" className={current.warnings.length > 0 ? "basis-full" : undefined}>
           {saving && <span className="text-sm text-fg-sub">{t("curate.saving")}</span>}
@@ -305,6 +324,7 @@ export function CurationControls({
           className={select}
           onPick={(v) => chooseField("category", v)}
         />
+        <SavedTick signal={ticks.field} />
       </div>
 
       {current.error && (
