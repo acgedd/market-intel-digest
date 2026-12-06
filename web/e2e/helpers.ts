@@ -18,10 +18,34 @@ export async function login(page: Page, password = seed.password): Promise<void>
   await page.getByRole("button", { name: "登入" }).click();
 }
 
+/**
+ * WebKit only: a request of our own origin that is cut off because the page navigates (or a filter change replaces
+ * it) is reported as "<Fetch API | EventSource> cannot load http://127.0.0.1:5174/api/... due to access control
+ * checks." The request was aborted on purpose, nothing is wrong with the page; it made curate-filters fail now and
+ * then. Only that exact message for our own /api/ is ignored, and only in WebKit.
+ */
+const WEBKIT_ABORTED = /^(?:\w+: )?(?:Fetch API|EventSource|XMLHttpRequest) cannot load (https?:\s?\/?\/\S+) due to access control checks\.$/;
+
+function isWebkitAbortedRequest(page: Page, message: string): boolean {
+  if (page.context().browser()?.browserType().name() !== "webkit") return false;
+  const m = WEBKIT_ABORTED.exec(message);
+  if (!m) return false;
+  try {
+    // the report printed it as "http: /127.0.0.1:5174/..."; accept that spelling too
+    const url = new URL(m[1].replace(/^(https?):\s*\/(?!\/)/, "$1://"));
+    return url.origin === new URL(page.url()).origin && url.pathname.startsWith("/api/");
+  } catch {
+    return false;
+  }
+}
+
 /** Uncaught errors in the page (a failed request is not one: those are shown on screen). */
 export function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];
-  page.on("pageerror", (err) => errors.push(String(err)));
+  page.on("pageerror", (err) => {
+    const message = String(err);
+    if (!isWebkitAbortedRequest(page, message)) errors.push(message);
+  });
   return errors;
 }
 

@@ -83,7 +83,7 @@
 - 側欄：目前頁面只用底色 `#232322` 標示，不加左側色條。
 - 捲軸：細、半透明深灰（6px，`rgba(255,255,255,.12)`）。
 - 數字用 `font-variant-numeric: tabular-nums`。
-- 挑選頁標題下的數字列：「待挑選 N　本週新增 N」，數字和文字一樣大、不上色，只加粗變 `#EEEDE9`；點了套用對應篩選（hover 時文字底線）。只有真的會篩選才做成可點。
+- 挑選頁標題下的數字列：「待挑選 N　本週新增 N　已採用 N」，數字和文字一樣大、不上色，只加粗變 `#EEEDE9`；點了套用對應篩選（hover 時文字底線）。只有真的會篩選才做成可點。「已採用」不限相關度（電子報從全部已採用的報告挑，2026-12-06 加，UC-14）。
 - 不要：純黑底、高飽和色（Apple 藍、螢光橘）、毛玻璃、大陰影、膠囊形按鈕、中文負字距、側欄左側色條、外框標籤、表情符號、低對比灰字。
 - 實作：主題色名稱只在 `web/src/index.css` 的 `@theme`（canvas、surface、fg、fg-sub、line、line-strong、chip、sage、sand、danger、danger-base、warn、warn-base、focus），常用 class 組合在 `web/src/lib/ui.ts`（BTN、BTN_STRONG、SEG_ON、INPUT、CARD、ALERT_DANGER、ALERT_WARN、CHIP*、LINK、PAGE_TITLE、FADED、FOCUS_RING）；元件只能用這兩處，不准寫 slate、red、sky 等色號（`ui.test.ts`、`theme.test.ts` 會擋，也檢查對比）。電子報匯出的 HTML（`newsletterMarkdown.ts`）刻意保留淺色色碼。
 - 不符合篩選的卡片淡化 85%（`FADED`）；75% 時鼠尾草綠、暖沙標籤對比低於 4.5。

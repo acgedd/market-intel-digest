@@ -26,9 +26,15 @@ export const countCalls = (calls: FakeCall[]): FakeCall[] =>
 /** Counts of 0 (a harmless default for tests that are not about the count row). */
 const NO_COUNTS: FakeHandler = () => json(200, curationPage([], 0));
 
-/** A count handler with fixed numbers: `decision=undecided` gets `undecided`, everything else gets `thisWeek`. */
-export function fixedCounts(undecided: number, thisWeek: number): FakeHandler {
-  return (url) => json(200, curationPage([], url.searchParams.get("decision") === "undecided" ? undecided : thisWeek));
+/**
+ * A count handler with fixed numbers: `decision=undecided` gets `undecided`, `decision=adopted` gets `adopted`,
+ * everything else gets `thisWeek`.
+ */
+export function fixedCounts(undecided: number, thisWeek: number, adopted = 0): FakeHandler {
+  return (url) => {
+    const decision = url.searchParams.get("decision");
+    return json(200, curationPage([], decision === "undecided" ? undecided : decision === "adopted" ? adopted : thisWeek));
+  };
 }
 
 export function installCurateFetch(routes: Record<string, FakeHandler>, counts: FakeHandler = NO_COUNTS): FakeCall[] {

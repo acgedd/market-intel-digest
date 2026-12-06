@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Every scenario of docs/features/ui_curate.feature (UC-01 ... UC-13) must have at least one test whose NAME starts
+ * Every scenario of docs/features/ui_curate.feature (UC-01 ... UC-14) must have at least one test whose NAME starts
  * with its id, in a Vitest file (web/src) or a Playwright spec (web/e2e). The feature file is the spec for people;
  * this test is what keeps the tests in step with it (no pytest-bdd / playwright-bdd package, see CLAUDE.md).
  */
@@ -50,9 +50,10 @@ function idsInTestNames(): Map<string, string[]> {
 }
 
 describe("ui_curate.feature has a test for every scenario", () => {
-  it("UC-01 the feature file lists the scenarios UC-01 to UC-13", () => {
-    const ids = featureIds();
-    expect(ids).toEqual(Array.from({ length: 13 }, (_, i) => `UC-${String(i + 1).padStart(2, "0")}`));
+  it("UC-01 the feature file lists the scenarios UC-01 to UC-14", () => {
+    // sorted: UC-14 (已採用) sits with the other count-row scenarios, before UC-07
+    const ids = [...featureIds()].sort();
+    expect(ids).toEqual(Array.from({ length: 14 }, (_, i) => `UC-${String(i + 1).padStart(2, "0")}`));
   });
 
   it("UC-01 every scenario id has at least one test whose name starts with it", () => {
@@ -69,7 +70,7 @@ describe("ui_curate.feature has a test for every scenario", () => {
 
   it("UC-12 the browser scenarios (count row, cards, narrow screen) are covered by a Playwright spec", () => {
     const found = idsInTestNames();
-    for (const id of ["UC-01", "UC-03", "UC-04", "UC-09", "UC-11", "UC-12"]) {
+    for (const id of ["UC-01", "UC-03", "UC-04", "UC-09", "UC-11", "UC-12", "UC-14"]) {
       expect(found.get(id)?.some((f) => f.startsWith("e2e/")), `${id} has no e2e test`).toBe(true);
     }
   });

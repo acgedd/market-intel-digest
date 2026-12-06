@@ -10,7 +10,8 @@ import { curationPage } from "../test/samples";
 import { CurateCounts } from "./CurateCounts";
 
 /**
- * ui_curate.feature: the count row under the page title, 「待挑選 N　本週新增 N」 (UC-01, UC-02, UC-03, UC-04, UC-06, UC-07).
+ * ui_curate.feature: the count row under the page title, 「待挑選 N　本週新增 N」 (UC-01, UC-02, UC-03, UC-04, UC-06, UC-07),
+ * and 「已採用 N」 (UC-14).
  * The component takes no filters: its two numbers never depend on what the list below is filtered by.
  * "Now" is frozen (Wednesday 12:00 in Taipei), so the Monday of the week is 2026-11-30.
  */
@@ -128,7 +129,9 @@ describe("CurateCounts (numbers)", () => {
     const calls = installFetch({ [LIST_ROUTE]: fixedCounts(14, 21) });
     render(<CurateCounts refreshKey={0} onPick={() => {}} />);
     await waitFor(() => expect(thisWeek()).toHaveTextContent(/21/));
-    const asked = calls.filter((c) => c.url.pathname === ALL).map((c) => c.url.searchParams);
+    const all = calls.filter((c) => c.url.pathname === ALL).map((c) => c.url.searchParams);
+    expect(all).toHaveLength(3); // 待挑選, 本週新增, 已採用 (UC-14 has its own test)
+    const asked = all.filter((q) => q.get("decision") !== "adopted");
     expect(asked).toHaveLength(2);
     for (const q of asked) {
       expect(q.get("page_size")).toBe("1");
@@ -156,6 +159,54 @@ describe("CurateCounts (numbers)", () => {
     await userEvent.click(thisWeek());
     expect(onPick).toHaveBeenLastCalledWith("thisWeek");
     expect(onPick).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("CurateCounts (已採用, UC-14)", () => {
+  const adopted = () => screen.getByTestId("count-adopted");
+
+  it("UC-14 countFilters(adopted) is the default filters with 決定 = 已採用 and every relevance level", () => {
+    expect(countFilters("adopted", WEDNESDAY)).toEqual({ ...DEFAULT_CURATE_FILTERS, relevance: "any", decision: "adopted" });
+    const q = new URLSearchParams(countApiQuery("adopted", WEDNESDAY));
+    expect(q.get("decision")).toBe("adopted");
+    expect(q.get("page_size")).toBe("1");
+    expect(q.has("relevance")).toBe(false); // no relevance filter: an adopted 低 report is counted too
+    for (const name of ["topic", "source", "date_field", "date_from", "include_hidden", "library"]) expect(q.has(name), name).toBe(false);
+  });
+
+  it("UC-14 shows 已採用 5 after 本週新增, styled like the other two numbers", async () => {
+    installFetch({ [LIST_ROUTE]: fixedCounts(14, 21, 5) });
+    render(<CurateCounts refreshKey={0} onPick={() => {}} />);
+    await waitFor(() => expect(adopted()).toHaveTextContent(/已採用\s*5/));
+    expect(undecided()).toHaveTextContent(/待挑選\s*14/);
+    expect(thisWeek()).toHaveTextContent(/本週新增\s*21/);
+    expect(Boolean(thisWeek().compareDocumentPosition(adopted()) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(adopted().tagName).toBe("BUTTON");
+    expect(adopted()).toHaveAttribute("type", "button");
+    expect(adopted().className).toBe(undecided().className);
+    const num = within(adopted()).getByText("5");
+    expect(num).toHaveClass("font-semibold", "text-fg", "tabular-nums");
+    expect(within(adopted()).getByText("已採用")).not.toHaveClass("font-semibold");
+  });
+
+  it("UC-14 clicking 已採用 tells the page adopted", async () => {
+    installFetch({ [LIST_ROUTE]: fixedCounts(14, 21, 5) });
+    const onPick = vi.fn();
+    render(<CurateCounts refreshKey={0} onPick={onPick} />);
+    await waitFor(() => expect(adopted()).toHaveTextContent("5"));
+    await userEvent.click(adopted());
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("adopted");
+  });
+
+  it("UC-14 a failed 已採用 query shows 「—」 and leaves the other two numbers alone", async () => {
+    installFetch({
+      [LIST_ROUTE]: (url) =>
+        url.searchParams.get("decision") === "adopted" ? json(500, { detail: "x" }) : fixedCounts(14, 21)(url, {}),
+    });
+    render(<CurateCounts refreshKey={0} onPick={() => {}} />);
+    await waitFor(() => expect(thisWeek()).toHaveTextContent(/21/));
+    await waitFor(() => expect(adopted()).toHaveTextContent("—"));
+    expect(undecided()).toHaveTextContent(/待挑選\s*14/);
   });
 });
 

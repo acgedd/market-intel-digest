@@ -1,12 +1,19 @@
 import { DEFAULT_CURATE_FILTERS, toCurateApiQuery, type CurateFilters } from "./curateFilters";
 import { taipeiMonday } from "./week";
 
-/** The two numbers under the page title: 待挑選 (not decided yet) and 本週新增 (found since this Monday). */
-export type CountKind = "undecided" | "thisWeek";
+/**
+ * The three numbers under the page title: 待挑選 (not decided yet), 本週新增 (found since this Monday) and
+ * 已採用 (adopted: what the newsletters pick from, UC-14).
+ */
+export type CountKind = "undecided" | "thisWeek" | "adopted";
 
-/** The filters a count stands for: the defaults (高 and 中, nothing else) plus the one condition of the count. */
+/**
+ * The filters a count stands for: the defaults (高 and 中, nothing else) plus the one condition of the count.
+ * 已採用 counts every relevance level: a newsletter picks from every adopted report, so the number must match it.
+ */
 export function countFilters(kind: CountKind, now: Date): CurateFilters {
   if (kind === "undecided") return { ...DEFAULT_CURATE_FILTERS, decision: "undecided" };
+  if (kind === "adopted") return { ...DEFAULT_CURATE_FILTERS, relevance: "any", decision: "adopted" };
   return { ...DEFAULT_CURATE_FILTERS, dateField: "found", from: taipeiMonday(now) };
 }
 

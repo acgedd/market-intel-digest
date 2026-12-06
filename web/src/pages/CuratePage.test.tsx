@@ -726,12 +726,13 @@ describe("CuratePage (count row)", () => {
     await waitFor(() => expect(undecidedCount()).toHaveTextContent(/待挑選\s*14/));
     expect(thisWeekCount()).toHaveTextContent(/本週新增\s*21/);
     const asked = countCalls(calls).map((c) => c.url.searchParams);
-    expect(asked.length).toBeGreaterThanOrEqual(2);
+    expect(asked.length).toBeGreaterThanOrEqual(3);
     for (const q of asked) {
       expect(q.has("topic")).toBe(false);
       expect(q.has("source")).toBe(false);
       expect(q.has("include_hidden")).toBe(false);
-      expect(q.getAll("relevance")).toEqual(["高", "中"]);
+      // 已採用 has no relevance filter at all (UC-14); the other two are 高 and 中, never the list's 低
+      expect(q.getAll("relevance")).toEqual(q.get("decision") === "adopted" ? [] : ["高", "中"]);
     }
     // the list itself does carry the filters
     const list = listCalls(calls)[0].url.searchParams;
@@ -773,6 +774,47 @@ describe("CuratePage (count row)", () => {
     const rows = screen.getAllByTestId("curate-row");
     expect(rows).toHaveLength(14);
     for (const row of rows) expect(pressedOf(row, "未決定")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("UC-14 clicking 已採用 sets 決定 = 已採用 with every relevance level and puts every other filter back to the default", async () => {
+    const adoptedRows = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        curationItem(i + 1, {
+          relevance_level: i === 0 ? "低" : "高",
+          curation: curation(i + 1, { decision: "adopted" }),
+        }),
+      );
+    const list: FakeHandler = (url) =>
+      url.searchParams.get("decision") === "adopted"
+        ? json(200, curationPage(adoptedRows(5), 5, 5))
+        : countsList(url, {});
+    const calls = installCurateFetch(
+      {
+        "GET /api/auth/me": () => json(200, ME),
+        "GET /api/reports/filters": () => json(200, OPTIONS),
+        [LIST_ROUTE]: list,
+      },
+      fixedCounts(14, 21, 5),
+    );
+    renderApp("/curate?topic=MT-01&category=Technology&hidden=1&page=2");
+    const adoptedCount = () => screen.getByTestId("count-adopted");
+    await waitFor(() => expect(adoptedCount()).toHaveTextContent(/已採用\s*5/));
+    await screen.findAllByTestId("curate-row");
+    await userEvent.click(adoptedCount());
+    await waitFor(() =>
+      expect(screen.getByTestId("where")).toHaveTextContent(/^\/curate\?relevance=any&decision=adopted$/),
+    );
+    await waitFor(() => expect(screen.getByTestId("curate-total")).toHaveTextContent("共 5 篇，第 1 / 1 頁"));
+    const last = listCalls(calls).at(-1)!.url.searchParams;
+    expect(last.get("decision")).toBe("adopted");
+    expect(last.has("relevance")).toBe(false);
+    for (const name of ["topic", "category", "include_hidden"]) expect(last.has(name), name).toBe(false);
+    expect(last.get("page")).toBe("1");
+    expect(filterBar().getByLabelText("決定")).toHaveValue("adopted");
+    for (const level of ["高", "中", "低"]) expect(screen.getByLabelText(`相關度：${level}`)).not.toBeChecked();
+    const rows = screen.getAllByTestId("curate-row");
+    expect(rows).toHaveLength(5);
+    for (const row of rows) expect(pressedOf(row, "採用")).toHaveAttribute("aria-pressed", "true");
   });
 
   it("UC-04 clicking 本週新增 sets 找到日期 from this Monday (Taipei) and puts every other filter back to the default", async () => {

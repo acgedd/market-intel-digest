@@ -9,7 +9,12 @@
   - UI 深色改版全部做完，在分支 `feat/ui-dark`（經理 worktree `.claude/worktrees/mgr-ui`，最新 `03eca80` 加本次文件 commit），還沒合進 main、還沒 push、還沒部署。
   - 合併後的分支上依序跑完：pytest 2372 過 2 跳過、Vitest 619 全過、build 成功、e2e 87 過 1 跳過。
   - 字型 216 個 woff2，共 4.66 MB（瀏覽器只下載用到的子集）；`web/dist/assets` 共 5.27 MB。
-- 等使用者：用眼睛驗收新畫面。
+- 2026-12-06：使用者目視驗收 OK；A 決定這次做、B 改版上線後另開一步。
+  - A 已做完（未 commit）：數字列加「已採用 N」（UC-14），不限相關度（Claude 提議，feature 檔有標）；點了套用 decision=adopted、relevance=any。Vitest 624 全過、build 成功；e2e 全部跑一次 86 過、UC-14 兩個瀏覽器重跑通過。
+  - WebKit 換頁中斷自己的 `/api/` 請求時報「… cannot load … due to access control checks.」（訊息裡網址寫成 `http: /…`），讓 `curate-filters`、`report-detail` 偶爾失敗；`e2e/helpers.ts` 的 `collectPageErrors` 改成只在 WebKit、只對同源 `/api/` 忽略這句（使用者同意）。
+  - 完成紀錄寫在設計文件第 14 節（對比表、大小、UC 對照表）。最後一次：Vitest 624、build、tsc 0 錯誤、e2e 89 過 1 跳過。
+  - 下一步（每步先問）：`verify_deploy_bundle.py --browser` → merge 進 main → push → 部署 Agent37。
+- （舊）等使用者：用眼睛驗收新畫面。
   - 本機看法：後端用 worktree 的程式、暫存資料庫複本 `$env:TEMP\mir-ui-review.db`（mir.db 的複本，11/25 的舊資料，沒有上傳與電子報草稿），前端 `cd .claude\worktrees\mgr-ui\web; npm run dev`，開 http://127.0.0.1:5173/login。
   - 後端啟動指令見 CLAUDE.md「常用指令」那三行註解：worktree 沒有 `.env`，只把 4 個登入欄位讀進來，不載入 AI／搜尋 key，不會花錢。
   - 2026-12-06 上午 Claude 開的後端（8000）與前端（5173）可能還在跑；8000 被占用就先關掉那個 python 程序。

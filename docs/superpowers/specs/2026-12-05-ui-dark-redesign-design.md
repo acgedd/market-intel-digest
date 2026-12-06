@@ -13,7 +13,7 @@
 目標：
 - 全站改成 CLAUDE.md「UI 設計規範」的深色樣式：登入、即時動態、挑選與歸類、報告詳細、電子報、設定、找不到頁面、尚未開放頁面，以及共用的上方列、側欄、提示訊息。
 - 挑選頁的報告清單從表格改成卡片。
-- 挑選頁標題下新增數字列「待挑選 N　本週新增 N」，點了套用對應篩選。
+- 挑選頁標題下新增數字列「待挑選 N　本週新增 N」，點了套用對應篩選。2026-12-06 使用者決定再加「已採用 N」（不限相關度，方便把舊報告改回不採用；UC-14）。
 - 頁面標題與報告標題改用思源黑體（Noto Sans TC）。
 
 不做：
@@ -151,3 +151,67 @@
 3. 錯誤與警告的顏色（第 5 節 `danger`、`warn`）先做一張樣張給你看，可以嗎？
 4. 原本藍色的主要按鈕（登入、立即執行一次、匯出）也改中性色，只用字重區分，可以嗎？
 5. 數字列不受目前篩選影響（永遠是全部報告的待挑選數），可以嗎？
+
+## 14. 完成紀錄（2026-12-06）
+
+- 實作照計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`：經理 Claude 加 Sonnet worker，每個檢查點唯讀 reviewer，挑選頁卡片另加資安 reviewer。過程與審查找到的問題在 `docs/memory/STATUS.md`「2026-12-06 UI 深色改版實作」。
+- 使用者 2026-12-06 目視驗收通過。驗收後使用者決定加「已採用 N」（UC-14，見第 3 節與 `docs/features/ui_curate.feature`）；「已用於電子報」自動標示改版上線後另開一步。
+- 第 13 節的 5 個問題都照提議做（主題色、只做深色、提示色先做樣張、主要按鈕改中性色、數字列不受篩選影響）。
+
+### 對比（`web/src/lib/theme.test.ts` 檢查的組合，WCAG 對比，至少 4.5:1）
+
+| 組合 | 對比 |
+| --- | --- |
+| 主要文字 `fg` 在頁面底 `canvas` | 14.56 |
+| 主要文字 `fg` 在卡片 `surface` | 13.43 |
+| 次要文字 `fg-sub` 在頁面底 | 8.21 |
+| 次要文字 `fg-sub` 在卡片 | 7.57 |
+| 錯誤字 `danger` 在頁面底／卡片 | 9.26／8.54 |
+| 警告字 `warn` 在頁面底／卡片 | 10.60／9.78 |
+| 鼠尾草綠 `sage` 在頁面底／卡片 | 7.93／7.32 |
+| 暖沙 `sand` 在頁面底／卡片 | 8.43／7.77 |
+| 錯誤提示：`danger` 在 `danger-base` 20% 底 | 6.65 |
+| 警告提示：`warn` 在 `warn-base` 18% 底 | 7.55 |
+| 標籤：`danger`／`warn` 在 16% 底（卡片上） | 6.59／7.24 |
+| 標籤：相關度高 `sage`、中 `sand` 在 14% 底（卡片上） | 5.58／5.86 |
+| 淡化 85% 的卡片：`fg`／`fg-sub` | 10.09／5.86 |
+| 淡化 85% 的卡片：`danger`／`warn` 文字 | 6.56／7.45 |
+| 淡化 85% 的卡片：`danger`／`warn` 標籤 | 5.32／5.80 |
+| 淡化 85% 的卡片：`sage`／`sand` 標籤 | 4.55／4.74（最低的一組；75% 時只有約 3.9／4.1，所以改 85%） |
+
+錯誤與警告字用較亮的 `danger` `#E3B4AE`、`warn` `#E2C99A`；CLAUDE.md 的 `#C2908A` 與暖沙系警告色只當提示和標籤的底色（`danger-base`、`warn-base`）。
+
+### 大小（`npm run build` 後的 `web/dist/assets`）
+
+- 全部 5.6 MB；其中字型 216 個 woff2，共約 4.9 MB（`du` 算法；STATUS 記的 4.66 MB 是位元組總和）。
+- 瀏覽器只下載畫面用到的字型子集（unicode-range）；只打包 woff2，不打包 woff；小字型不內嵌成 `data:`（CSP `font-src 'self'`）。
+- JS 主檔 376 kB（gzip 115 kB），CSS 230 kB（gzip 82 kB；大部分是字型的 `@font-face`）。
+
+### 情境編號對照測試（`docs/features/ui_curate.feature`）
+
+測試名稱以情境編號開頭；`web/src/test/uiCurateScenarios.test.ts` 檢查每個編號都有測試、沒有打錯的編號，且 UC-01、03、04、09、11、12、14 有瀏覽器（Playwright）測試。括號內是該檔帶這個編號的測試數。
+
+| 情境 | 測試檔 |
+| --- | --- |
+| UC-01 數字列顯示 | `CurateCounts.test.tsx`（2）、`CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（1） |
+| UC-02 數字不受篩選影響 | `CurateCounts.test.tsx`（2）、`CuratePage.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-03 點待挑選 | `CurateCounts.test.tsx`（2）、`CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（1） |
+| UC-04 點本週新增 | `CurateCounts.test.tsx`（1）、`CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（1） |
+| UC-05 本週一用台灣時間 | `week.test.ts`（8）、`CurateCounts.test.tsx`（1）、`CuratePage.test.tsx`（1）；後端「找到日期」另有 pytest（`tests/test_api.py`） |
+| UC-06 載入失敗顯示「—」 | `CurateCounts.test.tsx`（5）、`CuratePage.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-07 存檔後數字更新 | `CurateCounts.test.tsx`（3）、`CuratePage.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-08 卡片保留四欄內容 | `CurateCard.test.tsx`（6）、`CuratePage.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-09 卡片上採用與分類 | `CuratePage.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-10 不符合篩選的卡片淡化 | `CurateCard.test.tsx`（4）、`CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（3）、`theme.test.ts`（淡化對比） |
+| UC-11 換頁 | `CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（1） |
+| UC-12 手機寬度 | `CurateCard.test.tsx`（2）、`e2e/ui-curate.spec.ts`（1） |
+| UC-13 標籤顏色 | `Badges.test.tsx`（5）、`CurateCard.test.tsx`（7） |
+| UC-14 已採用 N | `CurateCounts.test.tsx`（4）、`CuratePage.test.tsx`（1）、`e2e/ui-curate.spec.ts`（1） |
+
+### 最後一次測試（分支 `feat/ui-dark`，一次只跑一種）
+
+- pytest：2372 passed、2 skipped（UC-14 沒改後端，沒有重跑）。
+- Vitest：624 passed；`npm run build` 成功；`tsc --noEmit` 0 錯誤。
+- e2e（Chromium、WebKit）：89 passed、1 skipped。
+- e2e 輔助：WebKit 換頁時中斷自己的 `/api/` 請求，會報「… cannot load … due to access control checks.」；`collectPageErrors` 只在 WebKit 忽略這句（`curate-filters` 偶爾因此失敗）。
+
