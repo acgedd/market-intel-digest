@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from sqlalchemy import and_, func, literal, or_, select, true
@@ -68,13 +69,21 @@ def _preview(text: str | None) -> str | None:
     return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "…"
 
 
+MIN_FILTER_YEAR, MAX_FILTER_YEAR = 1970, 9998
+
+
 def _parse_date(value: str | None, name: str) -> date | None:
     if value is None:
         return None
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
+    # Years the database could never hold; also keeps the Taipei-day conversion inside datetime's range.
+    if not MIN_FILTER_YEAR <= parsed.year <= MAX_FILTER_YEAR:
+        raise HTTPException(status_code=422,
+                            detail=f"參數錯誤：{name} 的年份要在 {MIN_FILTER_YEAR} 到 {MAX_FILTER_YEAR} 之間")
+    return parsed
 
 
 def list_item(r: Report) -> dict:
@@ -279,6 +288,15 @@ def visible_condition():
                 or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
 
 
+TAIPEI = ZoneInfo("Asia/Taipei")
+
+
+def _taipei_midnight_as_utc(day: date) -> datetime:
+    """00:00 of a Taipei day as a naive UTC time (what `Report.created_at` holds): UTC+8 with no daylight
+    saving, so it is 16:00 UTC of the day before."""
+    return datetime.combine(day, time.min, tzinfo=TAIPEI).astimezone(UTC).replace(tzinfo=None)
+
+
 def filter_conditions(*, topic: str | None, source: str | None, relevance: list[str] | None,
                       primary_reader: str | None, date_from: str | None, date_to: str | None,
                       date_field: str, summarized: bool | None) -> list:
@@ -305,11 +323,11 @@ def filter_conditions(*, topic: str | None, source: str | None, relevance: list[
             conds.append(Report.published_at >= d_from)
         if d_to:
             conds.append(Report.published_at <= d_to)
-    else:                                          # found: UTC days, both ends included
+    else:                                          # found: Taipei days (the dates the dashboard shows), both ends included
         if d_from:
-            conds.append(Report.created_at >= datetime.combine(d_from, time.min))
+            conds.append(Report.created_at >= _taipei_midnight_as_utc(d_from))
         if d_to:
-            conds.append(Report.created_at < datetime.combine(d_to + timedelta(days=1), time.min))
+            conds.append(Report.created_at < _taipei_midnight_as_utc(d_to + timedelta(days=1)))
     if summarized is True:
         conds.append(Report.summary.is_not(None))
     elif summarized is False:

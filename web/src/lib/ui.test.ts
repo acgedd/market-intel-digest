@@ -26,7 +26,7 @@ describe("shared classes (ui.ts)", () => {
 
   it("card, faded and selected states", () => {
     expect(ui.CARD).toBe("rounded-xl border border-line bg-surface px-5 py-[18px]");
-    expect(ui.FADED).toBe("opacity-75");
+    expect(ui.FADED).toBe("opacity-85");
     expect(ui.SEG_ON).toBe("bg-fg text-canvas");
   });
 

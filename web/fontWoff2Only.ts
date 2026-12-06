@@ -8,6 +8,14 @@ export function stripWoffFallback(css: string): string {
   return css.replace(/,\s*url\(\s*['"]?[^)'"]*\.woff['"]?\s*\)\s*format\((['"])woff\1\)/g, "");
 }
 
+/**
+ * `build.assetsInlineLimit`: a font is never inlined as a `data:` URI (the CSP has `font-src 'self'`, which blocks
+ * it). `undefined` leaves every other asset to Vite's default limit.
+ */
+export function assetsInlineLimit(filePath: string): boolean | undefined {
+  return /\.woff2?$/i.test(filePath.split("?")[0]) ? false : undefined;
+}
+
 export function fontWoff2Only(): Plugin {
   return {
     name: "font-woff2-only",

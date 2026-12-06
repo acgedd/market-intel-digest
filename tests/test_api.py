@@ -789,7 +789,7 @@ def ids(client, query: str = "") -> list[int]:
     ("?primary_reader=PM", [10, 2]),
     ("?category=Exhibition", [7]),
     ("?date_from=2026-03-01&date_to=2026-03-31", [10, 2, 1]),
-    ("?date_field=found&date_from=2026-11-10&date_to=2026-11-10", [10]),
+    ("?date_field=found&date_from=2026-11-11&date_to=2026-11-11", [10]),   # 11-10 23:30 UTC = Taipei 11-11 07:30
     ("?date_field=found&date_to=2026-11-02", [2, 1]),
     ("?summarized=true", [10, 7, 2, 1]),
     ("?summarized=false", [9, 8, 3]),
@@ -798,6 +798,51 @@ def ids(client, query: str = "") -> list[int]:
 def test_report_filters(authed, reports, query, expected):
     """11-14. Each filter and combinations return exactly the expected ids, newest found first."""
     assert ids(authed, query) == expected
+
+
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+def test_found_date_filter_uses_taipei_days(authed, app, path):
+    """The dashboard shows dates in Taipei time (UTC+8), so 找到日期 days start at 16:00 UTC the day before.
+    A report found Monday 03:00 Taipei (Sunday 19:00 UTC, when the weekly schedule runs) belongs to Monday."""
+    from datetime import datetime as dt
+    e = app.state.engine
+    add_report(e, 1, relevance_level="高", created_at=dt(2026, 12, 6, 19, 0))     # Taipei Monday 12-07 03:00
+    add_report(e, 2, relevance_level="高", created_at=dt(2026, 12, 6, 15, 59))    # Taipei Sunday 12-06 23:59
+    add_report(e, 3, relevance_level="高", created_at=dt(2026, 12, 6, 16, 0))     # Taipei Monday 12-07 00:00
+
+    def found(query: str) -> list[int]:
+        r = authed.get(f"{path}?date_field=found&{query}")
+        assert r.status_code == 200, r.text
+        return sorted(x["id"] for x in r.json()["items"])
+
+    assert found("date_from=2026-12-07") == [1, 3]                  # from Monday: the 03:00 report is in
+    assert found("date_to=2026-12-06") == [2]                       # up to Sunday: it is not
+    assert found("date_from=2026-12-06&date_to=2026-12-06") == [2]
+    assert found("date_from=2026-12-07&date_to=2026-12-07") == [1, 3]
+    assert found("date_from=2026-12-06&date_to=2026-12-07") == [1, 2, 3]
+    # the published-date filter is not touched
+    assert authed.get(f"{path}?date_from=2026-12-07").json()["total"] == 0
+
+
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+@pytest.mark.parametrize("field", ["published", "found"])
+@pytest.mark.parametrize("param, value", [
+    ("date_from", "0001-01-01"), ("date_from", "1969-12-31"), ("date_to", "0001-01-01"),
+    ("date_to", "9999-12-31"), ("date_from", "9999-12-31"), ("date_to", "9999-01-01"),
+])
+def test_date_filter_out_of_range_is_422(authed, path, field, param, value):
+    """A year before 1970 or after 9998 is a plain 422 (it used to be a 500 in the Taipei-day conversion)."""
+    r = authed.get(f"{path}?date_field={field}&{param}={value}")
+    assert r.status_code == 422, r.text
+    assert isinstance(r.json()["detail"], str) and param in r.json()["detail"] and "參數錯誤" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+@pytest.mark.parametrize("field", ["published", "found"])
+def test_date_filter_range_ends_are_accepted(authed, path, field):
+    """1970-01-01 and 9998-12-31 are the inside ends of the allowed years."""
+    r = authed.get(f"{path}?date_field={field}&date_from=1970-01-01&date_to=9998-12-31")
+    assert r.status_code == 200, r.text
 
 
 def test_report_paging(authed, reports):
