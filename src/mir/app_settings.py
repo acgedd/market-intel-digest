@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from mir.coded import CodedError
 from mir.db import RUN_SETTINGS_KEY, AppSetting
 from mir.keywords import KeywordConfig, Topic
 from mir.settings import ScheduleSettings, load_schedule_settings
@@ -88,9 +89,15 @@ def load_run_settings(session: Session, defaults: ScheduleSettings) -> RunSettin
     )
 
 
+class SettingValueError(CodedError, ValueError):
+    """A value the settings page may not save. The message names the field; `code` and `params` (i18n:
+    settings.int_range / number_range / not_bool / bad_topics with field, low, high) say it in the page's language."""
+
+
 def _check_int(name: str, value, low: int, high: int) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValueError(f"{name} 必須是 {low} 到 {high} 的整數")
+        raise SettingValueError(f"{name} 必須是 {low} 到 {high} 的整數", code="settings.int_range",
+                                params={"field": name, "low": low, "high": high})
 
 
 def _check_number(name: str, value, low: float, high: float) -> None:
@@ -100,13 +107,14 @@ def _check_number(name: str, value, low: float, high: float) -> None:
     except OverflowError:                        # an integer too large to be a float
         ok = False
     if not ok:
-        raise ValueError(f"{name} 必須是 {low:g} 到 {high:g} 的數字")
+        raise SettingValueError(f"{name} 必須是 {low:g} 到 {high:g} 的數字", code="settings.number_range",
+                                params={"field": name, "low": low, "high": high})
 
 
 def validate_run_settings(new: RunSettings) -> None:
     """Raise ValueError (naming the field) when a value is outside what the settings page allows."""
     if not isinstance(new.enabled, bool):
-        raise ValueError("enabled 必須是 true 或 false")
+        raise SettingValueError("enabled 必須是 true 或 false", code="settings.not_bool", params={"field": "enabled"})
     _check_int("weekday", new.weekday, 0, 6)
     _check_int("hour", new.hour, 0, 23)
     _check_int("minute", new.minute, 0, 59)
@@ -115,7 +123,7 @@ def validate_run_settings(new: RunSettings) -> None:
     _check_number("max_cost_usd_per_run", new.max_cost_usd_per_run, 0.1, 50)
     if not isinstance(new.topic_enabled, dict) or not all(
             isinstance(k, str) and isinstance(v, bool) for k, v in new.topic_enabled.items()):
-        raise ValueError("topic_enabled 必須是 主題 ID → true/false")
+        raise SettingValueError("topic_enabled 必須是 主題 ID → true/false", code="settings.bad_topics")
 
 
 def save_run_settings(session: Session, new: RunSettings, *, by: str, now: datetime,

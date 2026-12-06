@@ -12,12 +12,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from mir import summarize_en
 from mir.api.database import write_session
+from mir.api.errors import ApiError
 from mir.api.ids import ReportId
 from mir.api.routes_reports import english_item
 from mir.api.security import require_json, require_same_origin, require_session
@@ -50,7 +51,7 @@ def write_english(report_id: ReportId, body: EnglishBody, request: Request) -> d
             by=request.state.session.username, client=getattr(app.state, "llm_client", None),
             now=lambda: datetime.fromtimestamp(app.state.clock(), UTC))
     except summarize_en.EnglishError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
     warnings: list[str] = []
     with Session(app.state.engine) as session:
         item = english_item(session.get(Report, report_id), warnings)

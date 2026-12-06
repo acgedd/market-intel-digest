@@ -23,7 +23,7 @@ from typing import Any
 import anthropic
 from dotenv import load_dotenv
 
-from mir.budget import budget_status, exceeded_message
+from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
 from mir.db import PROJECT_ROOT, init_db, log_activity
 from mir.prompts import load_prompt
 
@@ -49,7 +49,10 @@ class LLMError(RuntimeError):
 
 
 class MonthlyBudgetExceeded(LLMError):
-    """This month's AI spending reached the limit; the call was not sent. Logged as step budget_stop."""
+    """This month's AI spending reached the limit; the call was not sent. Logged as step budget_stop.
+    `params` (i18n): spent and limit in US$, for the dashboard's own sentence."""
+    code = BUDGET_CODE
+    params: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -200,14 +203,18 @@ def _call(
     except ValueError as exc:       # a damaged saved limit: do not guess, stop and say why
         message = f"無法確認本月 AI 花費上限：{exc}"
         log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,
-                     reason="設定頁存的每月上限不能用", error=message)
+                     reason="設定頁存的每月上限不能用", reason_code="activity.budget_limit_unusable",
+                     error=message)
         raise LLMError(message) from exc
     if status["exceeded"]:
         message = exceeded_message(status)
         log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,
                      reason=f"本月已花 US${status['month_spent_usd']:.2f}，上限 US${status['monthly_limit_usd']:g}",
+                     reason_code="activity.budget_stop", reason_params=exceeded_params(status),
                      error=message)
-        raise MonthlyBudgetExceeded(message)
+        stopped = MonthlyBudgetExceeded(message)
+        stopped.params = exceeded_params(status)
+        raise stopped
     client = client or get_client()
     if timeout is not None and hasattr(client, "with_options"):
         # a caller that holds a lock or a cost cap must not wait 10 minutes with silent retries

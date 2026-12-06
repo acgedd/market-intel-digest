@@ -52,6 +52,9 @@ STEP_RUN = "pipeline_run"
 STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查")
 SAMPLED_STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "品質檢查（摘要前）", "摘要（抽樣）",
                       "品質檢查")
+# i18n: the key of each step in the same order (activity.pipeline_step.<key> is the reason code of its row)
+STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "summary", "quality")
+SAMPLED_STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "quality", "summary", "quality")
 LEVEL_ORDER = ("高", "中", "低", "無關")
 
 
@@ -71,6 +74,9 @@ class StepResult:
     detail: str = ""
     error: str | None = None
     skipped: bool = False
+    key: str = ""        # i18n: which step (STEP_KEYS, or upload_retry) ...
+    params: dict = field(default_factory=dict)   # ... and its numbers, for the dashboard's own sentence
+    skip_why: str = ""   # no_new | previous_failed
 
 
 @dataclass
@@ -93,9 +99,14 @@ class PipelineSummary:
 
 
 def _log_step(step: StepResult, run_id: str, engine) -> None:
+    if step.skipped:
+        code, params = "activity.pipeline_step_skipped", {"step": step.key, "why": step.skip_why}
+    else:
+        code, params = f"activity.pipeline_step.{step.key}", step.params
     log_activity(STEP_STEP, run_id=run_id, result_count=step.count,
                  kept_count=step.count - step.failed, cost_usd=step.cost_usd or None,
                  reason=f"{step.name} | {step.detail}" + (" | skipped" if step.skipped else ""),
+                 reason_code=code if step.key else None, reason_params=params if step.key else None,
                  error=step.error, engine=engine)
 
 
@@ -122,7 +133,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
 
     def nothing_new(r: StepResult) -> bool:
         if not all_pending and not new_ids:
-            r.skipped, r.detail = True, "沒有新報告"
+            r.skipped, r.detail, r.skip_why = True, "沒有新報告", "no_new"
             return True
         return False
 
@@ -132,6 +143,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         state["config"], state["topics"] = config, topics
         r.count = len(topics)
         r.detail = f"啟用主題 {len(config.topics)} 個；本次 " + "、".join(f"{t.id} {t.topic_zh}" for t in topics)
+        r.params = {"enabled": len(config.topics), "topics": ",".join(t.id for t in topics)}
 
     def search(r: StepResult) -> None:
         res = run_search(state["topics"], state["config"], client=search_client, engine=engine,
@@ -144,6 +156,11 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
                     f"新增 {res.saved} 筆（排除網域 {res.excluded_domain}、已在資料庫 {res.already_in_db}）")
         if res.stopped_at_query_limit:
             r.detail += f"；達到搜尋上限 {max_searches} 次，未搜尋主題：{'、'.join(res.skipped_topics) or '無'}"
+        r.params = {"queries": res.queries, "failed": res.failed_queries, "returned": res.returned,
+                    "saved": res.saved, "excluded_domain": res.excluded_domain,
+                    "already_in_db": res.already_in_db,
+                    **({"query_limit": max_searches, "skipped_topics": ",".join(res.skipped_topics)}
+                       if res.stopped_at_query_limit else {})}
 
     def extract(r: StepResult) -> None:
         if nothing_new(r):
@@ -154,12 +171,15 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.count, r.failed = res.total, c[EXTRACT_FAILED]
         r.detail = (f"全文 {c[EXTRACT_OK]}、付費 {c[EXTRACT_RESTRICTED]}、禁止 {c[EXTRACT_BLOCKED]}、"
                     f"失敗 {c[EXTRACT_FAILED]}")
+        r.params = {"ok": c[EXTRACT_OK], "restricted": c[EXTRACT_RESTRICTED], "blocked": c[EXTRACT_BLOCKED],
+                    "failed": c[EXTRACT_FAILED]}
 
     def dates(r: StepResult) -> None:
         res = check_dates(state["config"], engine=engine, today=today, run_id=s.run_id, echo=echo)
         c = res.counts
         r.count = sum(c.values())
         r.detail = f"期限內 {c[DATE_OK]}、日期不明 {c[DATE_UNKNOWN]}、太舊排除 {c[DATE_TOO_OLD]}"
+        r.params = {"ok": c[DATE_OK], "unknown": c[DATE_UNKNOWN], "too_old": c[DATE_TOO_OLD]}
 
     def relevance(r: StepResult) -> None:
         if nothing_new(r):
@@ -169,6 +189,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         c = res.counts
         r.count, r.failed, r.cost_usd = len(res.rows), c["error"], res.cost_usd
         r.detail = f"高 {c['高']}、中 {c['中']}、低 {c['低']}、無關 {c['無關']}、錯誤 {c['error']}"
+        r.params = {"high": c["高"], "mid": c["中"], "low": c["低"], "irrelevant": c["無關"], "error": c["error"]}
         if res.monthly_budget_stop:
             r.error = "達到本月 AI 花費上限，停止"
         elif res.stopped_for_budget:
@@ -197,6 +218,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
             if not ids:
                 s.pending = mark_summary_pending(scoped(), engine=engine)
                 r.detail = f"沒有符合抽樣條件的報告；待摘要 {s.pending} 篇"
+                r.params = {"sample_empty": True, "pending": s.pending}
                 return
         res = summarize_reports(state["config"], settings, ids=ids, engine=engine, client=llm_client,
                                 run_id=s.run_id, echo=echo)
@@ -206,8 +228,10 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         c = res.counts
         r.count, r.failed, r.cost_usd = len(res.rows), c["error"], res.cost_usd
         r.detail = f"通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}"
+        r.params = {"ok": c[CHECK_OK], "needs_review": c[CHECK_NEEDS_REVIEW], "error": c["error"]}
         if sampled:
             r.detail += f"；待摘要 {s.pending} 篇"
+            r.params["pending"] = s.pending
         if res.monthly_budget_stop:
             r.error = "達到本月 AI 花費上限，停止"
         elif res.stopped_for_budget:
@@ -218,12 +242,15 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.count = sum(1 for _ in res.key_number_counts)
         r.detail = (f"近似重複 {len(res.duplicates)}、內容不足 {len(res.insufficient)}、"
                     f"分類改變 {len(res.recategorized)}、數字檢查改變 {len(res.rechecked)}")
+        r.params = {"duplicates": len(res.duplicates), "insufficient": len(res.insufficient),
+                    "recategorized": len(res.recategorized), "rechecked": len(res.rechecked)}
 
     names = SAMPLED_STEP_NAMES if sampled else STEP_NAMES
+    keys = SAMPLED_STEP_KEYS if sampled else STEP_KEYS
     fns = ((keywords, search, extract, dates, relevance, quality, summary, quality) if sampled
            else (keywords, search, extract, dates, relevance, summary, quality))
-    for name, fn in zip(names, fns):
-        result = StepResult(name)
+    for name, key, fn in zip(names, keys, fns):
+        result = StepResult(name, key=key)
         echo(f"\n== {name} ==")
         try:
             fn(result)
@@ -234,7 +261,8 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         _log_step(result, s.run_id, engine)
         if result.error:
             for rest in names[len(s.steps):]:
-                skipped = StepResult(rest, skipped=True, detail="前一步失敗，未執行")
+                skipped = StepResult(rest, skipped=True, detail="前一步失敗，未執行", key=keys[len(s.steps)],
+                                     skip_why="previous_failed")
                 s.steps.append(skipped)
                 _log_step(skipped, s.run_id, engine)
             break
@@ -247,7 +275,12 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
                                      echo=echo, max_cost=None if max_cost is None else max(max_cost - spent(), 0.0))
         if retry.found or retry.still_failed or retry.internal_error:
             s.upload_retry = retry
-            step = StepResult("重試失敗的上傳", count=retry.found, cost_usd=retry.cost_usd, detail=retry.detail)
+            step = StepResult("重試失敗的上傳", count=retry.found, cost_usd=retry.cost_usd, detail=retry.detail,
+                              key="upload_retry",
+                              params={"found": retry.found, "marked_done": retry.marked_done,
+                                      "retried_ok": retry.retried_ok, "still_failed": retry.still_failed,
+                                      "not_tried": retry.not_tried, "budget_stop": retry.budget_stop,
+                                      "cap_stop": retry.cap_stop})
             if retry.internal_error:       # the retry broke before it could count anything: say so, never pass quietly
                 step.error = "處理時出錯（詳見動態紀錄）"
             elif retry.budget_stop:        # the monthly cap is an error for the run (the per-run cap is not)
@@ -257,6 +290,9 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
     log_activity(STEP_RUN, run_id=s.run_id, result_count=len(new_ids), cost_usd=s.cost_usd or None,
                  reason=(" | ".join(f"{x.name}: {x.count}, failed {x.failed}" for x in s.steps)
                          + f" | new reports {len(new_ids)} | total US${s.cost_usd:.4f}"),
+                 reason_code="activity.pipeline_run",
+                 reason_params={"new_reports": len(new_ids), "total_cost": round(s.cost_usd, 4),
+                                "steps": len(s.steps), "failed": s.failed},
                  error=f"{s.failed} failures" if s.failed else None, engine=engine)
     return s
 
