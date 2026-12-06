@@ -1,16 +1,18 @@
+import { useT } from "../lib/i18n";
 import { BTN } from "../lib/ui";
 
-/** 上一頁 / 下一頁 for the report tables. `page` is 1-based. */
+/** Previous / next page buttons for the report lists. `page` is 1-based. */
 export function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
+  const t = useT();
   return (
-    <nav aria-label="分頁" className="mt-3 flex items-center gap-2">
+    <nav aria-label={t("common.pagination")} className="mt-3 flex items-center gap-2">
       <button
         type="button"
         disabled={page <= 1}
         onClick={() => onPage(page - 1)}
         className={`${BTN} px-3 py-1 text-sm`}
       >
-        上一頁
+        {t("common.previous")}
       </button>
       <button
         type="button"
@@ -18,7 +20,7 @@ export function Pager({ page, pages, onPage }: { page: number; pages: number; on
         onClick={() => onPage(page + 1)}
         className={`${BTN} px-3 py-1 text-sm`}
       >
-        下一頁
+        {t("common.next")}
       </button>
     </nav>
   );

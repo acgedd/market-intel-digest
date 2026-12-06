@@ -2,20 +2,20 @@ import { useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { ApiError, apiFetch } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { translate, useT } from "../lib/i18n";
 import { safeNext } from "../lib/nextPath";
 import type { Me } from "../lib/types";
 import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, INPUT, PAGE_TITLE } from "../lib/ui";
 
-export const WRONG_LOGIN = "帳號或密碼錯誤";
-
 function loginErrorMessage(err: unknown): string {
-  if (!(err instanceof ApiError)) return "發生未預期的錯誤，請重新整理";
-  if (err.status === 401) return WRONG_LOGIN;
+  if (!(err instanceof ApiError)) return translate("common.unexpected_error");
+  if (err.status === 401) return translate("auth.bad_credentials");
   return err.message; // 429 (locked, from the backend), 503 (busy), 0 (backend not reachable), others
 }
 
 export default function LoginPage() {
   const auth = useAuth();
+  const t = useT();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeNext(params.get("next"));
@@ -46,8 +46,8 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <form onSubmit={submit} className={`${CARD} w-full max-w-sm`} noValidate>
-        <h1 className={PAGE_TITLE}>市場情資儀表板</h1>
-        <p className="mt-1 text-sm text-fg-sub">請登入</p>
+        <h1 className={PAGE_TITLE}>{t("app.title")}</h1>
+        <p className="mt-1 text-sm text-fg-sub">{t("login.prompt")}</p>
         {auth.notice && (
           <p role="status" className={`${ALERT_WARN} mt-4`}>
             {auth.notice}
@@ -58,7 +58,7 @@ export default function LoginPage() {
             {error}
           </p>
         )}
-        <label className="mt-4 block text-sm font-medium" htmlFor="username">帳號</label>
+        <label className="mt-4 block text-sm font-medium" htmlFor="username">{t("login.username")}</label>
         <input
           id="username"
           name="username"
@@ -68,7 +68,7 @@ export default function LoginPage() {
           required
           className={`${INPUT} mt-1 w-full px-3 py-2`}
         />
-        <label className="mt-3 block text-sm font-medium" htmlFor="password">密碼</label>
+        <label className="mt-3 block text-sm font-medium" htmlFor="password">{t("login.password")}</label>
         <input
           id="password"
           name="password"
@@ -84,7 +84,7 @@ export default function LoginPage() {
           disabled={busy || !username || !password}
           className={`${BTN_STRONG} mt-5 w-full px-3 py-2`}
         >
-          {busy ? "登入中…" : "登入"}
+          {busy ? t("login.submitting") : t("login.submit")}
         </button>
       </form>
     </main>

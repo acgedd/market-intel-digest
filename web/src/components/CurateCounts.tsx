@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { ApiError, apiFetch } from "../lib/api";
+import { ApiError, apiFetch, isTimeoutError } from "../lib/api";
 import { countApiQuery, type CountKind } from "../lib/curateCounts";
-import { QUIET_REFRESH_TIMEOUT_MS, TIMEOUT_MESSAGE, withTimeout } from "../lib/timeout";
+import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type { CurationPage } from "../lib/types";
 import { FOCUS_RING } from "../lib/ui";
 
@@ -48,7 +48,7 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
         .catch((err) => {
           if (!current) return; // cleanup aborted it (or its answer is old)
           // a 401 goes to the login page; a timeout was already logged by withTimeout
-          const quiet = err instanceof ApiError && (err.status === 401 || (err.status === 0 && err.message === TIMEOUT_MESSAGE));
+          const quiet = err instanceof ApiError && (err.status === 401 || isTimeoutError(err));
           if (!quiet) console.error("[curate-counts]", kind, err);
           setCounts((c) => ({ ...c, [kind]: null }));
         });

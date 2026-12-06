@@ -1,0 +1,60 @@
+import { useRef } from "react";
+import { useLang, useT, type Lang } from "../lib/i18n";
+import { CARD, FOCUS_RING, SEG_ON } from "../lib/ui";
+
+const OPTIONS: { lang: Lang; labelKey: "lang.zh" | "lang.en" }[] = [
+  { lang: "zh-Hant", labelKey: "lang.zh" },
+  { lang: "en", labelKey: "lang.en" },
+];
+
+/**
+ * The language choice (settings page). A radio group of two buttons: the names stay 中文 and English in both
+ * languages, so a person who cannot read the current language still finds the other one. A choice takes effect
+ * at once and is kept in this browser only: nothing is sent to the server.
+ */
+export default function LanguageSwitch() {
+  const t = useT();
+  const [lang, setLang] = useLang();
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Arrow keys move the choice, like a native radio group (only the selected button is a tab stop).
+  const onKeyDown = (event: React.KeyboardEvent, index: number) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const next = (index + step + OPTIONS.length) % OPTIONS.length;
+    setLang(OPTIONS[next].lang);
+    refs.current[next]?.focus();
+  };
+
+  return (
+    <div className={`${CARD} mt-4 flex flex-wrap items-center gap-3`}>
+      <span id="language-label" className="text-base font-semibold">
+        {t("settings.language")}
+      </span>
+      <div role="radiogroup" aria-labelledby="language-label" className="inline-flex gap-2">
+        {OPTIONS.map((option, i) => {
+          const checked = option.lang === lang;
+          return (
+            <button
+              key={option.lang}
+              ref={(el) => {
+                refs.current[i] = el;
+              }}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              tabIndex={checked ? 0 : -1}
+              lang={option.lang}
+              onClick={() => setLang(option.lang)}
+              onKeyDown={(e) => onKeyDown(e, i)}
+              className={`rounded-md border border-line-strong px-3 py-1.5 text-sm transition-[background-color] duration-200 ${FOCUS_RING} ${checked ? SEG_ON : "text-fg hover:bg-fg/5"}`}
+            >
+              {t(option.labelKey)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -9,7 +9,7 @@ import { FramedNotice } from "./components/FramedNotice";
 import { isFramed } from "./lib/framed";
 
 const root = document.getElementById("root");
-if (!root) throw new Error("index.html 缺少 #root");
+if (!root) throw new Error("index.html has no #root element");
 createRoot(root).render(
   <StrictMode>
     {isFramed(window) ? (

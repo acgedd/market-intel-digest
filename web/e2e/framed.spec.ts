@@ -12,7 +12,9 @@ import { collectPageErrors, login } from "./helpers";
 test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
 
 const OTHER_SITE = "http://other-site.example";
-const NOTICE = "這個頁面不能嵌入其他網站。";
+// i18n: the frame may not see the language chosen in the top page (browsers partition storage in a cross-site iframe), then the
+// notice falls back to English (D1). Either language is the notice.
+const NOTICE = /這個頁面不能嵌入其他網站。|This page can't be embedded in other sites\./;
 
 async function embed(page: Page, appUrl: string): Promise<Request[]> {
   const apiCalls: Request[] = [];
@@ -35,7 +37,7 @@ for (const path of ["/login", "/curate", "/reports/1"]) {
     const apiCalls = await embed(page, appUrl);
     const frame = page.frameLocator("iframe");
     await expect(frame.getByText(NOTICE)).toBeVisible();
-    const link = frame.getByRole("link", { name: /開啟/ });
+    const link = frame.getByRole("link", { name: /開啟|Open this address/ });
     await expect(link).toHaveAttribute("href", appUrl);
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(frame.getByLabel("帳號")).toHaveCount(0);

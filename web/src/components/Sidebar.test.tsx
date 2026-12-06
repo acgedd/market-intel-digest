@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it } from "vitest";
+import { zh } from "../lib/i18n/zh";
 import { NAV_ITEMS } from "../nav";
 import Sidebar from "./Sidebar";
 
@@ -22,7 +23,7 @@ function renderAt(path: string) {
 
 describe("Sidebar", () => {
   it("lists exactly the five menu items in order, without 匯出", () => {
-    expect(NAV_ITEMS.map((i) => i.label)).toEqual(["即時動態", "上傳", "挑選與歸類", "電子報", "設定"]);
+    expect(NAV_ITEMS.map((i) => zh[i.labelKey])).toEqual(["即時動態", "上傳", "挑選與歸類", "電子報", "設定"]);
   });
 
   it("U-39 every menu item is a link, 上傳 included; nothing is greyed out as 尚未開放", async () => {

@@ -2,12 +2,14 @@ import { useState } from "react";
 import { Outlet } from "react-router";
 import { useAuth } from "../lib/auth";
 import { formatDateTime } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { NoticeList, NoticeProvider } from "../lib/notices";
 import { BTN, FOCUS_RING } from "../lib/ui";
 import Sidebar from "./Sidebar";
 
 export default function Layout() {
   const auth = useAuth();
+  const t = useT();
   // On a phone the 13rem menu would leave about 120px for the page: start closed below 768px wide
   // (where matchMedia does not exist, for example in unit tests, it starts open).
   const [menuOpen, setMenuOpen] = useState(() => !window.matchMedia || window.matchMedia("(min-width: 768px)").matches);
@@ -23,12 +25,12 @@ export default function Layout() {
             aria-controls="side-menu"
             className={`rounded-md px-2 py-1 text-sm text-fg-sub transition-[background-color] duration-200 hover:bg-fg/5 ${FOCUS_RING}`}
           >
-            {menuOpen ? "收合選單" : "展開選單"}
+            {menuOpen ? t("layout.menu_collapse") : t("layout.menu_expand")}
           </button>
-          <span className="font-semibold">市場情資儀表板</span>
+          <span className="font-semibold">{t("app.title")}</span>
           <div className="ml-auto flex items-center gap-3 text-sm">
             {auth.me && (
-              <span className="text-fg-sub" title={`登入到期：${formatDateTime(auth.me.expires_at)}`}>
+              <span className="text-fg-sub" title={t("layout.session_expires", { time: formatDateTime(auth.me.expires_at) })}>
                 {auth.me.username}
               </span>
             )}
@@ -41,7 +43,7 @@ export default function Layout() {
               }}
               className={`${BTN} px-3 py-1`}
             >
-              {loggingOut ? "登出中…" : "登出"}
+              {loggingOut ? t("layout.signing_out") : t("layout.sign_out")}
             </button>
           </div>
         </header>

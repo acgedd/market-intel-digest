@@ -4,7 +4,9 @@
  * Values that do not look right are ignored (never sent to the backend).
  */
 
-export const RELEVANCE_LEVELS = ["高", "中", "低", "無關"] as const;
+import type { MessageKey } from "./i18n";
+
+export const RELEVANCE_LEVELS =["高", "中", "低", "無關"] as const;
 export type RelevanceLevel = (typeof RELEVANCE_LEVELS)[number];
 /** Decision 1 (2026-11-26): no relevance in the URL means 高 and 中. */
 export const DEFAULT_RELEVANCE: RelevanceLevel[] = ["高", "中"];
@@ -150,4 +152,39 @@ export function toggleRelevance(current: ReportFilters["relevance"], level: Rele
   else set.add(level);
   const levels = inOrder(set);
   return levels.length ? levels : "any";
+}
+
+// ---------- display of the fixed values (i18n D6): the data and the address keep 高 / 業務 ..., only the shown text changes ----------
+
+const RELEVANCE_KEY: Record<string, MessageKey> = {
+  高: "relevance.high",
+  中: "relevance.medium",
+  低: "relevance.low",
+  無關: "relevance.none",
+};
+const READER_KEY: Record<string, MessageKey> = {
+  業務: "reader.sales",
+  研發: "reader.rd",
+  PM: "reader.pm",
+  主管: "reader.exec",
+};
+
+/** The catalog key that names a relevance value (null level = not screened yet). An unknown value gives null: show it as it is. */
+export function relevanceKey(level: string | null): MessageKey | null {
+  if (level === null) return "relevance.unscreened";
+  return RELEVANCE_KEY[level] ?? null;
+}
+
+/** The catalog key that names a reader value. An unknown value gives null. */
+export function readerKey(reader: string): MessageKey | null {
+  return READER_KEY[reader] ?? null;
+}
+
+/** Which colour group a relevance value has: only 高 and 中 are tinted (sage, sand). */
+export function relevanceTier(level: string | null): "high" | "mid" | "other" {
+  return level === "高" ? "high" : level === "中" ? "mid" : "other";
+}
+
+export function isLowRelevance(level: string | null): boolean {
+  return level === "低";
 }
