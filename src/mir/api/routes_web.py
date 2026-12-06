@@ -15,7 +15,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Response
 
-from mir.api.config import check_web_dist
+from mir.api.config import ApiConfigError, check_web_dist
 
 ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 REPORT_ID = re.compile(r"[0-9]{1,18}")
@@ -48,6 +48,16 @@ CONTENT_SECURITY_POLICY = "; ".join((
     "form-action 'self'",
     "frame-ancestors 'none'",
 ))
+# The same policy written into the page itself (docs/features/csp_proxy.feature): the public proxy replaces
+# the header with "frame-ancestors *", and a <meta> policy is applied on top of whatever header arrives.
+# frame-ancestors cannot be given in a <meta> (browsers ignore it and warn), so it is left out here;
+# the page refuses to show itself inside a frame instead (web/src/lib/framed.ts).
+META_CONTENT_SECURITY_POLICY = "; ".join(
+    rule for rule in CONTENT_SECURITY_POLICY.split("; ") if not rule.startswith("frame-ancestors ")
+)
+CHARSET_META = re.compile(rb"<meta\s+charset=[^>]*>", re.IGNORECASE)
+ANY_CSP_META = re.compile(rb"<meta[^>]+http-equiv\s*=\s*[\"']?content-security-policy", re.IGNORECASE)
+FIRST_LOAD_TAG = re.compile(rb"<(?:script|link)\b", re.IGNORECASE)
 # The paths of web/src/App.tsx. /reports/{report_id} is added separately (digits only).
 SPA_PATHS = ("/", "/login", "/activity", "/reports", "/upload", "/curate", "/newsletter", "/settings")
 
@@ -66,11 +76,33 @@ def load_assets(folder: Path) -> dict[str, tuple[bytes, str]]:
     return assets
 
 
+def with_csp_meta(index: bytes, dist: Path) -> bytes:
+    """index.html with the CSP <meta> right after <meta charset>, before any script or stylesheet.
+
+    Refuses (ApiConfigError, the API does not start) when there is no <meta charset> to put it after, when
+    a script or stylesheet comes before it, or when the page already has a CSP meta of its own.
+    """
+    def wrong(why: str) -> ApiConfigError:
+        return ApiConfigError(f"MIR_WEB_DIST 的 index.html {why}：{dist}（重新執行 npm run build）")
+
+    if ANY_CSP_META.search(index):
+        raise wrong("已經有 Content-Security-Policy 的 meta，伺服器不會再加一份")
+    charsets = CHARSET_META.findall(index)
+    if len(charsets) != 1:
+        raise wrong("要剛好有一個 <meta charset>，CSP meta 要放在它後面")
+    charset = CHARSET_META.search(index)
+    first_load = FIRST_LOAD_TAG.search(index)
+    if first_load is not None and first_load.start() < charset.start():
+        raise wrong("在 <meta charset> 之前就有 script 或 link")
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{META_CONTENT_SECURITY_POLICY}">'.encode()
+    return index[:charset.end()] + meta + index[charset.end():]
+
+
 def register(app: FastAPI) -> None:
     """Call only when settings.web_dist is set. Routes are added to the app itself (see routes_auth)."""
     dist: Path = app.state.settings.web_dist
     check_web_dist(dist)
-    index = (dist / "index.html").read_bytes()
+    index = with_csp_meta((dist / "index.html").read_bytes(), dist)
     assets = load_assets(dist / "assets")
 
     async def asset(name: str) -> Response:
