@@ -33,7 +33,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from mir.budget import budget_status, exceeded_message
+from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
+from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED, ActivityLog, Report,
                     log_activity)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
@@ -95,29 +96,36 @@ ENGLISH_SCHEMA = {
 
 # ---------- errors (the API turns each into an HTTP status) ----------
 
-class EnglishError(Exception):
-    """The English version was not written. The message is shown to the user."""
+class EnglishError(CodedError):
+    """The English version was not written. The message is shown to the user.
+    `code` / `params` (i18n) say the same for the dashboard's own language."""
     status = 502
+    code = "english.failed"
 
 
 class NotFound(EnglishError):
     status = 404
+    code = "report.not_found"
 
 
 class NotReady(EnglishError):
     status = 409
+    code = "english.not_ready"
 
 
 class Busy(EnglishError):
     status = 409
+    code = "english.busy"
 
 
 class OverBudget(EnglishError):
     status = 429
+    code = "english.daily_cap"
 
 
 class NoApiKey(EnglishError):
     status = 501      # not 503: the front end shows a fixed busy text for 503
+    code = "english.no_ai_key"
 
 
 @dataclass
@@ -216,7 +224,7 @@ def write_english(report_id: int, *, settings: EnglishSettings, max_input_chars:
     if r.summary_en:                       # already written: no lock needed, nothing to pay
         return EnglishResult(report_id, generated=False, check=r.summary_en_check)
     if not _one_at_a_time.acquire(blocking=False):
-        _refuse(r, by, write_engine, Busy("另一篇英文版正在產生，請稍候幾秒再按一次"))
+        _refuse(r, by, write_engine, Busy("另一篇英文版正在產生，請稍候幾秒再按一次"))   # code english.busy
     try:
         return _write(_load(report_id, engine), settings, max_input_chars, engine, write_engine, write_session,
                       by, client, now)
@@ -246,7 +254,9 @@ def over_budget(engine, settings: EnglishSettings, now: datetime) -> OverBudget 
     if spent < settings.max_cost_usd_per_day:
         return None
     return OverBudget(f"過去 24 小時英文版已花 US${spent:.2f}，達到上限 US${settings.max_cost_usd_per_day:g}，"
-                      "請明天再試（上限在 config/summarize.toml 的 [english]）")
+                      "請明天再試（上限在 config/summarize.toml 的 [english]）", code=BUDGET_CODE,
+                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}",
+                              "period": "day"})
 
 
 def monthly_over_budget(engine, now: datetime) -> EnglishError | None:
@@ -255,8 +265,10 @@ def monthly_over_budget(engine, now: datetime) -> EnglishError | None:
     try:
         status = budget_status(engine, now)
     except ValueError as exc:
-        return EnglishError(f"無法確認本月 AI 花費上限：{exc}")
-    return OverBudget(exceeded_message(status)) if status["exceeded"] else None
+        return EnglishError(f"無法確認本月 AI 花費上限：{exc}", code="budget.limit_unreadable")
+    if not status["exceeded"]:
+        return None
+    return OverBudget(exceeded_message(status), code=BUDGET_CODE, params=exceeded_params(status))
 
 
 def _write(r, settings, max_input_chars, engine, write_engine, write_session, by, client, now):
@@ -264,11 +276,12 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
     if r.summary_en:                       # written while this request waited for the lock
         return EnglishResult(report_id, generated=False, check=r.summary_en_check)
     if r.status != STATUS_SUMMARIZED or not r.summary:
-        _refuse(r, by, write_engine, NotReady("這篇還沒有中文摘要，不能產生英文版"))
+        _refuse(r, by, write_engine, NotReady("這篇還沒有中文摘要，不能產生英文版", code="english.no_summary"))
     readers = readers_to_cover(r)
     prepared = report_input(r, max_input_chars)
     if not readers or prepared is None:
-        _refuse(r, by, write_engine, NotReady("這篇的摘要資料不完整（沒有讀者或原文），不能產生英文版"))
+        _refuse(r, by, write_engine, NotReady("這篇的摘要資料不完整（沒有讀者或原文），不能產生英文版",
+                                              code="english.incomplete"))
     if client is None and not has_api_key():
         _refuse(r, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生英文版"))
     refused = over_budget(engine, settings, now()) or monthly_over_budget(engine, now())
@@ -316,10 +329,10 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
                 problems = problems + [f"重寫失敗：{exc}"]
     except MonthlyBudgetExceeded as exc:     # the cap was reached before the first call went out
         log(error=str(exc))
-        raise OverBudget(str(exc)) from exc
+        raise OverBudget(str(exc), code=BUDGET_CODE, params=exc.params) from exc
     except (LLMError, OutputError) as exc:
         log(error=str(exc))
-        raise EnglishError(f"英文版產生失敗：{exc}") from exc
+        raise EnglishError(f"英文版產生失敗：{exc}") from exc     # code english.failed: the cause text stays out
 
     result.check = CHECK_NEEDS_REVIEW if problems else CHECK_OK
     result.problems = problems
@@ -341,7 +354,7 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
                 current.summary_en_at = now()
     if changed:
         log(error="中文摘要在產生期間被更新，英文版沒有儲存")
-        raise EnglishError("中文摘要在產生期間被更新，英文版沒有儲存，請再按一次")
+        raise EnglishError("中文摘要在產生期間被更新，英文版沒有儲存，請再按一次", code="english.summary_changed")
     log(detail=f" | {result.check} | {len(out.summary.split())} words"
                + (f" | problems: {'；'.join(problems)}" if problems else "")
                + ("" if result.generated else " | already written, not saved"))

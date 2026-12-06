@@ -13,13 +13,14 @@ import sys
 import time
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import Engine, case, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import AuthStoreBusy
+from mir.api.errors import ApiError
 from mir.api.ids import MAX_ID, header_id
 from mir.api.security import COOKIE_NAME, require_session
 from mir.api.timefmt import iso_utc
@@ -28,6 +29,18 @@ from mir.db import ActivityLog, redact
 RUN_ID_PATTERN = r"^[0-9a-fA-F]{1,32}$"
 NAME_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
 RECENT_RUNS = 20
+
+
+def _params_object(text: str | None) -> dict | None:
+    """reason_params as an object. Missing, not JSON or not an object (an old or hand-edited row) is None: the
+    list and the stream never break on one row. Key-like text is masked again for old rows."""
+    if not text:
+        return None
+    try:
+        value = json.loads(redact(text))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def activity_item(row: ActivityLog) -> dict:
@@ -42,6 +55,8 @@ def activity_item(row: ActivityLog) -> dict:
         "result_count": row.result_count,
         "kept_count": row.kept_count,
         "reason": redact(row.reason),
+        "reason_code": row.reason_code,
+        "reason_params": _params_object(row.reason_params),
         "input_tokens": row.input_tokens,
         "output_tokens": row.output_tokens,
         "cache_read_tokens": row.cache_read_tokens,
@@ -130,7 +145,7 @@ async def _stream(request: Request, token: str, start_id: int, run_id: str | Non
             except AuthStoreBusy:
                 session = True                     # cannot check this round; check again next round
             if session is None:
-                yield _event("logout", {"detail": "登入已過期或已登出"})
+                yield _event("logout", {"detail": "登入已過期或已登出", "code": "activity.stream_logged_out"})
                 return
             rows = await run_in_threadpool(_rows_after, engine, last_id, s.stream_batch)
             for row in rows:
@@ -153,7 +168,7 @@ async def _stream(request: Request, token: str, start_id: int, run_id: str | Non
     except Exception as exc:
         from mir.api.app import log_api_error
         log_api_error(app, "GET /api/activity/stream", exc)
-        yield _event("error", {"detail": "即時動態發生錯誤，已記錄。請重新整理"})
+        yield _event("error", {"detail": "即時動態發生錯誤，已記錄。請重新整理", "code": "activity.stream_error"})
     finally:
         app.state.open_streams -= 1
 
@@ -179,7 +194,7 @@ async def activity_stream(
     else:
         start = await run_in_threadpool(_max_id, app.state.engine)
     if app.state.open_streams >= app.state.settings.max_streams:
-        raise HTTPException(status_code=429, detail="即時動態連線太多，請關掉其他分頁再試")
+        raise ApiError(429, "即時動態連線太多，請關掉其他分頁再試", code="activity.too_many_streams")
     app.state.open_streams += 1
     return StreamingResponse(_stream(request, request.cookies.get(COOKIE_NAME, ""), start, run_id),
                              media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})

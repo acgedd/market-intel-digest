@@ -25,7 +25,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
@@ -35,7 +35,8 @@ from sqlalchemy.orm import Session, defer
 
 from mir.api.timefmt import iso_utc
 from mir.curation import adopted_report_ids
-from mir.budget import budget_status, exceeded_message
+from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
+from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
                     ActivityLog, NewsletterDraft, Report, log_activity, redact)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
@@ -80,6 +81,8 @@ class Excluded:
     title: str
     reason: str
     reader: str | None        # only the over-the-cap reason names a reader
+    code: str = ""            # i18n: the reason as a code (newsletter.excluded.*) ...
+    params: dict = field(default_factory=dict)      # ... and its display values (kept_id, cap)
 
 
 @dataclass(frozen=True)
@@ -108,30 +111,37 @@ def _reader_scores(report: Report) -> dict[str, int]:
     return scores
 
 
-def _left_out_reason(report: Report) -> str | None:
-    """Why an adopted report cannot be in any newsletter; None if it can.
+def _left_out(report: Report) -> tuple[str, str, dict] | None:
+    """(reason, code, params) of why an adopted report cannot be in any newsletter; None if it can.
+    The codes (i18n) are newsletter.excluded.*; the reason text is what the page showed before codes.
 
     Relevance is named first when the level is known (a report judged 低 or 無關 was never summarized,
     so 「還沒有摘要」 would be the wrong reason); a missing level counts as not summarized yet."""
     if report.relevance_level is not None and report.relevance_level not in NEWSLETTER_LEVELS:
-        return LOW_RELEVANCE
+        return LOW_RELEVANCE, "newsletter.excluded.low_relevance", {}
     if report.status != STATUS_SUMMARIZED:
-        return NOT_SUMMARIZED
+        return NOT_SUMMARIZED, "newsletter.excluded.not_summarized", {}
     if report.relevance_level not in NEWSLETTER_LEVELS:
-        return LOW_RELEVANCE
+        return LOW_RELEVANCE, "newsletter.excluded.low_relevance", {}
     if report.duplicate_of is not None:
-        return duplicate_reason(report.duplicate_of)
+        return duplicate_reason(report.duplicate_of), "newsletter.excluded.duplicate", {"kept_id": report.duplicate_of}
     if report.content_insufficient:
-        return INSUFFICIENT
+        return INSUFFICIENT, "newsletter.excluded.insufficient", {}
     # Unreachable while the checks above cover quality.newsletter_eligible(). It must stay in step with
     # that function: if eligibility gains a new condition, add its own reason above, never rely on this.
     if not newsletter_eligible(report):
-        return NOT_SUMMARIZED
+        return NOT_SUMMARIZED, "newsletter.excluded.not_summarized", {}
     if report.summary_check == CHECK_NEEDS_REVIEW:
-        return NEEDS_REVIEW
+        return NEEDS_REVIEW, "newsletter.excluded.needs_review", {}
     if not _reader_scores(report):
-        return NO_READER
+        return NO_READER, "newsletter.excluded.no_reader", {}
     return None
+
+
+def _left_out_reason(report: Report) -> str | None:
+    """Why an adopted report cannot be in any newsletter (the text only); None if it can."""
+    left = _left_out(report)
+    return None if left is None else left[0]
 
 
 def _rank(report: Report, reader: str, score: int) -> tuple:
@@ -156,9 +166,9 @@ def plan_newsletters(session: Session, settings: NewsletterSettings) -> Plan:
         report = reports.get(rid)
         if report is None:
             continue
-        reason = _left_out_reason(report)
-        if reason is not None:
-            excluded.append(Excluded(rid, _title(report), reason, None))
+        left = _left_out(report)
+        if left is not None:
+            excluded.append(Excluded(rid, _title(report), left[0], None, left[1], left[2]))
             continue
         for name, score in _reader_scores(report).items():
             candidates[name].append((_rank(report, name, score), report, score))
@@ -170,7 +180,8 @@ def plan_newsletters(session: Session, settings: NewsletterSettings) -> Plan:
         by_reader[name] = [report.id for _, report, _ in keep]
         for _, report, score in keep:
             scores[(name, report.id)] = score
-        excluded += [Excluded(report.id, _title(report), over_cap_reason(settings.max_reports_per_reader), name)
+        excluded += [Excluded(report.id, _title(report), over_cap_reason(settings.max_reports_per_reader), name,
+                              "newsletter.excluded.over_cap", {"cap": settings.max_reports_per_reader})
                      for _, report, _ in cut]
     return Plan(by_reader, scores, excluded)
 
@@ -337,37 +348,46 @@ NEWSLETTER_SCHEMA = {
 
 # ---------- errors (the API turns each into an HTTP status) ----------
 
-class NewsletterError(Exception):
-    """The newsletter was not written or saved. The message is shown to the user."""
+class NewsletterError(CodedError):
+    """The newsletter was not written or saved. The message is shown to the user.
+    `code` / `params` (i18n) say the same for the dashboard's own language."""
     status = 502
+    code = "newsletter.failed"
 
 
 class UnknownReader(NewsletterError):
     status = 404
+    code = "newsletter.unknown_reader"
 
 
 class Busy(NewsletterError):
     status = 409
+    code = "newsletter.busy"
 
 
 class OverBudget(NewsletterError):
     status = 429
+    code = "newsletter.daily_cap"
 
 
 class NoApiKey(NewsletterError):
     status = 501      # not 503: the front end shows a fixed busy text for 503
+    code = "newsletter.no_ai_key"
 
 
 class Conflict(NewsletterError):
     status = 409
+    code = "newsletter.conflict_edited"
 
 
 class TooLong(NewsletterError):
     status = 422
+    code = "newsletter.too_long"
 
 
 class NoDraft(NewsletterError):
     status = 404
+    code = "newsletter.no_draft"
 
 
 _one_at_a_time = threading.Lock()
@@ -500,7 +520,9 @@ def over_budget(engine, settings: NewsletterSettings, now: datetime) -> OverBudg
     if spent < settings.max_cost_usd_per_day:
         return None
     return OverBudget(f"過去 24 小時電子報已花 US${spent:.2f}，達到上限 US${settings.max_cost_usd_per_day:g}，"
-                      "請明天再試（上限在 config/newsletter.toml）")
+                      "請明天再試（上限在 config/newsletter.toml）", code=BUDGET_CODE,
+                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}",
+                              "period": "day"})
 
 
 def monthly_over_budget(engine, now: datetime) -> NewsletterError | None:
@@ -509,8 +531,10 @@ def monthly_over_budget(engine, now: datetime) -> NewsletterError | None:
     try:
         status = budget_status(engine, now)
     except ValueError as exc:
-        return NewsletterError(f"無法確認本月 AI 花費上限：{exc}")
-    return OverBudget(exceeded_message(status)) if status["exceeded"] else None
+        return NewsletterError(f"無法確認本月 AI 花費上限：{exc}", code="budget.limit_unreadable")
+    if not status["exceeded"]:
+        return None
+    return OverBudget(exceeded_message(status), code=BUDGET_CODE, params=exceeded_params(status))
 
 
 def _log_row(step: str, *, reason: str, cost_usd: float | None = None, kept: int = 1,
@@ -670,7 +694,7 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
             except (LLMError, OutputError) as exc:       # keep the first answer, flag it for a person
                 problems = problems + [f"重寫失敗：{exc}"]
     except MonthlyBudgetExceeded as exc:     # the cap was reached before the first call went out
-        raise OverBudget(str(exc)) from exc
+        raise OverBudget(str(exc), code=BUDGET_CODE, params=exc.params) from exc
     except (LLMError, OutputError) as exc:
         raise NewsletterError(f"電子報產生失敗：{exc}") from exc
 
@@ -695,7 +719,8 @@ def _save(write_session, reader, ids, markdown, check, note, settings, cost, by,
     with write_session() as session:
         row = session.get(NewsletterDraft, reader)
         if (row.updated_at if row is not None else None) != before:
-            raise Conflict("產生期間這份已在別處修改，沒有覆蓋；請重新整理後再決定是否重新產生")
+            raise Conflict("產生期間這份已在別處修改，沒有覆蓋；請重新整理後再決定是否重新產生",
+                       code="newsletter.conflict_generate")
         stamp = _next_stamp(moment, row.updated_at if row is not None else None)
         if row is None:
             row = NewsletterDraft(reader=reader)
@@ -721,7 +746,7 @@ def save_edit(reader_key: str, markdown: str, updated_at: str, *, engine,
     if reader is None:
         raise UnknownReader("找不到這類讀者的電子報")
     if len(markdown) > MAX_MARKDOWN_CHARS:
-        raise TooLong(f"內容太長（超過 {MAX_MARKDOWN_CHARS} 字），沒有儲存")
+        raise TooLong(f"內容太長（超過 {MAX_MARKDOWN_CHARS} 字），沒有儲存", params={"max": MAX_MARKDOWN_CHARS})
     moment = now if now is not None else datetime.now(UTC)
     with write_session() as session:
         row = session.get(NewsletterDraft, reader)

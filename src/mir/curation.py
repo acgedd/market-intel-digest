@@ -19,6 +19,7 @@ from datetime import datetime
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer
 
+from mir.coded import CodedError
 from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, INTERNAL_LIBRARY, STATUS_EXCLUDED,
                     CurationHistory, Report, ReportCuration)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
@@ -36,7 +37,7 @@ class ReportNotFound(LookupError):
     pass
 
 
-class NotAllowed(ValueError):
+class NotAllowed(CodedError, ValueError):
     """The report's state does not allow this change. The message is shown to the user."""
 
 
@@ -106,7 +107,7 @@ def set_decision(session: Session, report_id: int, decision: str, user: str, now
         raise ValueError(f"decision 只能是 {' / '.join(DECISIONS)}")
     report, row = load(session, report_id)
     if decision == DECISION_ADOPTED and report.status == STATUS_EXCLUDED:
-        raise NotAllowed("這篇已被系統排除，不能採用")
+        raise NotAllowed("這篇已被系統排除，不能採用", code="curate.excluded_cannot_adopt")
     old = row.decision if row else None
     new = None if decision == DECISION_UNDECIDED else decision
     if old == new:
@@ -136,7 +137,7 @@ def set_classification(session: Session, report_id: int, values: Mapping[str, st
             changes.append(FieldChange(field, old, values[field]))
     # going back to automatic is always safe: effective_value keeps it in Internal Insight
     if report.internal_only and values.get(FIELD_LIBRARY) == PUBLIC_LIBRARY:
-        raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source")
+        raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source", code="curate.internal_only")
     if not changes:
         return Result(report, row, ())
     row = _row_for_change(session, report_id, row)

@@ -77,7 +77,7 @@ def free_lock():
 def test_get_requires_login(make_client):
     client = make_client(log_in=False)
     r = client.get("/api/newsletter")
-    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
 
 
 @pytest.mark.parametrize("method, url, body", [
@@ -148,7 +148,8 @@ def test_get_lists_planned_and_excluded(client):
     assert rd["draft"] is None
     assert body["readers"][0]["planned"] == [{"id": 1, "title": "Report 1", "score": 2}]
     assert body["readers"][2]["planned"] == [] and body["readers"][3]["planned"] == []
-    assert body["excluded"] == [{"id": 3, "title": "Report 3", "reason": "還沒有摘要", "reader": None}]
+    assert body["excluded"] == [{"id": 3, "title": "Report 3", "reason": "還沒有摘要", "reader": None,
+                                  "code": "newsletter.excluded.not_summarized", "params": {}}]
     assert "Report 4" not in json.dumps(body)
 
 
