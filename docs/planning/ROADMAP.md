@@ -28,7 +28,7 @@
 | n3 | 部署前資安修正 | 完成 | deploy、s21-backend | `055ad4c` | 對外網址讀不到 .env、資料庫、上傳檔、output（`81d3788`）；斜線 404（`cf51ff1`）；登入 Origin 檢查、編號上限、數字截短、每篇原文上限（`055ad4c`）；都經審查。DNS rebinding 延到 s20，見下方資安待辦 |
 | s26 | 部署到 Agent37 | 完成 | 使用者（上線、驗收）；deploy（準備完成） | `d80927a` | 伺服器跑 `acd3478`（程式和 main 相同）。使用者驗收通過：第 9 節 X-Real-IP 偽造測試（2026-11-29，之後設 `TRUSTED_PROXIES=10.90.0.1`）、第 10 節 Mac Safari 16 項（使用者自己做，`deploy_check` 有出現）、10.3 睡眠（閒置 15 分鐘睡，叫醒 1 秒）與重開機（7 秒回應）（2026-11-30）。帳密已在驗收後當面告訴 client。第 11 節更新流程留到下次改程式時實測 |
 | e1 | 摘要中英文切換（使用者 2026-11-30 新增） | 完成（等部署） | Claude | （見本次 commit） | 報告頁「中文／English」；按 English 時伺服器用 Sonnet 從原文寫英文摘要、重點、讀者理由並保存；同一套數字檢查；每 24 小時上限 US$1；伺服器 key 用 `scripts/set_server_ai_key.py` 放（部署文件第 14 節）；reviewer 審查沒有阻擋，High 1、Medium 2–5、Low 7–10 已修 |
-| ui | UI 深色改版 | 程式完成（2026-12-06，`feat/ui-dark` `03eca80`；pytest 2372+2 skip、Vitest 619、build、e2e 87+1 skip），等使用者目視驗收，還沒合進 main、還沒部署 | 經理 Claude；worker A（任務 1–3a）、worker B（3b、5）、QA/RD（4a、4b）（Sonnet） | `98c9476`（文件） | 設計 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；例子 `docs/features/ui_curate.feature`；分支 `feat/ui-dark`（經理 worktree `.claude/worktrees/mgr-ui`） |
+| ui | UI 深色改版 | 完成並部署（2026-12-06）：使用者目視驗收通過，加「已採用 N」（UC-14）；main `ac0d420` 已 push；Agent37 跑 `ac0d420`（pytest 2372+2 skip、Vitest 624、build、e2e 89+1 skip、部署包驗證 615 項） | 經理 Claude；worker A（任務 1–3a）、worker B（3b、5）、QA/RD（4a、4b）（Sonnet） | `98c9476`（文件） | 設計 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；例子 `docs/features/ui_curate.feature`；分支 `feat/ui-dark`（經理 worktree `.claude/worktrees/mgr-ui`） |
 | s27 | 階段 2 驗收 | 未開始 | 未指定 | | 依路線圖完成標準逐條檢查 |
 
 ## 階段 3
