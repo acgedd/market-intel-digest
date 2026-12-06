@@ -108,7 +108,7 @@
 
 ```text
 CLAUDE.md                 本檔
-README.md                 給人看的專案說明
+README.md                 給人看的專案說明（英文，2026-12-06 改寫；不放伺服器位址、client 名稱）
 docs/
   requirements/           客戶需求（唯讀，不進 Git）
   competition/            比賽規則、評分尺規、投稿範本（唯讀，不進 Git）
