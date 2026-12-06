@@ -19,7 +19,6 @@ import SavedTick from "./SavedTick";
 
 export const AUTO = "auto";
 
-/** The success toast of a saved change (motion.feature M-01, M-05): the decision it now has, or a classification. */
 /**
  * True when the server state has the change this save asked for. A check after a lost answer uses it: a state
  * that differs for another reason (a change from another tab) must not show this save's success.
@@ -31,10 +30,12 @@ function hasChange(path: string, body: Record<string, unknown>, curation: Curati
   );
 }
 
+/** The success toast of a saved change (motion.feature M-01, M-05): the decision it now has, or a classification. */
 function savedKind(path: string, curation: Curation): ToastKind {
   if (path !== "decision") return "classify";
   return curation.decision === "adopted" ? "adopt" : curation.decision === "rejected" ? "reject" : "undecided";
 }
+
 const INTERNAL: Library = "Internal Insight";
 
 // The timeout helper lives in lib/timeout.ts (shared with the newsletter page); re-exported for existing importers.
