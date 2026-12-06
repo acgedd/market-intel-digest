@@ -30,6 +30,14 @@
   3. 決定 CSP 被代理換掉的問題要不要處理（例如問 Agent37 能不能保留程式的 CSP，或改用 `<meta>` CSP，`<meta>` 不能設 frame-ancestors）。
   4. B「已用於電子報」：照 AI x BDD 先寫例子給使用者看（約 1 天，不花 AI 費用）。
   5. （已完成，使用者同意）清理 worker worktree：13 個 `agent-*` worktree 與分支刪除（都已在 main；先拆掉指向主目錄 `.venv` 的 junction，主目錄 `.venv` 檔案數不變）。留著經理的 `mgr-ui`（已合進 main）。
+- 2026-12-06 公開網址 CSP 被代理換掉：照 AI x BDD 修好（分支 `fix/csp-meta`，使用者同意計畫）。
+  - 例子 `docs/features/csp_proxy.feature`（C-01～C-08）；QA 測試先寫並鎖定 `9e2bf67`（寫完時 C-01、C-03 失敗，前端測試因模組不存在而失敗）。
+  - QA 測試環境修正 `a42c365`（經理決定，獨立 commit）：Chromium 的區域網路存取檢查不准假的外部網站用 iframe 載入 127.0.0.1，C-06 的 iframe 根本沒載入；只在 `web/e2e/framed.spec.ts` 關掉這項檢查（`--disable-features=LocalNetworkAccessChecks`），測的行為不變。
+  - RD `9b3e897`：伺服器啟動時把 CSP（去掉 frame-ancestors）寫成 meta 插進 `index.html`（`routes_web.with_csp_meta`，壞的 index.html 拒絕啟動）；被嵌入時 `main.tsx` 只畫 `FramedNotice`。部署包驗證改成「index.html 加一個 CSP meta」。
+  - 資安 reviewer（Sonnet）：可以合併，沒有 critical／high。修了 low：C-04 分別確認行內程式與外站程式都被擋。medium（SameSite 看的是註冊網域，若 Agent37 讓客戶共用上層網域，cookie 這一層變弱；防嵌入程式是主要防線）記在 feature 檔。
+  - 情境對照：C-01、C-02、C-03、C-05 → `tests/test_web_routes.py`（test_c01_…、test_c02_…、test_c03_…、test_c05_…）；C-04 → `scripts/verify_csp_browser.mjs` 的 step("C-04")（在 `verify_deploy_bundle.py --browser` 裡跑）；C-06、C-07 → `web/e2e/framed.spec.ts` 與 Vitest；C-08 → `web/src/lib/framed.test.ts`。`tests/test_csp_coverage.py` 檢查每個編號都有測試。
+  - 測試：pytest 2384 過 1 跳過、1 個偶發失敗（`test_upload_api.py::test_fake_ai_mode_passes_the_key_check`，和這次無關；單獨與整檔重跑都過）；Vitest 633；build；e2e 新的 8 個全過、其他照舊；`verify_deploy_bundle.py --browser` 624 項全過（含 C-04）。
+  - 下一步：push、部署 Agent37（先問）；部署後在伺服器用 `curl` 確認公開網址的 HTML 有一個 CSP meta（`deploy_agent37.md` 第 10 節），請使用者用 Safari 看一次。
 - 2026-12-06 README 改寫成英文（使用者同意，`04caea8`）：照目前功能寫，不放伺服器位址、client 名稱。
 - 使用者問公開 repo 要藏什麼（還沒決定要不要公開）。Claude 掃描結果：
   - 一定要處理：255 個 commit 的作者 email 是使用者的 Gmail；Agent37 執行個體 ID 與公開網址（STATUS、ROADMAP、`deploy_walkthrough_beginner.md`）；`docs/evidence/` 的真實報告摘要與引用數字（版權）；client 名稱（15 個檔案）、14 家競爭者清單、照需求規格寫的規劃文件（要 client 同意）；使用者電腦的 Windows 路徑（含帳號名稱）。
