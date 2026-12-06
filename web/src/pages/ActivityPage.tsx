@@ -5,7 +5,9 @@ import { addNewer, addOlder, MAX_ROWS } from "../lib/activityBuffer";
 import { ActivityStream, type AuthCheck, type StreamStatus } from "../lib/activityStream";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { activityReason } from "../lib/activityText";
 import { formatCost, formatDateTime, formatInt, formatTime } from "../lib/format";
+import { translate, useLang, useT, type MessageKey } from "../lib/i18n";
 import { stepName } from "../lib/steps";
 import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
 import { BudgetBanner } from "../components/BudgetBanner";
@@ -37,7 +39,7 @@ async function probe(): Promise<boolean> {
 }
 
 function messageOf(err: unknown): string {
-  return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+  return err instanceof ApiError ? err.message : translate("common.unexpected_error");
 }
 
 function query(params: Record<string, string | number | null | undefined>): string {
@@ -46,14 +48,15 @@ function query(params: Record<string, string | number | null | undefined>): stri
   return q.toString();
 }
 
-const STATUS_VIEW: Record<StreamStatus, { text: string; cls: string }> = {
-  connecting: { text: "連線中…", cls: CHIP_WARN },
-  open: { text: "已連線", cls: CHIP },
-  reconnecting: { text: "重新連線中…", cls: CHIP_WARN },
-  failed: { text: "已中斷", cls: CHIP_DANGER },
-};
+const STATUS_VIEW = {
+  connecting: { key: "activity.status_connecting", cls: CHIP_WARN },
+  open: { key: "activity.status_open", cls: CHIP },
+  reconnecting: { key: "activity.status_reconnecting", cls: CHIP_WARN },
+  failed: { key: "activity.status_failed", cls: CHIP_DANGER },
+} as const satisfies Record<StreamStatus, { key: MessageKey; cls: string }>;
 
 export default function ActivityPage() {
+  const t = useT();
   const auth = useAuth();
   const expire = useRef(auth.expire);
   useEffect(() => {
@@ -104,7 +107,7 @@ export default function ActivityPage() {
       try {
         const runList = await apiFetch<RunSummary[]>("/api/activity/runs", { signal: ac.signal }).catch((err) => {
           if (isAbort(err) || (err instanceof ApiError && err.status === 401)) throw err;
-          setRunsError(`執行清單載入失敗：${messageOf(err)}`);
+          setRunsError(translate("activity.runs_failed", { message: messageOf(err) }));
           return [] as RunSummary[];
         });
         if (cancelled) return;
@@ -201,9 +204,9 @@ export default function ActivityPage() {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className={PAGE_TITLE}>即時動態</h1>
+        <h1 className={PAGE_TITLE}>{t("nav.activity")}</h1>
         <span data-testid="stream-status" className={`rounded px-2 py-0.5 text-sm font-medium ${view.cls}`}>
-          {view.text}
+          {t(view.key)}
         </span>
         {conn.detail && <span className="text-sm text-fg-sub">{conn.detail}</span>}
         {(conn.status === "failed" || conn.status === "reconnecting") && (
@@ -212,24 +215,24 @@ export default function ActivityPage() {
             onClick={() => stream.current?.reconnectNow()}
             className={`${BTN} px-2 py-0.5 text-sm`}
           >
-            重新連線
+            {t("activity.reconnect")}
           </button>
         )}
       </div>
 
       <div className={`${CARD} mt-4 flex flex-wrap items-end gap-4`}>
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          選擇執行
+          {t("activity.select_run")}
           <select
             value={runId ?? ""}
             onChange={(e) => setParam("run", e.target.value || null)}
             className={`${INPUT} max-w-md px-2 py-1.5 text-sm`}
           >
-            <option value="">全部</option>
+            <option value="">{t("activity.all")}</option>
             {runId && !selectedRun && <option value={runId}>{runId}</option>}
             {runs.map((r) => (
               <option key={r.run_id} value={r.run_id}>
-                {`${formatDateTime(r.started_at)}｜${r.rows} 筆｜錯誤 ${r.errors}｜${formatCost(r.cost_usd)}`}
+                {t("activity.run_option", { time: formatDateTime(r.started_at), rows: r.rows, errors: r.errors, cost: formatCost(r.cost_usd) })}
               </option>
             ))}
           </select>
@@ -237,12 +240,12 @@ export default function ActivityPage() {
         <div className="text-sm tabular-nums" data-testid="cost">
           {runId ? (
             <>
-              這次執行的花費：<strong>{formatCost((selectedRun?.cost_usd ?? 0) + liveCost)}</strong>
+              {t("activity.cost_run")}<strong>{formatCost((selectedRun?.cost_usd ?? 0) + liveCost)}</strong>
             </>
           ) : (
             <>
-              畫面上的紀錄合計：<strong>{formatCost(viewCost)}</strong>
-              <span className="ml-1 text-xs text-fg-sub">（不是全部歷史）</span>
+              {t("activity.cost_view")}<strong>{formatCost(viewCost)}</strong>
+              <span className="ml-1 text-xs text-fg-sub">{t("activity.not_all_history")}</span>
             </>
           )}
         </div>
@@ -256,7 +259,7 @@ export default function ActivityPage() {
           }
           data-testid="error-toggle"
         >
-          {errorsOnly ? "顯示全部紀錄" : `目前畫面上有 ${errorCount} 筆錯誤，只看錯誤`}
+          {errorsOnly ? t("activity.show_all") : t("activity.errors_only", { n: errorCount })}
         </button>
         {runsError && <p className="text-sm text-warn">{runsError}</p>}
       </div>
@@ -271,34 +274,34 @@ export default function ActivityPage() {
             }}
             className={`${BTN_STRONG} px-4 py-2 text-sm`}
           >
-            有 {newCount} 筆新紀錄，回到最上面
+            {t("activity.new_rows", { n: newCount })}
           </button>
         </div>
       )}
 
       <div className="mt-4">
-        {load.status === "loading" && <LoadingBlock rows={6} label="動態紀錄載入中…" />}
+        {load.status === "loading" && <LoadingBlock rows={6} label={t("activity.loading")} />}
         {load.status === "error" && (
-          <ErrorState message={load.message ?? "載入失敗"} onRetry={() => setReload((n) => n + 1)} />
+          <ErrorState message={load.message ?? t("activity.load_failed")} onRetry={() => setReload((n) => n + 1)} />
         )}
         {load.status === "ok" && rows.length === 0 && (
-          <EmptyState title={errorsOnly ? "沒有錯誤紀錄" : "還沒有動態紀錄"}>
-            {!errorsOnly && "執行流程後，這裡會即時出現每一步。"}
+          <EmptyState title={errorsOnly ? t("activity.empty_errors") : t("activity.empty")}>
+            {!errorsOnly && t("activity.empty_hint")}
           </EmptyState>
         )}
         {load.status === "ok" && rows.length > 0 && (
           <>
             <p className="mb-2 text-xs text-fg-sub tabular-nums">
-              畫面上 {rows.length} 筆（即時新增時最多保留 {MAX_ROWS} 筆，最新的在最上面）
+              {t("activity.row_count", { n: rows.length, max: MAX_ROWS })}
             </p>
-            <ol className="space-y-1" aria-label="動態紀錄">
+            <ol className="space-y-1" aria-label={t("activity.list_label")}>
               {rows.map((row) => (
                 <ActivityItem key={row.id} row={row} />
               ))}
             </ol>
             <div className="mt-3">
               {older.status === "done" ? (
-                <p className="text-sm text-fg-sub">沒有更早的紀錄了。</p>
+                <p className="text-sm text-fg-sub">{t("activity.no_older")}</p>
               ) : (
                 <button
                   type="button"
@@ -306,7 +309,7 @@ export default function ActivityPage() {
                   onClick={() => void loadOlder()}
                   className={`${BTN} px-3 py-1 text-sm`}
                 >
-                  {older.status === "loading" ? "載入中…" : "載入更早的紀錄"}
+                  {older.status === "loading" ? t("common.loading") : t("activity.load_older")}
                 </button>
               )}
               {older.status === "error" && <p className="mt-2 text-sm text-danger">{older.message}</p>}
@@ -319,17 +322,20 @@ export default function ActivityPage() {
 }
 
 function ActivityItem({ row }: { row: ActivityRow }) {
+  const t = useT();
+  const [lang] = useLang();
   const isError = row.status === "error";
+  const reason = activityReason(row, lang);
   const tokens =
     row.input_tokens !== null || row.output_tokens !== null
-      ? `輸入 ${formatInt(row.input_tokens)}／輸出 ${formatInt(row.output_tokens)}` +
+      ? t("activity.tokens", { input: formatInt(row.input_tokens), output: formatInt(row.output_tokens) }) +
         (row.cache_read_tokens || row.cache_write_tokens
-          ? `（快取讀 ${formatInt(row.cache_read_tokens)}、寫 ${formatInt(row.cache_write_tokens)}）`
+          ? t("activity.tokens_cache", { read: formatInt(row.cache_read_tokens), write: formatInt(row.cache_write_tokens) })
           : "")
       : null;
   const counts =
     row.result_count !== null || row.kept_count !== null
-      ? `找到 ${formatInt(row.result_count)}／留下 ${formatInt(row.kept_count)}`
+      ? t("activity.counts", { found: formatInt(row.result_count), kept: formatInt(row.kept_count) })
       : null;
   return (
     <li
@@ -341,9 +347,9 @@ function ActivityItem({ row }: { row: ActivityRow }) {
         <span className="text-xs tabular-nums text-fg-sub" title={row.created_at ?? undefined}>
           {formatTime(row.created_at)}
         </span>
-        {isError && <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${CHIP_DANGER}`}>錯誤</span>}
+        {isError && <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${CHIP_DANGER}`}>{t("activity.error_chip")}</span>}
         <span className="font-medium" title={row.step}>
-          {stepName(row.step)}
+          {stepName(row.step, t)}
         </span>
         {row.keyword_id && <span className="text-fg-sub">{row.keyword_id}</span>}
         {row.source && <span className="break-all text-fg-sub">{row.source}</span>}
@@ -352,7 +358,7 @@ function ActivityItem({ row }: { row: ActivityRow }) {
         {row.cost_usd !== null && <span className="tabular-nums text-fg-sub">{formatCost(row.cost_usd)}</span>}
         <span className="ml-auto text-xs tabular-nums text-fg-sub">#{row.id}</span>
       </div>
-      {row.reason && <p className="mt-1 whitespace-pre-wrap text-fg-sub">{row.reason}</p>}
+      {reason && <p className="mt-1 whitespace-pre-wrap text-fg-sub">{reason}</p>}
       {isError && row.error && (
         <p className="mt-1 whitespace-pre-wrap font-medium text-danger" data-testid="activity-error">
           {row.error}

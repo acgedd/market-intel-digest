@@ -9,7 +9,7 @@
  * - `logout` event -> login page. `error` event (backend stream failed, already logged) -> stop,
  *   show it, no automatic retry.
  */
-import { translate } from "./i18n";
+import { backendText, translate } from "./i18n";
 import type { ActivityRow } from "./types";
 
 export interface EventSourceLike {
@@ -138,8 +138,8 @@ export class ActivityStream {
         // `event: error` sent by the backend: the stream failed on the server.
         let detail = translate("stream.error");
         try {
-          const parsed = JSON.parse(data) as { detail?: unknown };
-          if (typeof parsed.detail === "string") detail = parsed.detail;
+          const parsed = JSON.parse(data) as { detail?: unknown; code?: unknown; params?: unknown };
+          detail = backendText(parsed.code, parsed.params, parsed.detail) ?? detail;
         } catch {
           /* keep the default text */
         }
