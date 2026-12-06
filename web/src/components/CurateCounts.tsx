@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch } from "../lib/api";
 import { countApiQuery, type CountKind } from "../lib/curateCounts";
-import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
+import { QUIET_REFRESH_TIMEOUT_MS, TIMEOUT_MESSAGE, withTimeout } from "../lib/timeout";
 import type { CurationPage } from "../lib/types";
 import { FOCUS_RING } from "../lib/ui";
 
@@ -25,10 +25,19 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
 
   useEffect(() => {
     let current = true; // a newer refreshKey (or leaving the page) makes this run's answers old
+    const leaving = new AbortController(); // ... and stops the requests still on their way
     const now = new Date();
     for (const { kind } of ITEMS) {
       withTimeout(
-        (signal) => apiFetch<CurationPage>(`/api/curation/reports?${countApiQuery(kind, now)}`, { signal }),
+        (timeoutSignal) => {
+          // one signal for apiFetch that fires on the timeout and on cleanup
+          // (an AbortError, so apiFetch passes it on without a log of its own: the timeout is logged once by withTimeout)
+          const both = new AbortController();
+          const stop = () => both.abort(new DOMException("count request stopped", "AbortError"));
+          leaving.signal.addEventListener("abort", stop);
+          timeoutSignal.addEventListener("abort", stop);
+          return apiFetch<CurationPage>(`/api/curation/reports?${countApiQuery(kind, now)}`, { signal: both.signal });
+        },
         QUIET_REFRESH_TIMEOUT_MS,
         "curate-counts",
       )
@@ -36,13 +45,16 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
           if (current) setCounts((c) => ({ ...c, [kind]: page.total }));
         })
         .catch((err) => {
-          if (!current) return;
-          if (!(err instanceof ApiError && err.status === 401)) console.error("[curate-counts]", kind, err);
+          if (!current) return; // cleanup aborted it (or its answer is old)
+          // a 401 goes to the login page; a timeout was already logged by withTimeout
+          const quiet = err instanceof ApiError && (err.status === 401 || (err.status === 0 && err.message === TIMEOUT_MESSAGE));
+          if (!quiet) console.error("[curate-counts]", kind, err);
           setCounts((c) => ({ ...c, [kind]: null }));
         });
     }
     return () => {
       current = false;
+      leaving.abort();
     };
   }, [refreshKey]);
 

@@ -4,7 +4,7 @@ import { formatDate } from "../lib/format";
 import type { PushError } from "../lib/notices";
 import { READERS } from "../lib/reportFilters";
 import type { Curation, CurationListItem, CurationReader } from "../lib/types";
-import { CARD, CHIP, FADED } from "../lib/ui";
+import { CARD, CHIP, FADED, FOCUS_RING } from "../lib/ui";
 import { Badges, RelevanceTag } from "./Badges";
 import { CurationControls } from "./CurationControls";
 
@@ -44,7 +44,11 @@ export function CurateCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 break-words font-title font-medium text-fg">
-          <Link to={`/reports/${item.id}`} state={{ from }} className="hover:underline hover:underline-offset-3">
+          <Link
+            to={`/reports/${item.id}`}
+            state={{ from }}
+            className={`rounded-sm hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
+          >
             {item.title || `（沒有標題）#${item.id}`}
           </Link>
         </div>
