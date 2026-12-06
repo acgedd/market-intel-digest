@@ -50,6 +50,12 @@ export interface FilterOptions {
   warning: string | null;
 }
 
+/** A code and its params, as the backend sends them next to a text (`warning_codes` is a list of these). */
+export interface CodedText {
+  code: string;
+  params: Record<string, unknown>;
+}
+
 export interface NumberEvidence {
   number: string;
   cited_by_ai: boolean;
@@ -59,7 +65,10 @@ export interface NumberEvidence {
   /** Some original text of this row was left out to stay within the per-report limit. */
   omitted: boolean;
   omitted_reason: string | null;
-  places: { field: string; text: string }[];
+  /** Catalog code of `omitted_reason` (omitted.see_source, ...). Older backends do not send it. */
+  omitted_code?: string | null;
+  /** `field_code` / `field_params`: catalog code of the field label (field.summary, field.key_point, field.reader_reason). Optional. */
+  places: { field: string; text: string; field_code?: string | null; field_params?: Record<string, unknown> | null }[];
 }
 
 export interface ReaderScore {
@@ -81,6 +90,9 @@ export interface ReportDetail extends ReportListItem {
   summary_basis: string | null;
   summary_check: string | null;
   summary_check_note: string | null;
+  /** Catalog code and params of the fixed sentence of the note (quality.note.*). Older backends do not send them. */
+  summary_check_note_code?: string | null;
+  summary_check_note_params?: Record<string, unknown> | null;
   category_note: string | null;
   duplicate_reason: string | null;
   date_status: string | null;
@@ -97,6 +109,14 @@ export interface ReportDetail extends ReportListItem {
   /** The report has a Chinese summary, so an English version can be asked for. */
   english_available: boolean;
   warnings: string[];
+  /** Parallel to `warnings` (same length). Older backends do not send it. */
+  warning_codes?: CodedText[] | null;
+  duplicate_reason_code?: string | null;
+  duplicate_reason_params?: Record<string, unknown> | null;
+  status_reason_code?: string | null;
+  status_reason_params?: Record<string, unknown> | null;
+  reader_reason_flag_code?: string | null;
+  reader_reason_flag_params?: Record<string, unknown> | null;
 }
 
 export interface EnglishVersion {
@@ -105,6 +125,8 @@ export interface EnglishVersion {
   readers: { reader: string | null; reason: string | null }[];
   check: string | null;
   check_note: string | null;
+  check_note_code?: string | null;
+  check_note_params?: Record<string, unknown> | null;
   generated_at: string | null;
   prompt_version: string | null;
 }
@@ -189,6 +211,8 @@ export interface CurationListItem extends ReportListItem {
   readers: CurationReader[];
   curation: Curation;
   warnings: string[];
+  /** Parallel to `warnings`. Older backends do not send it. */
+  warning_codes?: CodedText[] | null;
 }
 
 export interface CurationPage {
@@ -239,6 +263,8 @@ export interface NewsletterDraft {
   edited: boolean;
   check: "ok" | "needs_review";
   check_note: string | null;
+  check_note_code?: string | null;
+  check_note_params?: Record<string, unknown> | null;
   generated_at: string;
   /** With milliseconds; sent back on save to detect a change made elsewhere. */
   updated_at: string;
@@ -260,6 +286,9 @@ export interface ExcludedReport {
   title: string;
   reason: string;
   reader: string | null;
+  /** Catalog code of `reason` (newsletter.excluded.*) and its params. Older backends do not send them. */
+  code?: string | null;
+  params?: Record<string, unknown> | null;
 }
 
 export interface NewsletterState {
@@ -273,6 +302,7 @@ export interface NewsletterState {
 export interface NewsletterGenerateResult {
   reader: ReaderState;
   warnings: string[];
+  warning_codes?: CodedText[] | null;
 }
 
 /** PUT /api/newsletter/{key}. */

@@ -1,10 +1,13 @@
 import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
+import { warningTexts } from "../lib/backendLabels";
 import { formatDate } from "../lib/format";
+import { useT } from "../lib/i18n";
 import type { PushError } from "../lib/notices";
 import { READERS } from "../lib/reportFilters";
 import type { Curation, CurationListItem, CurationReader } from "../lib/types";
 import { CARD, CHIP, FADED, FOCUS_RING } from "../lib/ui";
+import { useValueLabels } from "../lib/valueLabels";
 import { Badges, RelevanceTag } from "./Badges";
 import { CurationControls } from "./CurationControls";
 
@@ -34,6 +37,7 @@ export function CurateCard({
   onSaveStart: () => void;
   onSaveEnd: () => void;
 }) {
+  const t = useT();
   const published = formatDate(item.published_at);
   const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
   return (
@@ -49,14 +53,14 @@ export function CurateCard({
             state={{ from }}
             className={`rounded-sm hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
           >
-            {item.title || `（沒有標題）#${item.id}`}
+            {item.title || t("curate.no_title", { id: item.id })}
           </Link>
         </div>
         {published !== "—" && <span className="shrink-0 text-sm text-fg-sub tabular-nums">{published}</span>}
       </div>
       <p className="mt-1 min-w-0 break-words text-xs text-fg-sub">{meta.join(" · ") || "—"}</p>
       {item.summary_preview && <p className="mt-2 text-sm leading-relaxed text-fg-sub">{item.summary_preview}</p>}
-      {item.warnings.map((w, i) => (
+      {warningTexts(item.warnings, item.warning_codes).map((w, i) => (
         <p key={`${i}-${w}`} className="mt-1.5 text-sm text-warn">
           {w}
         </p>
@@ -69,7 +73,7 @@ export function CurateCard({
             <span data-testid="off-filter-note" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
               {note}
             </span>
-            <span className="sr-only">，不符合目前的篩選，換頁或重新整理後會消失</span>
+            <span className="sr-only">{t("curate.off_filter_hint")}</span>
           </>
         )}
       </div>
@@ -96,6 +100,7 @@ export function CurateCard({
 
 /** `業務 1 · 研發 2 · PM 2 · 主管 3` in a fixed order; the primary reader is bold and bright. */
 function ReaderScores({ readers, primary }: { readers: CurationReader[]; primary: string | null }) {
+  const labels = useValueLabels();
   if (readers.length === 0) return <span className="text-fg-sub">—</span>;
   const scoreOf = (name: string) => readers.find((r) => r.reader === name)?.score ?? null;
   // A reader name we do not know is still shown (after the four), never dropped.
@@ -111,7 +116,7 @@ function ReaderScores({ readers, primary }: { readers: CurationReader[]; primary
           <span key={name}>
             {i > 0 && <span className="text-fg-sub"> · </span>}
             <span className={name === primary ? "font-semibold text-fg" : "text-fg-sub"}>
-              {name} {score ?? "—"}
+              {labels.reader(name)} {score ?? "—"}
             </span>
           </span>
         );

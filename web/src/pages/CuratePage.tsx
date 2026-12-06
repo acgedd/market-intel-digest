@@ -9,17 +9,18 @@ import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { countFilters, type CountKind } from "../lib/curateCounts";
 import {
-  DECISION_LABELS,
+  DECISION_LABEL_KEYS,
   changeCurateFilters,
   parseCurateFilters,
   toCurateApiQuery,
   toCurateSearchParams,
   type CurateFilters,
 } from "../lib/curateFilters";
+import { translate, useT, type TFunction } from "../lib/i18n";
 import { useNotices, type PushError } from "../lib/notices";
 import { PAGE_SIZE } from "../lib/reportFilters";
 import { QUIET_REFRESH_TIMEOUT_MS } from "../lib/timeout";
-import type { Curation, CurationListItem, CurationPage, FilterOptions } from "../lib/types";
+import type { Curation, CurationListItem, CurationPage, Decision, FilterOptions } from "../lib/types";
 import { ALERT_DANGER, BTN, FOCUS_RING, LINK, PAGE_TITLE } from "../lib/ui";
 
 type ListState =
@@ -28,17 +29,40 @@ type ListState =
   | { status: "error"; message: string };
 
 function messageOf(err: unknown): string {
-  return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+  return err instanceof ApiError ? err.message : translate("common.unexpected_error");
 }
 
 // A quiet refresh that has not answered after QUIET_REFRESH_TIMEOUT_MS is given up and shown as a failure (so later
 // saves can refresh again). The constant lives in lib/timeout.ts (the count row uses it too).
 export { QUIET_REFRESH_TIMEOUT_MS };
 
-export const HIDDEN_NOTE = "已隱藏（取消採用後不會顯示）";
-const GONE_NOTE = "已不在目前的清單中";
+/**
+ * Why a saved row no longer belongs in the current list. Kept as data (not text), so the note follows the language
+ * when it is switched while the row is still on screen; `offNoteText` makes the text.
+ */
+export type OffNote =
+  | { kind: "decision"; decision: Decision }
+  | { kind: "library"; value: string | null }
+  | { kind: "category"; value: string | null }
+  | { kind: "hidden" }
+  | { kind: "gone" };
 
-/** The fields that decide whether a report is hidden by default (排除、近似重複、內容不足). */
+function offNoteText(note: OffNote, t: TFunction): string {
+  switch (note.kind) {
+    case "decision":
+      return t(DECISION_LABEL_KEYS[note.decision]);
+    case "library":
+      return t("curate.note_library", { value: note.value ?? "—" });
+    case "category":
+      return t("curate.note_subfolder", { value: note.value ?? "—" });
+    case "hidden":
+      return t("curate.hidden_note");
+    case "gone":
+      return t("curate.gone_note");
+  }
+}
+
+/** The fields that decide whether a report is hidden by default (excluded, near-duplicate, insufficient content). */
 type HiddenFlags = Pick<CurationListItem, "status" | "duplicate_of" | "content_insufficient">;
 
 /** True when `a` was saved before `b` (a missing time counts as the oldest; equal or unparsable is not older). */
@@ -57,18 +81,18 @@ function hiddenByDefault(item: HiddenFlags): boolean {
 /**
  * Why a saved row no longer belongs in the current list (null = it still does). Only what a save can
  * change is checked: the three filters, and the hiding rule (an adopted report is always listed, so
- * un-adopting a hidden one makes it leave while 顯示隱藏的報告 is off). The others are not touched by a save.
+ * un-adopting a hidden one makes it leave while "also show excluded..." is off). The others are not touched by a save.
  */
-export function offFilterNote(curation: Curation, f: CurateFilters, item?: HiddenFlags): string | null {
-  if (f.decision !== null && f.decision !== curation.decision) return DECISION_LABELS[curation.decision];
-  if (f.library !== null && f.library !== curation.library.value) return `文件庫：${curation.library.value ?? "—"}`;
-  if (f.category !== null && f.category !== curation.category.value)
-    return `子資料夾：${curation.category.value ?? "—"}`;
-  if (item && !f.hidden && curation.decision !== "adopted" && hiddenByDefault(item)) return HIDDEN_NOTE;
+export function offFilterNote(curation: Curation, f: CurateFilters, item?: HiddenFlags): OffNote | null {
+  if (f.decision !== null && f.decision !== curation.decision) return { kind: "decision", decision: curation.decision };
+  if (f.library !== null && f.library !== curation.library.value) return { kind: "library", value: curation.library.value };
+  if (f.category !== null && f.category !== curation.category.value) return { kind: "category", value: curation.category.value };
+  if (item && !f.hidden && curation.decision !== "adopted" && hiddenByDefault(item)) return { kind: "hidden" };
   return null;
 }
 
 export default function CuratePage() {
+  const t = useT();
   const [searchParams, setSearchParams] = useSearchParams();
   const filters = useMemo(() => parseCurateFilters(searchParams), [searchParams]);
   const apiQuery = toCurateApiQuery(filters);
@@ -82,11 +106,11 @@ export default function CuratePage() {
    */
   const [adoptedTotal, setAdoptedTotal] = useState<number | null>(null);
   const [reload, setReload] = useState(0);
-  /** Counts the successful saves: with `reload` it tells the count row (待挑選, 本週新增) to read its numbers again. */
+  /** Counts the successful saves: with `reload` it tells the count row (Need to review, New this week) to read its numbers again. */
   const [savedCount, setSavedCount] = useState(0);
   const navigate = useNavigate();
-  /** Rows saved since the list was loaded that no longer match the filters: id -> label. They stay, faded. */
-  const [offFilter, setOffFilter] = useState<Record<number, string>>({});
+  /** Rows saved since the list was loaded that no longer match the filters: id -> why. They stay, faded. */
+  const [offFilter, setOffFilter] = useState<Record<number, OffNote>>({});
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const apiQueryRef = useRef(apiQuery);
@@ -129,7 +153,7 @@ export default function CuratePage() {
       .catch((err) => {
         if (isAbort(err) || (err instanceof ApiError && err.status === 401)) return;
         console.error("[curate] filter options", err);
-        setOptionsError(`篩選選項載入失敗：${messageOf(err)}`);
+        setOptionsError(translate("curate.options_failed", { message: messageOf(err) }));
       });
     return () => ac.abort();
   }, []);
@@ -242,7 +266,7 @@ export default function CuratePage() {
         const shown = listRef.current.status === "ok" ? listRef.current.data.items : [];
         const incoming = new Map(data.items.map((i) => [i.id, i]));
         const used = new Set<number>();
-        const off: Record<number, string> = {};
+        const off: Record<number, OffNote> = {};
         const items = shown.map((row) => {
           const fresh = incoming.get(row.id);
           if (fresh) {
@@ -253,7 +277,7 @@ export default function CuratePage() {
             if (note !== null) off[row.id] = note;
             return row;
           }
-          off[row.id] = offFilterNote(row.curation, filtersRef.current, row) ?? GONE_NOTE;
+          off[row.id] = offFilterNote(row.curation, filtersRef.current, row) ?? { kind: "gone" };
           return row;
         });
         for (const item of data.items) if (!used.has(item.id)) items.push(item);
@@ -268,8 +292,8 @@ export default function CuratePage() {
         if (isAbort(err) && !timedOut) return;
         if (!alive.current || seq !== quiet.current.seq) return;
         console.error("[curate] quiet refresh", err);
-        const reason = timedOut ? "伺服器太久沒有回應" : messageOf(err);
-        setRefreshError(`清單更新失敗：${reason}。畫面上的篇數可能不是最新的，請重新整理`);
+        const reason = timedOut ? translate("error.timeout") : messageOf(err);
+        setRefreshError(translate("curate.refresh_failed", { reason }));
         quiet.current.queued = false;
         finish();
       })
@@ -302,10 +326,10 @@ export default function CuratePage() {
     [applyCuration, refreshQuietly],
   );
 
-  // Leaving a page whose rows have left the filter: going on (下一頁) first reloads this same page. The saved
+  // Leaving a page whose rows have left the filter: going on (Next) first reloads this same page. The saved
   // rows left the server's list, so the reports that came after them moved up onto this page, still unseen;
   // page + 1 would skip as many reports as rows left. After the reload the user is on the same page number
-  // with the unseen ones, and the next 下一頁 click goes on. 上一頁 needs nothing: the pages before this one
+  // with the unseen ones, and the next Next click goes on. Previous needs nothing: the pages before this one
   // did not change, and the move loads fresh data (total, page count) anyway.
   //
   // A save that is still in flight counts like a row that already left: its answer has not arrived, so
@@ -331,7 +355,7 @@ export default function CuratePage() {
     <section>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className={PAGE_TITLE}>挑選與歸類</h1>
+          <h1 className={PAGE_TITLE}>{t("nav.curate")}</h1>
           <CurateCounts refreshKey={reload + savedCount} onPick={pickCount} />
         </div>
         <ExportButton adoptedTotal={adoptedTotal} />
@@ -343,7 +367,7 @@ export default function CuratePage() {
         onChange={update}
         onClear={clear}
         curate
-        categoryLabel="子資料夾"
+        categoryLabel={t("curate.subfolder")}
       />
       <div className="mt-4">
         {refreshError && (
@@ -351,17 +375,17 @@ export default function CuratePage() {
             {refreshError}
           </p>
         )}
-        {list.status === "loading" && <LoadingBlock rows={6} label="報告載入中…" />}
+        {list.status === "loading" && <LoadingBlock rows={6} label={t("curate.loading")} />}
         {list.status === "error" && <ErrorState message={list.message} onRetry={() => setReload((n) => n + 1)} />}
-        {pastEnd && <LoadingBlock rows={6} label="報告載入中…" />}
+        {pastEnd && <LoadingBlock rows={6} label={t("curate.loading")} />}
         {list.status === "ok" &&
           !pastEnd &&
           (list.data.items.length === 0 ? (
-            <EmptyState title="沒有符合條件的報告">
+            <EmptyState title={t("curate.empty_title")}>
               <button type="button" onClick={clear} className={`mt-1 ${LINK} ${FOCUS_RING}`}>
-                清除篩選
+                {t("curate.clear_filters")}
               </button>
-              {!filters.hidden && <p className="mt-2">也可以打開「也顯示排除、近似重複、內容不足」。</p>}
+              {!filters.hidden && <p className="mt-2">{t("curate.empty_hint", { label: t("curate.filter_hidden") })}</p>}
             </EmptyState>
           ) : (
             <CurateList
@@ -393,7 +417,7 @@ function CurateList({
   onSaveEnd,
 }: {
   data: CurationPage;
-  offFilter: Record<number, string>;
+  offFilter: Record<number, OffNote>;
   onPage: (page: number) => void;
   onReload: () => void;
   onSaved: (id: number, curation: Curation) => void;
@@ -402,6 +426,7 @@ function CurateList({
   onSaveStart: () => void;
   onSaveEnd: () => void;
 }) {
+  const t = useT();
   const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
   const off = data.items.filter((i) => i.id in offFilter).length;
   const location = useLocation();
@@ -409,7 +434,7 @@ function CurateList({
   return (
     <div>
       <p className="mb-2 text-sm text-fg-sub tabular-nums" data-testid="curate-total">
-        共 {data.total} 篇，第 {data.page} / {pages} 頁
+        {t("curate.total", { total: data.total, page: data.page, pages })}
       </p>
       <div className="space-y-3">
         {data.items.map((item) => (
@@ -417,7 +442,7 @@ function CurateList({
             key={item.id}
             item={item}
             from={from}
-            note={offFilter[item.id] ?? null}
+            note={item.id in offFilter ? offNoteText(offFilter[item.id], t) : null}
             onSaved={onSaved}
             onLateSaved={onLateSaved}
             onError={onError}
@@ -428,15 +453,15 @@ function CurateList({
       </div>
       {off > 0 && data.page < pages && (
         <p data-testid="paging-hint" className="mt-3 text-sm text-fg-sub">
-          有 {off} 篇已不符合篩選，換頁前會先重新整理清單：按「下一頁」會重新載入這一頁（補上還沒看過的報告），再按一次才會換頁。
+          {t("curate.paging_hint", { off })}
         </p>
       )}
       {off > 0 && data.page >= pages && (
-        // the last (or only) page: 下一頁 is disabled, so do not point at it
+        // the last (or only) page: Next is disabled, so do not point at it
         <p data-testid="paging-hint" className="mt-3 text-sm text-fg-sub">
-          有 {off} 篇已不符合篩選。
+          {t("curate.off_count", { off })}
           <button type="button" onClick={onReload} className={`${BTN} ml-2 px-3 py-1 text-sm`}>
-            重新整理清單
+            {t("curate.refresh_list")}
           </button>
         </p>
       )}

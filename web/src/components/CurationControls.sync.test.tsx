@@ -4,7 +4,12 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFetch, json } from "../test/fakeFetch";
 import { curation as makeCuration } from "../test/samples";
-import { BUSY_NOT_SAVED, CurationControls, RESYNC_FAILED } from "./CurationControls";
+import { zh } from "../lib/i18n/zh";
+import { CurationControls } from "./CurationControls";
+
+// the texts moved into the catalog (i18n); the tests run in Chinese, as before
+const BUSY_NOT_SAVED = zh["curate.busy_not_saved"];
+const RESYNC_FAILED = zh["curate.resync_failed"];
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
