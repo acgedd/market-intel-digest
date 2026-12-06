@@ -287,6 +287,9 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
     log_activity(STEP_RUN, run_id=s.run_id, result_count=total,
                  reason=(f"rechecked={len(s.rechecked)} recategorized={len(s.recategorized)} "
                          f"duplicates={len(s.duplicates)} insufficient={len(s.insufficient)}"),
+                 reason_code="activity.quality_run",
+                 reason_params={"rechecked": len(s.rechecked), "recategorized": len(s.recategorized),
+                                "duplicates": len(s.duplicates), "insufficient": len(s.insufficient)},
                  engine=engine)
     return s
 

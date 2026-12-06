@@ -19,6 +19,7 @@ Usage from other modules:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -113,6 +114,13 @@ def redact(text: str | None) -> str | None:
         else:
             text = pattern.sub("***", text)
     return text
+
+
+def params_json(params: dict | None) -> str | None:
+    """reason_params as JSON text with key-like strings masked (None stays None)."""
+    if not params:
+        return None
+    return redact(json.dumps(params, ensure_ascii=False, default=str))
 
 
 class Base(DeclarativeBase):
@@ -228,6 +236,9 @@ class ActivityLog(Base):
     cost_usd: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), default=STATUS_OK, index=True)
     error: Mapped[str | None] = mapped_column(Text)                   # 錯誤
+    # i18n: a code for `reason` and its display values (JSON text, an object), so the dashboard can translate it
+    reason_code: Mapped[str | None] = mapped_column(String(64))
+    reason_params: Mapped[str | None] = mapped_column(Text)
 
 
 # ---------- curation (s21) ----------
@@ -400,12 +411,17 @@ def log_activity(
     cache_write_tokens: int | None = None,
     cost_usd: float | None = None,
     error: str | BaseException | None = None,
+    reason_code: str | None = None,
+    reason_params: dict | None = None,
     engine: Engine | None = None,
 ) -> int:
     """Write one activity_log row and return its id.
 
     Pass `error` (a message or the exception itself) when the step failed;
     status becomes "error". Key-like strings in reason/error are masked.
+    `reason_code` / `reason_params` (i18n): a dotted code for `reason` and a flat object of display
+    values (numbers, limits, counts; never a path, a URL or an error text). Stored next to `reason`;
+    key-like strings in the params are masked too.
     If the write itself fails, the exception is printed to stderr and
     re-raised so the failure is never silent.
     """
@@ -429,6 +445,8 @@ def log_activity(
         result_count=result_count,
         kept_count=kept_count,
         reason=redact(reason),
+        reason_code=reason_code,
+        reason_params=params_json(reason_params),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cache_read_tokens=cache_read_tokens,

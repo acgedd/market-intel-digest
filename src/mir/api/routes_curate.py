@@ -13,13 +13,14 @@ import sys
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from mir import curation, export
 from mir.api.database import write_session
+from mir.api.errors import ApiError
 from mir.api.ids import ReportId
 from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, CategoryName, ReaderName,
                                     RelevanceLevel, filter_conditions, json_list, list_item,
@@ -114,9 +115,9 @@ def _save(request: Request, step: str, change, describe) -> dict:
             session.flush()
             state = curation_state(result.report, result.row)
     except curation.ReportNotFound:
-        raise HTTPException(status_code=404, detail=NOT_FOUND) from None
+        raise ApiError(404, NOT_FOUND, code="report.not_found") from None
     except curation.NotAllowed as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise ApiError(409, str(exc), code=exc.code, params=exc.params) from None
     warnings = _log_change(request, step, result.report, describe(result)) if result.changes else []
     return {"curation": state, "changed": bool(result.changes), "warnings": warnings}
 
@@ -211,7 +212,7 @@ def report_curation(report_id: ReportId, request: Request) -> dict:
         try:
             report, row = curation.load(session, report_id)
         except curation.ReportNotFound:
-            raise HTTPException(status_code=404, detail=NOT_FOUND) from None
+            raise ApiError(404, NOT_FOUND, code="report.not_found") from None
         return {"curation": curation_state(report, row),
                 "history": [{"field": h.field, "old_value": h.old_value, "new_value": h.new_value,
                              "changed_by": h.changed_by, "changed_at": iso_utc(h.changed_at)}
@@ -244,14 +245,14 @@ def export_adopted(request: Request) -> Response:
             ).all()
         if not rows:
             _log_export(request, result_count=0, reason=f"by {user}", error=NOTHING_TO_EXPORT)
-            raise HTTPException(status_code=409, detail=NOTHING_TO_EXPORT)
+            raise ApiError(409, NOTHING_TO_EXPORT, code="export.nothing")
         result = export.build_zip(rows, created_at=created, max_reports=app.state.settings.export_max_reports,
                                   max_bytes=app.state.settings.export_max_bytes)
-    except HTTPException:
+    except ApiError:
         raise
     except export.ExportTooLarge as exc:
         _log_export(request, result_count=len(rows), reason=f"by {user}", error=str(exc))
-        raise HTTPException(status_code=413, detail=str(exc)) from None
+        raise ApiError(413, str(exc), code=exc.code, params=exc.params) from None
     except Exception as exc:
         _log_export(request, reason=f"by {user}", error=exc)
         raise                                        # the app answers 500 and logs api_error

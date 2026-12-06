@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from mir.api.config import read_topic_names
+from mir.api.errors import ApiError
 from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
@@ -78,11 +80,13 @@ def _parse_date(value: str | None, name: str) -> date | None:
     try:
         parsed = date.fromisoformat(value)
     except ValueError:
-        raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
+        raise ApiError(422, f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）", code="request.invalid_date",
+                       params={"field": name}) from None
     # Years the database could never hold; also keeps the Taipei-day conversion inside datetime's range.
     if not MIN_FILTER_YEAR <= parsed.year <= MAX_FILTER_YEAR:
-        raise HTTPException(status_code=422,
-                            detail=f"參數錯誤：{name} 的年份要在 {MIN_FILTER_YEAR} 到 {MAX_FILTER_YEAR} 之間")
+        raise ApiError(422, f"參數錯誤：{name} 的年份要在 {MIN_FILTER_YEAR} 到 {MAX_FILTER_YEAR} 之間",
+                       code="request.date_year_range",
+                       params={"field": name, "min": MIN_FILTER_YEAR, "max": MAX_FILTER_YEAR})
     return parsed
 
 
@@ -124,8 +128,9 @@ def _clipped(text: str | None, value: str) -> str | None:
 def _evidence(number: str, cited_by_ai: bool, ai_quote: str | None, sentence: str | None, fields) -> dict:
     return {"number": number, "cited_by_ai": cited_by_ai, "ai_quote": _clipped(ai_quote, number),
             "source_sentence": _clipped(sentence, number),
-            "found": sentence is not None, "omitted": False, "omitted_reason": None,
-            "places": [{"field": f, "text": t} for f, t in number_places(number, fields)]}
+            "found": sentence is not None, "omitted": False, "omitted_reason": None, "omitted_code": None,
+            "places": [{"field": f, "text": t, **dict(zip(("field_code", "field_params"), field_code(f)))}
+                       for f, t in number_places(number, fields)]}
 
 
 # All source sentences and AI quotes in one detail together: at most this share of the stored full
@@ -138,13 +143,20 @@ EVIDENCE_OMITTED_SHAREPOINT = "對照省略：請看 SharePoint 上的原檔"
 EVIDENCE_OMITTED_NO_PUBLIC = "對照省略：內部購買報告，沒有公開原文"
 
 
-def omitted_reason(r: Report) -> str:
-    """Why a source sentence or quote was left out, with the right pointer for where the report came from:
-    an uploaded report has no public original (its link is the SharePoint one, if any). The one place
-    this text is chosen, for the evidence table, cited_numbers, key_numbers and the check-note quotes."""
+def omitted_reason_code(r: Report) -> tuple[str, str]:
+    """(text, code) of why a source sentence or quote was left out, with the right pointer for where the report
+    came from: an uploaded report has no public original (its link is the SharePoint one, if any). The one place
+    this is chosen, for the evidence table, cited_numbers, key_numbers and the check-note quotes. The code
+    (i18n) is what the dashboard translates; the text is the Chinese sentence as before."""
     if r.source_type != "upload":
-        return EVIDENCE_OMITTED
-    return EVIDENCE_OMITTED_SHAREPOINT if (r.sharepoint_url or "").strip() else EVIDENCE_OMITTED_NO_PUBLIC
+        return EVIDENCE_OMITTED, "omitted.see_source"
+    if (r.sharepoint_url or "").strip():
+        return EVIDENCE_OMITTED_SHAREPOINT, "omitted.see_sharepoint"
+    return EVIDENCE_OMITTED_NO_PUBLIC, "omitted.internal_no_public"
+
+
+def omitted_reason(r: Report) -> str:
+    return omitted_reason_code(r)[0]
 
 
 def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
@@ -156,7 +168,7 @@ def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -
     for x in readable:
         quote = x.get("quote")
         out.append({**x, "quote": _clipped(None if quote is None else str(quote), str(x.get(value_key, ""))),
-                    "omitted": False, "omitted_reason": None})
+                    "omitted": False, "omitted_reason": None, "omitted_code": None})
     return out
 
 
@@ -166,7 +178,7 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
     article, then the AI's quotes of those numbers, then quote_items: cited_numbers, key_numbers
     and the quotes in summary_check_note. The same string counts once. What no longer fits
     becomes null and says so."""
-    reason = omitted_reason(r)
+    reason, reason_code = omitted_reason_code(r)
     limit = EVIDENCE_MAX_CHARS
     if r.extracted_text:
         limit = min(limit, len(r.extracted_text) * EVIDENCE_PERCENT // 100)
@@ -182,10 +194,52 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
         if text is None or text in shown:
             continue
         if used + len(text) > limit:
-            entry.update({key: None, "omitted": True, "omitted_reason": reason})
+            entry.update({key: None, "omitted": True, "omitted_reason": reason, "omitted_code": reason_code})
             continue
         shown.add(text)
         used += len(text)
+
+
+_KEY_POINT_LABEL = re.compile(r"重點 (\d{1,6})")
+
+
+def field_code(label: str) -> tuple[str | None, dict | None]:
+    """(code, params) of a checked field's label (i18n): 摘要 = field.summary, 重點 N = field.key_point {n},
+    <reader>理由 = field.reader_reason {reader}. Anything else has no code (the dashboard shows the label)."""
+    if label == "摘要":
+        return "field.summary", None
+    if (m := _KEY_POINT_LABEL.fullmatch(label)):
+        return "field.key_point", {"n": int(m.group(1))}
+    if label.endswith("理由") and len(label) > 2:
+        return "field.reader_reason", {"reader": label[:-2]}
+    return None, None
+
+
+_NOTE_NUMBER = re.compile(r"數字「([^」]{1,50})」不在原文中")
+_NOTE_NUMBER_NO_QUOTE = re.compile(r"數字「([^」]{1,50})」不在它的引用句裡")
+_NOTE_QUOTE = re.compile(r"引用句不在原文中：「.*」", re.S)
+NOTE_OTHER = "quality.note.other"
+
+
+def note_code(note: str | None) -> tuple[str | None, dict | None]:
+    """(code, params) of a quality-check note (i18n). Only a note made entirely of the checker's fixed sentences
+    gets a specific code; the quoted text of the source is never put in params. Every other note (a rewrite
+    failure, a format problem, several kinds at once) is `quality.note.other`: the dashboard then shows the
+    Chinese note as it is. No note, no code."""
+    if note is None:
+        return None, None
+    pieces = note.split("；")
+    numbers = [m.group(1) for m in map(_NOTE_NUMBER.fullmatch, pieces) if m]
+    if len(numbers) == len(pieces):
+        if len(numbers) == 1:
+            return "quality.note.number_not_in_source", {"number": numbers[0]}
+        return "quality.note.numbers_not_in_source", {"numbers": "、".join(numbers), "count": len(numbers)}
+    if len(pieces) == 1:
+        if (m := _NOTE_NUMBER_NO_QUOTE.fullmatch(note)):
+            return "quality.note.number_not_in_quote", {"number": m.group(1)}
+        if _NOTE_QUOTE.fullmatch(note):
+            return "quality.note.quote_not_in_source", None
+    return NOTE_OTHER, None
 
 
 def checked_fields(r: Report, key_points: list, readers: list) -> list[tuple[str, str]]:
@@ -264,6 +318,8 @@ def detail_item(r: Report) -> dict:
         "summary_basis": r.summary_basis,
         "summary_check": r.summary_check,
         "summary_check_note": None if r.summary_check_note is None else join_note(note_texts, note_quotes),
+        "summary_check_note_code": note_code(r.summary_check_note)[0],
+        "summary_check_note_params": note_code(r.summary_check_note)[1],
         "category_note": r.category_note,
         "duplicate_reason": r.duplicate_reason,
         "date_status": r.date_status,
@@ -304,7 +360,7 @@ def filter_conditions(*, topic: str | None, source: str | None, relevance: list[
     because the curation list compares the effective category."""
     d_from, d_to = _parse_date(date_from, "date_from"), _parse_date(date_to, "date_to")
     if d_from and d_to and d_from > d_to:
-        raise HTTPException(status_code=422, detail="參數錯誤：date_from 不能晚於 date_to")
+        raise ApiError(422, "參數錯誤：date_from 不能晚於 date_to", code="request.date_order")
 
     conds = []
     if topic:
@@ -409,7 +465,7 @@ def report_detail(report_id: BoundedId, request: Request) -> dict:
         # below 1 there is no report; not asking also keeps huge negative numbers away from SQLite
         r = session.get(Report, report_id) if report_id >= 1 else None
         if r is None:
-            raise HTTPException(status_code=404, detail="找不到這篇報告")
+            raise ApiError(404, "找不到這篇報告", code="report.not_found")
         return detail_item(r)
 
 
