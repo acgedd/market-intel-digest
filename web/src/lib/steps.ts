@@ -1,41 +1,49 @@
-/** Chinese names for activity_log steps. Steps not listed are shown with their own name. */
-export const STEP_NAMES: Record<string, string> = {
-  search: "搜尋",
-  search_query: "搜尋",
-  search_run: "搜尋（整批）",
-  search_fallback: "重新搜尋",
-  exclude_existing: "排除舊資料",
-  extract: "擷取全文",
-  extract_run: "擷取（整批）",
-  date_check: "日期檢查",
-  date_check_run: "日期檢查（整批）",
-  filter: "相關度篩選",
-  filter_run: "篩選（整批）",
-  filter_result: "篩選結果",
-  filter_reset: "篩選重設",
-  summarize: "摘要",
-  summarize_run: "摘要（整批）",
-  summarize_result: "摘要結果",
-  summarize_reset: "摘要重設",
-  quality: "品質檢查",
-  quality_run: "品質檢查（整批）",
-  pipeline_step: "流程步驟",
-  pipeline_run: "整體執行",
-  review_file: "產生檢查檔",
-  manual_spotcheck_file: "產生人工抽查清單",
-  ev_inventory_file: "產生展會盤點",
-  llm_ping: "AI 測試呼叫",
-  auth: "登入事件",
-  summarize_en: "英文版摘要（AI 呼叫）",
-  summarize_en_result: "英文版摘要",
-  curate_decision: "挑選",
-  curate_classify: "改分類",
-  export: "匯出",
-  db_migrate: "資料庫升級",
-  api_error: "API 錯誤",
-  dev_fake: "測試用假紀錄",
+import { translate, type MessageKey } from "./i18n";
+import { zh } from "./i18n/zh";
+
+/** The catalog key of the name of each activity_log step. A step that is not listed is shown with its own name. */
+export const STEP_KEYS: Record<string, MessageKey> = {
+  search: "step.search",
+  search_query: "step.search_query",
+  search_run: "step.search_run",
+  search_fallback: "step.search_fallback",
+  exclude_existing: "step.exclude_existing",
+  extract: "step.extract",
+  extract_run: "step.extract_run",
+  date_check: "step.date_check",
+  date_check_run: "step.date_check_run",
+  filter: "step.filter",
+  filter_run: "step.filter_run",
+  filter_result: "step.filter_result",
+  filter_reset: "step.filter_reset",
+  summarize: "step.summarize",
+  summarize_run: "step.summarize_run",
+  summarize_result: "step.summarize_result",
+  summarize_reset: "step.summarize_reset",
+  quality: "step.quality",
+  quality_run: "step.quality_run",
+  pipeline_step: "step.pipeline_step",
+  pipeline_run: "step.pipeline_run",
+  review_file: "step.review_file",
+  manual_spotcheck_file: "step.manual_spotcheck_file",
+  ev_inventory_file: "step.ev_inventory_file",
+  llm_ping: "step.llm_ping",
+  auth: "step.auth",
+  summarize_en: "step.summarize_en",
+  summarize_en_result: "step.summarize_en_result",
+  curate_decision: "step.curate_decision",
+  curate_classify: "step.curate_classify",
+  export: "step.export",
+  db_migrate: "step.db_migrate",
+  api_error: "step.api_error",
+  dev_fake: "step.dev_fake",
 };
 
-export function stepName(step: string): string {
-  return STEP_NAMES[step] ?? step;
+/** The Chinese names, taken from the catalog (kept for the tests that compare the Chinese names). */
+export const STEP_NAMES: Record<string, string> = Object.fromEntries(Object.entries(STEP_KEYS).map(([step, key]) => [step, zh[key]]));
+
+/** The name of a step in the current language (or the one `t` makes). An unknown step is shown with its own name. */
+export function stepName(step: string, t: (key: MessageKey) => string = (key) => translate(key)): string {
+  const key = STEP_KEYS[step];
+  return key ? t(key) : step;
 }

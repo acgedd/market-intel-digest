@@ -5,7 +5,7 @@ import LanguageSwitch from "../components/LanguageSwitch";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { useT } from "../lib/i18n";
+import { backendText, translate, useT, type MessageKey, type TFunction } from "../lib/i18n";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type {
@@ -15,10 +15,23 @@ import type {
   SettingsState,
 } from "../lib/types";
 
-const CONFLICT_MESSAGE = "設定已在別處被修改，請重新整理";
-const WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
-const TRIGGER_LABEL: Record<string, string> = { schedule: "排程", manual: "手動" };
-const STATUS_LABEL: Record<string, string> = { running: "執行中", ok: "成功", error: "失敗", interrupted: "已中斷", skipped: "已跳過" };
+const WEEKDAYS: MessageKey[] = [
+  "settings.weekday_0",
+  "settings.weekday_1",
+  "settings.weekday_2",
+  "settings.weekday_3",
+  "settings.weekday_4",
+  "settings.weekday_5",
+  "settings.weekday_6",
+];
+const TRIGGER_LABEL: Record<string, MessageKey> = { schedule: "settings.trigger_schedule", manual: "settings.trigger_manual" };
+const STATUS_LABEL: Record<string, MessageKey> = {
+  running: "settings.status_running",
+  ok: "settings.status_ok",
+  error: "settings.status_error",
+  interrupted: "settings.status_interrupted",
+  skipped: "settings.status_skipped",
+};
 
 /** What the person edits. Numbers stay text until saved, so a half-typed value can be shown and checked. */
 interface Form {
@@ -76,7 +89,7 @@ function asRange(text: string, min: number, max: number): number | null {
 }
 
 /** Same ranges as the server. Returns the body parts or the list of messages. */
-function check(form: Form): { ok: true; body: Omit<SettingsSaveBody, "updated_at"> } | { ok: false; errors: string[] } {
+function check(form: Form, t: TFunction): { ok: true; body: Omit<SettingsSaveBody, "updated_at"> } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const weekday = asInt(form.weekday, 0, 6);
   const hour = asInt(form.hour, 0, 23);
@@ -84,12 +97,12 @@ function check(form: Form): { ok: true; body: Omit<SettingsSaveBody, "updated_at
   const monthly = asRange(form.monthly, 0, 1000);
   const searches = asInt(form.maxSearches, 1, 1000);
   const cost = asRange(form.maxCost, 0.1, 50);
-  if (weekday === null) errors.push("星期：請選一個星期");
-  if (hour === null) errors.push("時：請輸入 0 到 23 的整數");
-  if (minute === null) errors.push("分：請輸入 0 到 59 的整數");
-  if (monthly === null) errors.push("每月 AI 花費上限：請輸入 0 到 1000 的數字");
-  if (searches === null) errors.push("每次 Tavily 搜尋上限：請輸入 1 到 1000 的整數");
-  if (cost === null) errors.push("每次 AI 花費上限：請輸入 0.1 到 50 的數字");
+  if (weekday === null) errors.push(t("settings.err_weekday"));
+  if (hour === null) errors.push(t("settings.err_hour"));
+  if (minute === null) errors.push(t("settings.err_minute"));
+  if (monthly === null) errors.push(t("settings.err_monthly"));
+  if (searches === null) errors.push(t("settings.err_searches"));
+  if (cost === null) errors.push(t("settings.err_cost"));
   if (errors.length > 0 || weekday === null || hour === null || minute === null || monthly === null || searches === null || cost === null) {
     return { ok: false, errors };
   }
@@ -104,7 +117,7 @@ function check(form: Form): { ok: true; body: Omit<SettingsSaveBody, "updated_at
 }
 
 function messageOf(err: unknown): string {
-  return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+  return err instanceof ApiError ? err.message : translate("common.unexpected_error");
 }
 
 type LoadState = { status: "loading" } | { status: "ok"; data: SettingsState } | { status: "error"; message: string };
@@ -176,7 +189,7 @@ export default function SettingsPage() {
 
   const grouped = useMemo(() => {
     const groups = new Map<string, SettingsState["topics"]>();
-    for (const t of data?.topics ?? []) groups.set(t.priority, [...(groups.get(t.priority) ?? []), t]);
+    for (const topic of data?.topics ?? []) groups.set(topic.priority, [...(groups.get(topic.priority) ?? []), topic]);
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [data]);
 
@@ -194,7 +207,7 @@ export default function SettingsPage() {
       <section>
         <h1 className="mb-4 text-xl font-semibold">{t("nav.settings")}</h1>
         <LanguageSwitch />
-        <ErrorState message={load.status === "error" ? load.message : "載入失敗"} onRetry={() => fetchState()} />
+        <ErrorState message={load.status === "error" ? load.message : t("settings.load_failed")} onRetry={() => fetchState()} />
       </section>
     );
   }
@@ -209,7 +222,7 @@ export default function SettingsPage() {
   const setTopics = (ids: string[], value: boolean) =>
     edit({ topics: { ...form.topics, ...Object.fromEntries(ids.map((id) => [id, value])) } });
 
-  const checked = check(form);
+  const checked = check(form, t);
 
   const submit = async () => {
     if (!checked.ok || !dirty || saving) return;
@@ -229,7 +242,7 @@ export default function SettingsPage() {
       setSave({ status: "saved" });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
-      const message = err instanceof ApiError && err.status === 409 ? CONFLICT_MESSAGE : messageOf(err);
+      const message = err instanceof ApiError && err.status === 409 ? t("settings.conflict") : messageOf(err);
       console.error("[settings] save failed", message);
       setSave({ status: "error", message });
     }
@@ -281,34 +294,40 @@ export default function SettingsPage() {
         if (err instanceof ApiError && err.status === 0) {
           // no answer at all: the server may have started the run anyway, so look again
           await refreshRunState();
-          setRunNow({ status: "error", message: `${messageOf(err)}。這次執行可能已經開始，請看即時動態或下面的最近執行。` });
+          setRunNow({ status: "error", message: t("settings.run_maybe_started", { message: messageOf(err) }) });
         } else {
           setRunNow({ status: "error", message: messageOf(err) });
         }
         return;
       }
       const refreshError = await refreshRunState();
-      setRunNow({ status: "ok", refreshError: refreshError && `已開始，但重新讀取狀態失敗：${refreshError}` });
+      setRunNow({ status: "ok", refreshError: refreshError && t("settings.refresh_failed", { message: refreshError }) });
     } finally {
       runStarting.current = false;
     }
   };
 
   const blockedReason = !data.scheduler_active
-    ? "這台伺服器沒有開啟排程功能，不能立即執行"
+    ? t("settings.blocked_no_scheduler")
     : !data.has_search_key
-      ? "伺服器沒有設定 Tavily key，不能立即執行"
+      ? t("settings.blocked_no_search_key")
       : !data.has_ai_key
-        ? "伺服器沒有設定 AI key，不能立即執行"
+        ? t("settings.blocked_no_ai_key")
         : data.budget.exceeded
-          ? "本月 AI 花費已達上限，不能立即執行"
+          ? t("settings.blocked_budget")
           : null;
 
   const nextRun = !data.schedule.enabled
-    ? "排程關閉中（打開並儲存後才會自動執行）"
+    ? t("settings.next_off")
     : !data.scheduler_active
-      ? "排程沒有開啟（伺服器）：這台伺服器不會自動執行"
-      : `下次執行：${formatDateTime(data.next_run_at)}（台灣時間）`;
+      ? t("settings.next_no_scheduler")
+      : t("settings.next_at", { time: formatDateTime(data.next_run_at) });
+
+  const topicsError = data.topics_error
+    ? t("settings.topics_error", {
+        message: backendText(data.topics_error_code ?? null, data.topics_error_params ?? null, data.topics_error) ?? data.topics_error,
+      })
+    : null;
 
   return (
     <section className="max-w-4xl">
@@ -318,14 +337,14 @@ export default function SettingsPage() {
 
       <div className="mt-3 space-y-2">
         <BudgetBanner budget={data.budget} />
-        {data.topics_error && (
+        {topicsError && (
           <p role="alert" className={ALERT_DANGER}>
-            主題清單讀取失敗：{data.topics_error}
+            {topicsError}
           </p>
         )}
         {!data.scheduler_active && (
           <p data-testid="scheduler-off" className="text-sm text-fg-sub">
-            這台伺服器沒有開啟排程功能（本機開發正常）
+            {t("settings.scheduler_off_note")}
           </p>
         )}
       </div>
@@ -338,7 +357,7 @@ export default function SettingsPage() {
         }}
       >
         <fieldset disabled={saving} className={CARD}>
-          <legend className="px-1 text-base font-semibold">排程</legend>
+          <legend className="px-1 text-base font-semibold">{t("settings.section_schedule")}</legend>
           <label className="flex items-center gap-2 text-sm">
             <input
               key={`enabled-${form.enabled}`}
@@ -354,26 +373,26 @@ export default function SettingsPage() {
                 edit({ enabled: e.target.checked });
               }}
             />
-            啟用每週排程
+            {t("settings.enable_weekly")}
           </label>
           <div className="mt-3 flex flex-wrap items-end gap-4">
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              星期
+              {t("settings.weekday")}
               <select
                 autoComplete="off"
                 value={form.weekday}
                 onChange={(e) => edit({ weekday: e.target.value })}
                 className={`mt-1 ${INPUT} px-2 py-1.5 text-sm`}
               >
-                {WEEKDAYS.map((name, i) => (
-                  <option key={name} value={String(i)}>
-                    {name}
+                {WEEKDAYS.map((key, i) => (
+                  <option key={key} value={String(i)}>
+                    {t(key)}
                   </option>
                 ))}
               </select>
             </label>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              時
+              {t("settings.hour")}
               <input
                 type="number"
                 inputMode="numeric"
@@ -384,7 +403,7 @@ export default function SettingsPage() {
               />
             </label>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              分
+              {t("settings.minute")}
               <input
                 type="number"
                 inputMode="numeric"
@@ -394,7 +413,7 @@ export default function SettingsPage() {
                 className={`mt-1 ${NUM_INPUT}`}
               />
             </label>
-            <span className="pb-2 text-xs text-fg-sub">以上時間都是台灣時間（24 小時制）</span>
+            <span className="pb-2 text-xs text-fg-sub">{t("settings.tz_note")}</span>
           </div>
           <p data-testid="next-run" className="mt-3 text-sm tabular-nums text-fg">
             {nextRun}
@@ -402,11 +421,11 @@ export default function SettingsPage() {
         </fieldset>
 
         <fieldset disabled={saving} className={CARD}>
-          <legend className="px-1 text-base font-semibold">上限</legend>
+          <legend className="px-1 text-base font-semibold">{t("settings.section_limits")}</legend>
           <div className="flex flex-wrap gap-6">
             <div>
               <label className="flex flex-col text-xs font-medium text-fg-sub">
-                每月 AI 花費上限（US$）
+                {t("settings.monthly_limit")}
                 <input
                   type="number"
                   step="any"
@@ -416,10 +435,10 @@ export default function SettingsPage() {
                   className={`mt-1 ${NUM_INPUT}`}
                 />
               </label>
-              <p className="mt-1 text-xs tabular-nums text-fg-sub">本月已花 {formatUsd(data.budget.month_spent_usd)}</p>
+              <p className="mt-1 text-xs tabular-nums text-fg-sub">{t("settings.month_spent", { amount: formatUsd(data.budget.month_spent_usd) })}</p>
             </div>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              每次 Tavily 搜尋上限（次）
+              {t("settings.max_searches")}
               <input
                 type="number"
                 inputMode="numeric"
@@ -430,7 +449,7 @@ export default function SettingsPage() {
               />
             </label>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              每次 AI 花費上限（US$）
+              {t("settings.max_cost")}
               <input
                 type="number"
                 step="any"
@@ -444,47 +463,47 @@ export default function SettingsPage() {
         </fieldset>
 
         <fieldset disabled={saving} className={CARD}>
-          <legend className="px-1 text-base font-semibold">主題</legend>
+          <legend className="px-1 text-base font-semibold">{t("settings.section_topics")}</legend>
           <p data-testid="topic-count" className="text-sm tabular-nums text-fg">
-            已啟用 {Object.values(form.topics).filter(Boolean).length}／{data.topics.length}
+            {t("settings.topics_enabled", { on: Object.values(form.topics).filter(Boolean).length, total: data.topics.length })}
           </p>
-          {data.topics.length === 0 && <p className="mt-2 text-sm text-fg-sub">目前沒有可選的主題。</p>}
+          {data.topics.length === 0 && <p className="mt-2 text-sm text-fg-sub">{t("settings.no_topics")}</p>}
           {grouped.map(([priority, topics]) => {
-            const ids = topics.map((t) => t.id);
+            const ids = topics.map((topic) => topic.id);
             const on = ids.filter((id) => form.topics[id]).length;
             return (
               <div key={priority} data-testid={`group-${priority}`} className="mt-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold">
-                    {priority}（{on}／{ids.length}）
+                    {t("settings.group_title", { priority, on, total: ids.length })}
                   </h2>
-                  <button type="button" className={BUTTON} aria-label={`${priority} 全選`} onClick={() => setTopics(ids, true)}>
-                    全選
+                  <button type="button" className={BUTTON} aria-label={t("settings.select_all_aria", { priority })} onClick={() => setTopics(ids, true)}>
+                    {t("settings.select_all")}
                   </button>
-                  <button type="button" className={BUTTON} aria-label={`${priority} 全不選`} onClick={() => setTopics(ids, false)}>
-                    全不選
+                  <button type="button" className={BUTTON} aria-label={t("settings.select_none_aria", { priority })} onClick={() => setTopics(ids, false)}>
+                    {t("settings.select_none")}
                   </button>
                 </div>
                 <ul className="mt-2 grid gap-1 sm:grid-cols-2">
-                  {topics.map((t) => (
-                    <li key={t.id}>
+                  {topics.map((topic) => (
+                    <li key={topic.id}>
                       <label className="flex items-center gap-2 text-sm">
                         <input
-                          key={`${t.id}-${form.topics[t.id]}`}
+                          key={`${topic.id}-${form.topics[topic.id]}`}
                           ref={(el) => {
-                            boxes.current[`topic:${t.id}`] = el;
+                            boxes.current[`topic:${topic.id}`] = el;
                           }}
                           type="checkbox"
                           className="accent-fg"
                           autoComplete="off"
-                          defaultChecked={form.topics[t.id] === true}
+                          defaultChecked={form.topics[topic.id] === true}
                           onChange={(e) => {
-                            pendingFocus.current = `topic:${t.id}`;
-                            setTopics([t.id], e.target.checked);
+                            pendingFocus.current = `topic:${topic.id}`;
+                            setTopics([topic.id], e.target.checked);
                           }}
                         />
                         <span>
-                          {t.id} {t.name_zh}
+                          {topic.id} {topic.name_zh}
                         </span>
                       </label>
                     </li>
@@ -497,7 +516,7 @@ export default function SettingsPage() {
 
         {!checked.ok && (
           <div role="alert" data-testid="validation" className={ALERT_DANGER}>
-            <p className="font-medium">有欄位不能儲存：</p>
+            <p className="font-medium">{t("settings.validation_title")}</p>
             <ul className="mt-1 list-disc pl-5">
               {checked.errors.map((m) => (
                 <li key={m}>{m}</li>
@@ -512,12 +531,12 @@ export default function SettingsPage() {
             disabled={!dirty || !checked.ok || saving}
             className={`${BTN_STRONG} px-4 py-1.5 text-sm`}
           >
-            {saving ? "儲存中…" : "儲存設定"}
+            {saving ? t("settings.saving") : t("settings.save")}
           </button>
-          {dirty && !saving && <span className="text-xs text-warn">有還沒儲存的修改</span>}
+          {dirty && !saving && <span className="text-xs text-warn">{t("settings.unsaved")}</span>}
           {save.status === "saved" && (
             <span role="status" className="text-sm text-fg">
-              已儲存
+              {t("settings.saved")}
             </span>
           )}
         </div>
@@ -529,11 +548,11 @@ export default function SettingsPage() {
       </form>
 
       <div className={`${CARD} mt-8`}>
-        <h2 className="text-base font-semibold">立即執行一次</h2>
-        <p className="mt-1 text-sm text-fg-sub">用已儲存的設定馬上跑一次蒐集，不用等排程時間。</p>
+        <h2 className="text-base font-semibold">{t("settings.run_now")}</h2>
+        <p className="mt-1 text-sm text-fg-sub">{t("settings.run_now_hint")}</p>
         {dirty && (
           <p data-testid="run-now-dirty" className="mt-1 text-xs text-warn">
-            有還沒儲存的修改：立即執行用的是已儲存的設定。
+            {t("settings.run_now_dirty")}
           </p>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -543,9 +562,9 @@ export default function SettingsPage() {
             disabled={data.running || saving || blockedReason !== null || runNow.status === "working" || runNow.status === "confirm"}
             onClick={() => setRunNow({ status: "confirm" })}
           >
-            {runNow.status === "working" ? "啟動中…" : "立即執行一次"}
+            {runNow.status === "working" ? t("settings.run_starting") : t("settings.run_now")}
           </button>
-          {data.running && <span className="text-sm text-fg-sub">目前有一次蒐集在執行</span>}
+          {data.running && <span className="text-sm text-fg-sub">{t("settings.run_active")}</span>}
           {blockedReason && (
             <span data-testid="run-now-blocked" className="text-sm text-warn">
               {blockedReason}
@@ -553,8 +572,8 @@ export default function SettingsPage() {
           )}
         </div>
         {runNow.status === "confirm" && (
-          <div role="group" aria-label="確認立即執行" className={`${ALERT_WARN} mt-3`}>
-            <p>會使用 Tavily 額度並花 AI 費用（每次上限 {formatUsd(data.limits.max_cost_usd_per_run)}）。要繼續嗎？</p>
+          <div role="group" aria-label={t("settings.run_confirm_label")} className={`${ALERT_WARN} mt-3`}>
+            <p>{t("settings.run_confirm_text", { limit: formatUsd(data.limits.max_cost_usd_per_run) })}</p>
             <div className="mt-2 flex gap-2">
               <button
                 type="button"
@@ -562,14 +581,14 @@ export default function SettingsPage() {
                 disabled={saving}
                 className={`${BTN_STRONG} px-3 py-1 text-sm`}
               >
-                確定立即執行
+                {t("settings.run_confirm_yes")}
               </button>
               <button
                 type="button"
                 onClick={() => setRunNow({ status: "idle" })}
                 className={`${BTN} px-3 py-1 text-sm`}
               >
-                取消
+                {t("settings.cancel")}
               </button>
             </div>
           </div>
@@ -577,11 +596,11 @@ export default function SettingsPage() {
         {runNow.status === "ok" && (
           <div className="mt-3 space-y-1">
             <p role="status" data-testid="run-now-status" className="text-sm text-fg">
-              已開始，進度看即時動態（
+              {t("settings.run_started_before")}
               <Link to="/activity" className={LINK}>
-                前往即時動態
+                {t("settings.run_started_link")}
               </Link>
-              ）
+              {t("settings.run_started_after")}
             </p>
             {runNow.refreshError && <p className="text-sm text-warn">{runNow.refreshError}</p>}
           </div>
@@ -594,20 +613,20 @@ export default function SettingsPage() {
       </div>
 
       <div className="mt-8">
-        <h2 className="mb-2 text-base font-semibold">最近執行</h2>
+        <h2 className="mb-2 text-base font-semibold">{t("settings.recent_runs")}</h2>
         {data.runs.length === 0 ? (
-          <p className="text-sm text-fg-sub">還沒有執行過</p>
+          <p className="text-sm text-fg-sub">{t("settings.no_runs")}</p>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-line bg-surface">
             <table data-testid="runs-table" className="w-full text-left text-sm">
               <thead className="text-xs text-fg-sub">
                 <tr>
-                  <th className="px-3 py-2 font-medium">開始（台灣時間）</th>
-                  <th className="px-3 py-2 font-medium">結束</th>
-                  <th className="px-3 py-2 font-medium">方式</th>
-                  <th className="px-3 py-2 font-medium">狀態</th>
-                  <th className="px-3 py-2 font-medium">訊息</th>
-                  <th className="px-3 py-2 font-medium">執行編號</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_started")}</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_finished")}</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_trigger")}</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_status")}</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_message")}</th>
+                  <th className="px-3 py-2 font-medium">{t("settings.col_run_id")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -624,14 +643,16 @@ export default function SettingsPage() {
 }
 
 function RunRow({ run }: { run: SettingsRun }) {
+  const t = useT();
   const failed = run.status === "error";
+  const message = backendText(run.message_code ?? null, run.message_params ?? null, run.message);
   return (
     <tr className={`border-t border-line ${failed ? "bg-danger-base/10" : ""}`}>
       <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDateTime(run.started_at)}</td>
       <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatDateTime(run.finished_at)}</td>
-      <td className="px-3 py-2">{TRIGGER_LABEL[run.trigger] ?? run.trigger}</td>
-      <td className={`px-3 py-2 ${failed ? "font-medium text-danger" : ""}`}>{STATUS_LABEL[run.status] ?? run.status}</td>
-      <td className={`px-3 py-2 ${failed ? "text-danger" : "text-fg-sub"}`}>{run.message ?? "—"}</td>
+      <td className="px-3 py-2">{TRIGGER_LABEL[run.trigger] ? t(TRIGGER_LABEL[run.trigger]) : run.trigger}</td>
+      <td className={`px-3 py-2 ${failed ? "font-medium text-danger" : ""}`}>{STATUS_LABEL[run.status] ? t(STATUS_LABEL[run.status]) : run.status}</td>
+      <td className={`px-3 py-2 ${failed ? "text-danger" : "text-fg-sub"}`}>{message ?? "—"}</td>
       <td className="break-all px-3 py-2 font-mono text-xs text-fg-sub">{run.run_id ?? "—"}</td>
     </tr>
   );
