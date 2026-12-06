@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import re
 import socket
 import threading
 import time
@@ -162,21 +163,85 @@ def test_web_mode_off_adds_no_routes(mir_db_path, tmp_path, dist, clock_and_slee
 def test_spa_paths_return_index(web, path):
     r = web.get(path)
     assert r.status_code == 200
-    assert r.text == INDEX_HTML
+    # the built index.html, with only the CSP meta added (docs/features/csp_proxy.feature C-01)
+    assert without_csp_meta(r.text) == INDEX_HTML
     assert r.headers["content-type"] == "text/html; charset=utf-8"
     assert r.headers.get_list("cache-control") == ["no-store"]
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
-def test_index_has_content_security_policy(web):
+# ---------- docs/features/csp_proxy.feature: the CSP also lives in the page (C-01, C-02, C-03, C-05) ----------
+
+CSP_META = re.compile(r'<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
+
+
+def without_csp_meta(html: str) -> str:
+    return CSP_META.sub("", html, count=1)
+
+
+def csp_rules(policy: str) -> dict[str, str]:
+    return dict(part.strip().split(" ", 1) for part in policy.split(";") if part.strip())
+
+
+def test_c02_index_has_content_security_policy(web):
     csp = web.get("/").headers["content-security-policy"]
-    rules = dict(part.strip().split(" ", 1) for part in csp.split(";") if part.strip())
+    rules = csp_rules(csp)
     assert rules["default-src"] == "'self'"
     assert rules["script-src"] == "'self'"
     assert rules["object-src"] == "'none'"
     assert rules["frame-ancestors"] == "'none'"
     assert rules["base-uri"] == "'none'"
     assert "unsafe" not in csp and "*" not in csp and "http" not in csp
+
+
+@pytest.mark.parametrize("path", ["/", "/curate", "/reports/1"])
+def test_c01_page_carries_one_csp_meta_equal_to_the_header_without_frame_ancestors(web, path):
+    r = web.get(path)
+    metas = CSP_META.findall(r.text)
+    assert len(metas) == 1, metas
+    meta_rules = csp_rules(metas[0])
+    header_rules = csp_rules(r.headers["content-security-policy"])
+    assert "frame-ancestors" not in meta_rules            # a meta cannot carry it; browsers warn about it
+    assert meta_rules == {k: v for k, v in header_rules.items() if k != "frame-ancestors"}
+    assert meta_rules["script-src"] == "'self'" and meta_rules["default-src"] == "'self'"
+
+
+def test_c01_csp_meta_comes_after_charset_and_before_every_script_and_stylesheet(web):
+    html = web.get("/").text
+    meta_at = CSP_META.search(html).start()
+    assert html.lower().index("<meta charset") < meta_at
+    assert meta_at < html.index("<script")
+    assert meta_at < html.index("<link")
+    assert meta_at < html.lower().index("</head>")
+
+
+def test_c01_get_on_a_real_server_has_the_meta_and_head_has_no_body(live_web):
+    status, body, _headers = exchange(live_web, "GET", "/curate")
+    assert status == 200 and len(CSP_META.findall(body.decode("utf-8"))) == 1
+    status, body, _headers = exchange(live_web, "HEAD", "/curate")
+    assert status == 200 and body == b""
+
+
+@pytest.mark.parametrize("broken", ["no_charset", "already_has_csp_meta"])
+def test_c03_index_without_charset_or_with_a_csp_meta_refuses_to_start(broken, mir_db_path, tmp_path, dist,
+                                                                      clock_and_sleeps):
+    if broken == "no_charset":
+        html = INDEX_HTML.replace('<meta charset="UTF-8" />', "")
+    else:
+        html = INDEX_HTML.replace('<meta charset="UTF-8" />',
+                                  '<meta charset="UTF-8" /><meta http-equiv="Content-Security-Policy" '
+                                  "content=\"default-src 'self'\">")
+    write(dist / "index.html", html)
+    with pytest.raises(ApiConfigError, match="MIR_WEB_DIST") as caught:
+        settings = load_api_settings(base_env(mir_db_path, tmp_path, MIR_WEB_DIST=str(dist)))
+        build_app(settings, *clock_and_sleeps)
+    assert "index.html" in str(caught.value)
+
+
+def test_c05_dev_index_html_has_no_csp_meta():
+    """npm run dev serves web/index.html with inline scripts of its own: a meta there would block them."""
+    source = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
+    assert "content-security-policy" not in source.lower()
 
 
 def test_spa_pages_need_no_login_but_data_does(web):
@@ -239,7 +304,7 @@ def test_asset_content_is_read_at_startup(web, dist):
     write(dist / "assets" / "index-AbC_1.js", MARKER)
     write(dist / "index.html", MARKER)
     assert web.get("/assets/index-AbC_1.js").text == JS_BODY
-    assert web.get("/").text == INDEX_HTML
+    assert without_csp_meta(web.get("/").text) == INDEX_HTML
 
 
 # ---------- everything else stays 404 ----------

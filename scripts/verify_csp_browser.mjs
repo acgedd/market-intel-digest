@@ -13,6 +13,15 @@ if (!base || !user || !password) {
 
 const browser = await chromium.launch();
 const problems = [];
+
+/** A named check. Ids like C-04 are scenarios of docs/features/csp_proxy.feature (tests/test_csp_coverage.py). */
+async function step(name, run) {
+  try {
+    await run();
+  } catch (error) {
+    problems.push(`${name}: ${error.name}: ${error.message}`);
+  }
+}
 try {
   const page = await browser.newPage();
   await page.exposeFunction("reportViolation", (text) => problems.push(`CSP: ${text}`));
@@ -52,6 +61,67 @@ try {
   await page.getByRole("button", { name: "登出" }).click();
   await page.waitForURL(`${base}/login`);
   console.log("  登出回到登入頁");
+
+  await step("C-04 the proxy swaps the CSP header for frame-ancestors *: the page still enforces its own CSP", async () => {
+    // docs/features/csp_proxy.feature C-04. The public proxy (Agent37) answers pages with only
+    // "Content-Security-Policy: frame-ancestors *"; here the browser rewrites every page response the same way.
+    const context = await browser.newContext();
+    const proxied = await context.newPage();
+    const blocked = []; // violations this step causes on purpose (the injected scripts below)
+    let expectViolations = false;
+    await proxied.exposeFunction("reportViolation", (text) =>
+      (expectViolations ? blocked : problems).push(`CSP (proxy): ${text}`));
+    await proxied.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (e) =>
+        window.reportViolation(`${e.violatedDirective} ${e.blockedURI}`));
+    });
+    proxied.on("pageerror", (error) => problems.push(`page error (proxy): ${error.message}`));
+    proxied.on("console", (m) => {
+      if (m.type() === "error" && !m.text().includes("401") && !expectViolations)
+        problems.push(`console (proxy): ${m.text()}`);
+    });
+    await proxied.route("**/*", async (route) => {
+      if (route.request().resourceType() !== "document") return route.continue();
+      const response = await route.fetch();
+      const headers = { ...response.headers(), "content-security-policy": "frame-ancestors *" };
+      await route.fulfill({ response, headers });
+    });
+
+    await proxied.goto(`${base}/curate`);
+    await proxied.waitForURL(/\/login/);
+    await proxied.locator('input[autocomplete="username"]').fill(user);
+    await proxied.locator('input[autocomplete="current-password"]').fill(password);
+    await proxied.locator('button[type="submit"]').click();
+    await proxied.waitForURL(`${base}/curate`);
+    await proxied.getByRole("heading", { name: "挑選與歸類" }).waitFor();
+    const styled = await proxied.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    if (styled === "rgba(0, 0, 0, 0)") problems.push("C-04：代理換掉 CSP 後樣式沒有套用");
+    await proxied.goto(`${base}/reports/1`);
+    await proxied.getByText("12.5 億美元", { exact: false }).first().waitFor();
+    await proxied.goto(`${base}/activity`);
+    await proxied.getByText("已連線", { exact: false }).first().waitFor();
+    console.log("  C-04：代理換掉 CSP 標頭時，挑選頁、報告詳細、即時動態照常，沒有 CSP 違規");
+
+    // the page's own CSP (the meta) must still block an inline script and a script from another site
+    expectViolations = true;
+    const ran = await proxied.evaluate(async () => {
+      const inline = document.createElement("script");
+      inline.textContent = "window.__mirInlineRan = true;";
+      document.head.appendChild(inline);
+      const outside = document.createElement("script");
+      outside.src = "https://scripts.example.invalid/x.js";
+      document.head.appendChild(outside);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return window.__mirInlineRan === true;
+    });
+    await proxied.waitForTimeout(200);
+    expectViolations = false;
+    if (ran) problems.push("C-04：代理換掉 CSP 標頭後，插入的行內程式竟然執行了（網頁的 CSP meta 沒有生效）");
+    if (!blocked.some((text) => text.includes("script-src")))
+      problems.push(`C-04：插入的程式沒有觸發 script-src 違規（看到：${blocked.join("；") || "沒有任何違規"}）`);
+    else console.log("  C-04：插入的行內程式與外站程式都被網頁的 CSP 擋下");
+    await context.close();
+  });
 } catch (error) {
   problems.push(`${error.name}: ${error.message}`);
 } finally {
