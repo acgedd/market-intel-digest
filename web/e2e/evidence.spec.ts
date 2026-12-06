@@ -59,7 +59,8 @@ test("English version: a saved one is shown in English, Chinese is one click bac
   await expect(page).toHaveURL(/\/reports\/1\?lang=en$/);
   const english = page.getByTestId("english");
   await expect(english).toContainText("1.25 billion US dollars");
-  await expect(english.getByText("Product management")).toBeVisible();
+  // reader names follow the i18n glossary (PM, Executive; not "Product management")
+  await expect(english.getByRole("cell", { name: "Executive", exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("english")).toContainText("1.25 billion US dollars");
   await page.getByRole("button", { name: "中文" }).click();

@@ -67,6 +67,9 @@ export function CurateCard({
       ))}
       <div className="mt-3 flex flex-wrap items-center gap-1">
         <RelevanceTag level={item.relevance_level} />
+        {/* A plain space between the chips: invisible in the flex row, but the card's text then reads "High Summary
+            pending" (not "HighSummary pending") to copy, search and screen readers. */}
+        {" "}
         <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
         {note !== null && (
           <>
