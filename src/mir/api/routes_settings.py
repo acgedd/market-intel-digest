@@ -39,6 +39,7 @@ from mir.db import ActivityLog, ScheduledRun, log_activity, redact
 from mir.keywords import KeywordConfig
 from mir.scheduler import RUNNING, RunBusy, key_present, next_slot, start_run
 from mir.settings import ScheduleSettings, load_schedule_settings
+from mir.text_codes import run_message_code
 
 RUNS_SHOWN = 10
 STALE = "設定已被其他人修改，請重新載入"
@@ -151,7 +152,8 @@ def _budget(app: FastAPI, now: datetime) -> dict:
 def _run_item(row: ScheduledRun) -> dict:
     return {"id": row.id, "trigger": row.trigger, "status": row.status, "run_id": row.run_id,
             "started_at": iso_utc(row.started_at), "finished_at": iso_utc(row.finished_at),
-            "message": row.message}
+            "message": row.message, "message_code": run_message_code(row.message)[0],
+            "message_params": run_message_code(row.message)[1]}
 
 
 def _state(app: FastAPI) -> dict:
@@ -180,6 +182,7 @@ def _state(app: FastAPI) -> dict:
                    "max_cost_usd_per_run": settings.max_cost_usd_per_run},
         "topics": topics,
         "topics_error": topics_error,
+        "topics_error_code": "settings.topics_unreadable" if topics_error else None,
         "budget": _budget(app, now),
         "scheduler_active": app.state.scheduler is not None,
         "has_search_key": key_present("TAVILY_API_KEY"),

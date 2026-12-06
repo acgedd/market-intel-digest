@@ -23,6 +23,7 @@ from mir.api.ids import ReportId
 from mir.api.routes_reports import english_item
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.db import Report
+from mir.warning_list import WarningList
 from mir.settings import load_english_settings, load_summarize_settings
 
 
@@ -52,11 +53,11 @@ def write_english(report_id: ReportId, body: EnglishBody, request: Request) -> d
             now=lambda: datetime.fromtimestamp(app.state.clock(), UTC))
     except summarize_en.EnglishError as exc:
         raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
-    warnings: list[str] = []
+    warnings = WarningList()
     with Session(app.state.engine) as session:
         item = english_item(session.get(Report, report_id), warnings)
     return {"english": item, "generated": result.generated, "cost_usd": round(result.cost_usd, 4),
-            "warnings": warnings}
+            "warnings": list(warnings), "warning_codes": warnings.codes}
 
 
 def register(app: FastAPI) -> None:

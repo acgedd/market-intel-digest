@@ -3,10 +3,14 @@ import { Link } from "react-router";
 import { NewsletterPreview } from "../components/NewsletterPreview";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort, saveBlob } from "../lib/api";
+import { codedText, excludedReasonText, newsletterTabTitle, warningTexts } from "../lib/backendLabels";
 import { copyRich } from "../lib/clipboard";
+import { translate, useT, type MessageKey } from "../lib/i18n";
+import { htmlDocumentTitle } from "../lib/newsletterExport";
 import { parseNewsletter, toHtmlDocument, toHtmlFragment } from "../lib/newsletterMarkdown";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CHIP, CHIP_DANGER, INPUT, LINK, PAGE_TITLE, SEG_ON } from "../lib/ui";
+import { useValueLabels } from "../lib/valueLabels";
 import type {
   NewsletterGenerateResult,
   NewsletterReaderKey,
@@ -21,22 +25,19 @@ export const GENERATE_TIMEOUT_MS = 300_000;
 /** The preview is rebuilt this long after the last keystroke. */
 const PREVIEW_DEBOUNCE_MS = 200;
 
-const CONFLICT_MESSAGE = "這份已在別處更新，請重新整理後再改";
-const OVERWRITE_WARNING = "重新產生會蓋掉你的修改";
-const COPY_FAILED = "複製失敗，請在預覽中手動選取複製";
-
 type LoadState =
   | { status: "loading" }
   | { status: "ok"; data: NewsletterState }
   | { status: "error"; message: string };
 
-type GenState = { status: "idle" } | { status: "working" } | { status: "ok"; warnings: string[] } | { status: "error"; message: string };
+type GenState = { status: "idle" } | { status: "working" } | { status: "ok"; warnings: string[]; codes: NewsletterGenerateResult["warning_codes"] } | { status: "error"; message: string };
 type SaveStatus = { status: "idle" } | { status: "saving" } | { status: "saved" } | { status: "error"; message: string };
-type CopyNotice = { kind: "ok" | "error"; text: string } | null;
+/** The notice is kept as a catalog key, so it follows the language when it is switched while the notice is on screen. */
+type CopyNotice = { kind: "ok" | "error"; key: MessageKey } | null;
 type Confirm = null | "all" | NewsletterReaderKey;
 
 function messageOf(err: unknown): string {
-  return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+  return err instanceof ApiError ? err.message : translate("common.unexpected_error");
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -56,16 +57,18 @@ function isDirty(r: ReaderState, edits: Partial<Record<NewsletterReaderKey, stri
   return r.draft !== null && edits[r.key] !== undefined && edits[r.key] !== r.draft.markdown;
 }
 
-function tabLabels(r: ReaderState, dirty: boolean): string[] {
-  if (!r.draft) return ["未產生"];
-  const labels: string[] = [];
-  if (r.draft.check === "needs_review") labels.push("需人工確認");
-  if (r.draft.edited || dirty) labels.push("已修改");
-  if (r.draft.stale) labels.push("建議重新產生");
+function tabLabels(r: ReaderState, dirty: boolean): { key: string; labelKey: MessageKey; danger: boolean }[] {
+  if (!r.draft) return [{ key: "none", labelKey: "newsletter.tab_not_generated", danger: false }];
+  const labels: { key: string; labelKey: MessageKey; danger: boolean }[] = [];
+  if (r.draft.check === "needs_review") labels.push({ key: "review", labelKey: "badge.needs_review", danger: true });
+  if (r.draft.edited || dirty) labels.push({ key: "edited", labelKey: "newsletter.tab_edited", danger: false });
+  if (r.draft.stale) labels.push({ key: "stale", labelKey: "newsletter.tab_stale", danger: false });
   return labels;
 }
 
 export default function NewsletterPage() {
+  const t = useT();
+  const labels = useValueLabels();
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [active, setActive] = useState<NewsletterReaderKey>("sales");
   const [edits, setEdits] = useState<Partial<Record<NewsletterReaderKey, string>>>({});
@@ -137,7 +140,7 @@ export default function NewsletterPage() {
             setEdits(({ [key]: _dropped, ...rest }) => rest);
             setSaves((s) => ({ ...s, [key]: { status: "idle" } }));
             setCopies((c) => ({ ...c, [key]: null }));
-            setGen((g) => ({ ...g, [key]: { status: "ok", warnings } }));
+            setGen((g) => ({ ...g, [key]: { status: "ok", warnings, codes: res.warning_codes } }));
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
             const message = messageOf(err);
@@ -196,7 +199,7 @@ export default function NewsletterPage() {
       setSaves((s) => ({ ...s, [key]: { status: "saved" } }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
-      const message = err instanceof ApiError && err.status === 409 ? CONFLICT_MESSAGE : messageOf(err);
+      const message = err instanceof ApiError && err.status === 409 ? translate("newsletter.conflict") : messageOf(err);
       console.error("[newsletter] save failed", key, message);
       setSaves((s) => ({ ...s, [key]: { status: "error", message } }));
     }
@@ -209,11 +212,11 @@ export default function NewsletterPage() {
       const how = await copyRich(html, text);
       setCopies((c) => ({
         ...c,
-        [r.key]: { kind: "ok", text: how === "rich" ? "已複製（帶格式）" : "已複製（純文字：這個瀏覽器不支援帶格式）" },
+        [r.key]: { kind: "ok", key: how === "rich" ? "newsletter.copied_rich" : "newsletter.copied_plain" },
       }));
     } catch (err) {
       console.error("[newsletter] copy failed", err);
-      setCopies((c) => ({ ...c, [r.key]: { kind: "error", text: COPY_FAILED } }));
+      setCopies((c) => ({ ...c, [r.key]: { kind: "error", key: "newsletter.copy_failed" } }));
     }
   };
 
@@ -224,14 +227,14 @@ export default function NewsletterPage() {
       saveBlob(new Blob([text], { type: "text/markdown;charset=utf-8" }), name);
       return;
     }
-    const html = toHtmlDocument(parseNewsletter(text), `${r.title}電子報（${issueDate}）`);
+    const html = toHtmlDocument(parseNewsletter(text), htmlDocumentTitle(r.title, issueDate));
     saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), name);
   };
 
   if (load.status === "loading") {
     return (
       <section>
-        <h1 className={`${PAGE_TITLE} mb-4`}>電子報</h1>
+        <h1 className={`${PAGE_TITLE} mb-4`}>{t("nav.newsletter")}</h1>
         <LoadingBlock rows={4} />
       </section>
     );
@@ -239,7 +242,7 @@ export default function NewsletterPage() {
   if (load.status === "error") {
     return (
       <section>
-        <h1 className={`${PAGE_TITLE} mb-4`}>電子報</h1>
+        <h1 className={`${PAGE_TITLE} mb-4`}>{t("nav.newsletter")}</h1>
         <ErrorState message={load.message} onRetry={() => fetchState()} />
       </section>
     );
@@ -251,10 +254,8 @@ export default function NewsletterPage() {
 
   return (
     <section className="max-w-6xl">
-      <h1 className={PAGE_TITLE}>電子報</h1>
-      <p className="mt-2 text-sm text-fg-sub">
-        只用已採用的報告（目前 {data.adopted_total} 篇），一份給業務、研發、PM、主管。系統不寄信，複製後請自己寄。
-      </p>
+      <h1 className={PAGE_TITLE}>{t("nav.newsletter")}</h1>
+      <p className="mt-2 text-sm text-fg-sub">{t("newsletter.intro", { n: data.adopted_total })}</p>
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
@@ -263,9 +264,9 @@ export default function NewsletterPage() {
           disabled={running || anySaving}
           className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
         >
-          產生四份電子報
+          {t("newsletter.generate_all")}
         </button>
-        <span className="text-xs text-fg-sub tabular-nums">期別：{data.issue_date}</span>
+        <span className="text-xs text-fg-sub tabular-nums">{t("newsletter.issue", { date: data.issue_date })}</span>
       </div>
 
       {confirm !== null && !running && (
@@ -283,17 +284,18 @@ export default function NewsletterPage() {
             if (g.status === "error") {
               return (
                 <li key={r.key} role="alert" className={ALERT_DANGER}>
-                  {r.reader}：失敗：{g.message}
+                  {t("newsletter.gen_failed", { reader: labels.reader(r.reader), message: g.message })}
                 </li>
               );
             }
             return (
               <li key={r.key} className="text-fg" role={g.status === "working" ? "status" : undefined}>
-                {r.reader}：<span>{g.status === "working" ? "產生中…" : "完成"}</span>
+                {t("newsletter.reader_colon", { reader: labels.reader(r.reader) })}
+                <span>{g.status === "working" ? t("newsletter.gen_working") : t("newsletter.gen_done")}</span>
                 {g.status === "ok" &&
-                  g.warnings.map((w, i) => (
+                  warningTexts(g.warnings, g.codes).map((w, i) => (
                     <p key={i} data-testid="gen-warning" className="ml-4 text-xs text-warn">
-                      注意：{w}
+                      {t("newsletter.gen_warning", { text: w })}
                     </p>
                   ))}
               </li>
@@ -302,9 +304,9 @@ export default function NewsletterPage() {
         </ul>
       )}
 
-      <div role="tablist" aria-label="讀者" className="mt-5 flex flex-wrap gap-1 border-b border-line">
+      <div role="tablist" aria-label={t("newsletter.readers")} className="mt-5 flex flex-wrap gap-1 border-b border-line">
         {data.readers.map((r) => {
-          const labels = tabLabels(r, isDirty(r, edits));
+          const tags = tabLabels(r, isDirty(r, edits));
           const on = r.key === active;
           return (
             <button
@@ -336,10 +338,10 @@ export default function NewsletterPage() {
                 on ? "border-line border-b-surface bg-surface font-medium text-fg" : "border-transparent text-fg-sub hover:bg-fg/5"
               }`}
             >
-              {r.title}
-              {labels.map((l) => (
-                <span key={l} className={`ml-1.5 rounded px-1.5 py-0.5 text-xs ${l === "需人工確認" ? CHIP_DANGER : CHIP}`}>
-                  {l}
+              {newsletterTabTitle(r.reader, r.title)}
+              {tags.map((l) => (
+                <span key={l.key} className={`ml-1.5 rounded px-1.5 py-0.5 text-xs ${l.danger ? CHIP_DANGER : CHIP}`}>
+                  {t(l.labelKey)}
                 </span>
               ))}
             </button>
@@ -374,7 +376,7 @@ export default function NewsletterPage() {
 
       {data.excluded.length > 0 && (
         <div className="mt-6">
-          <h2 className="mb-2 text-base font-semibold">未放入的採用報告</h2>
+          <h2 className="mb-2 text-base font-semibold">{t("newsletter.excluded_title")}</h2>
           <ul data-testid="excluded-list" className="space-y-1 text-sm text-fg">
             {data.excluded.map((x, i) => (
               <li key={`${x.id}-${i}`} className="rounded-lg border border-line bg-surface px-3 py-2">
@@ -382,8 +384,8 @@ export default function NewsletterPage() {
                   {x.title}
                 </Link>
                 <span className="ml-2 text-fg-sub">
-                  {x.reason}
-                  {x.reader ? `（讀者：${x.reader}）` : ""}
+                  {excludedReasonText(x)}
+                  {x.reader ? t("newsletter.excluded_reader", { reader: labels.reader(x.reader) }) : ""}
                 </span>
               </li>
             ))}
@@ -395,15 +397,16 @@ export default function NewsletterPage() {
 }
 
 function ConfirmBar({ disabled, onConfirm, onCancel }: { disabled: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const t = useT();
   return (
-    <div role="group" aria-label="確認重新產生" className={`${ALERT_WARN} mt-3`}>
-      <p>{OVERWRITE_WARNING}。要繼續嗎？</p>
+    <div role="group" aria-label={t("newsletter.confirm_group")} className={`${ALERT_WARN} mt-3`}>
+      <p>{t("newsletter.confirm_text")}</p>
       <div className="mt-2 flex gap-2">
         <button type="button" onClick={onConfirm} disabled={disabled} className={`${BTN_STRONG} px-3 py-1 text-sm`}>
-          確定重新產生
+          {t("newsletter.confirm_yes")}
         </button>
         <button type="button" onClick={onCancel} className={`${BTN} px-3 py-1 text-sm`}>
-          取消
+          {t("newsletter.cancel")}
         </button>
       </div>
     </div>
@@ -434,15 +437,16 @@ const BUTTON = `${BTN} px-3 py-1.5 text-sm`;
 
 function ReaderPanel(p: PanelProps) {
   const { r } = p;
+  const t = useT();
   const debounced = useDebounced(p.text, PREVIEW_DEBOUNCE_MS);
   const blocks = useMemo(() => parseNewsletter(debounced), [debounced]);
 
   return (
     <div>
       <div>
-        <h2 className="text-sm font-semibold">放入的報告</h2>
+        <h2 className="text-sm font-semibold">{t("newsletter.planned_title")}</h2>
         {r.planned.length === 0 ? (
-          <p className="mt-1 text-sm text-fg-sub">沒有適合這類讀者的採用報告。</p>
+          <p className="mt-1 text-sm text-fg-sub">{t("newsletter.planned_empty")}</p>
         ) : (
           <ol data-testid="planned-list" className="mt-1 list-decimal space-y-0.5 pl-5 text-sm">
             {r.planned.map((x) => (
@@ -450,7 +454,7 @@ function ReaderPanel(p: PanelProps) {
                 <Link to={`/reports/${x.id}`} target="_blank" rel="noopener noreferrer" className={LINK}>
                   {x.title}
                 </Link>
-                <span className="ml-2 text-fg-sub tabular-nums">（{x.score} 分）</span>
+                <span className="ml-2 text-fg-sub tabular-nums">{t("newsletter.score", { score: x.score })}</span>
               </li>
             ))}
           </ol>
@@ -459,13 +463,13 @@ function ReaderPanel(p: PanelProps) {
 
       {r.draft?.check === "needs_review" && (
         <div data-testid="check-note" className={`${ALERT_DANGER} mt-3`}>
-          <p className="font-medium">需人工確認</p>
-          {r.draft.check_note && <p className="mt-1">{r.draft.check_note}</p>}
+          <p className="font-medium">{t("badge.needs_review")}</p>
+          {r.draft.check_note && <p className="mt-1">{codedText(r.draft.check_note_code, r.draft.check_note_params, r.draft.check_note)}</p>}
         </div>
       )}
       {r.draft?.stale && (
         <div data-testid="stale-note" className={`${ALERT_WARN} mt-3`}>
-          採用的報告有變動，建議重新產生
+          {t("newsletter.stale")}
         </div>
       )}
 
@@ -473,27 +477,27 @@ function ReaderPanel(p: PanelProps) {
         {r.draft && (
           <>
             <button type="button" className={BUTTON} onClick={p.onSave} disabled={!p.dirty || p.save.status === "saving" || p.locked}>
-              {p.save.status === "saving" ? "儲存中…" : "儲存修改"}
+              {p.save.status === "saving" ? t("newsletter.saving") : t("newsletter.save")}
             </button>
             <button type="button" className={BUTTON} onClick={p.onCopy}>
-              複製
+              {t("newsletter.copy")}
             </button>
             <button type="button" className={BUTTON} onClick={() => p.onDownload("html")}>
-              下載 HTML
+              {t("newsletter.download_html")}
             </button>
             <button type="button" className={BUTTON} onClick={() => p.onDownload("md")}>
-              下載 Markdown
+              {t("newsletter.download_md")}
             </button>
           </>
         )}
         <button type="button" className={BUTTON} onClick={p.onRegenerate} disabled={p.busy}>
-          {p.working ? "產生中…" : "重新產生這份"}
+          {p.working ? t("newsletter.generating") : t("newsletter.regenerate_one")}
         </button>
       </div>
 
       {p.save.status === "saved" && (
         <p role="status" className="mt-2 text-sm text-fg">
-          已儲存
+          {t("newsletter.saved")}
         </p>
       )}
       {p.save.status === "error" && (
@@ -503,18 +507,18 @@ function ReaderPanel(p: PanelProps) {
       )}
       {p.copyNotice?.kind === "ok" && (
         <p role="status" className="mt-2 text-sm text-fg">
-          {p.copyNotice.text}
+          {t(p.copyNotice.key)}
         </p>
       )}
       {p.copyNotice?.kind === "error" && (
         <p role="alert" className={`${ALERT_DANGER} mt-2`}>
-          {p.copyNotice.text}
+          {t(p.copyNotice.key)}
         </p>
       )}
 
       {r.draft ? (
         <>
-          <div className="mt-3 flex gap-1 lg:hidden" role="group" aria-label="檢視">
+          <div className="mt-3 flex gap-1 lg:hidden" role="group" aria-label={t("newsletter.view")}>
             {(["edit", "preview"] as const).map((v) => (
               <button
                 key={v}
@@ -523,14 +527,14 @@ function ReaderPanel(p: PanelProps) {
                 onClick={() => p.setMobileView(v)}
                 className={`rounded-md border border-line-strong px-3 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${p.mobileView === v ? SEG_ON : "text-fg hover:bg-fg/5"}`}
               >
-                {v === "edit" ? "編輯" : "預覽"}
+                {v === "edit" ? t("newsletter.view_edit") : t("newsletter.view_preview")}
               </button>
             ))}
           </div>
           <div className="mt-3 grid gap-4 lg:grid-cols-2">
             <div className={`${p.mobileView === "edit" ? "block" : "hidden"} lg:block`}>
               <label htmlFor={`edit-${r.key}`} className="mb-1 block text-xs font-medium text-fg-sub">
-                編輯內容
+                {t("newsletter.edit_label")}
               </label>
               <textarea
                 id={`edit-${r.key}`}
@@ -542,7 +546,7 @@ function ReaderPanel(p: PanelProps) {
               />
             </div>
             <div className={`${p.mobileView === "preview" ? "block" : "hidden"} lg:block`}>
-              <p className="mb-1 text-xs font-medium text-fg-sub">預覽</p>
+              <p className="mb-1 text-xs font-medium text-fg-sub">{t("newsletter.preview_label")}</p>
               <div className="h-[28rem] overflow-auto rounded-md border border-line p-3">
                 <NewsletterPreview blocks={blocks} />
               </div>
@@ -551,7 +555,7 @@ function ReaderPanel(p: PanelProps) {
         </>
       ) : (
         <p className="mt-3 rounded-md border border-dashed border-line-strong p-4 text-sm text-fg-sub">
-          這份還沒有產生。按「重新產生這份」或上面的「產生四份電子報」。
+          {t("newsletter.not_generated")}
         </p>
       )}
     </div>

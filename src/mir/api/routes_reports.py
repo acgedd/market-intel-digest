@@ -34,6 +34,9 @@ from mir.quality import newsletter_eligible
 from mir.review import find_source_sentence, number_places, source_sentence, uncited_numbers
 from mir.settings import SHAREPOINT_SUBFOLDERS
 from mir.summarize import READERS, SNIPPET_LABEL
+from mir.text_codes import (duplicate_reason_code, english_note_code, reader_reason_flag_code,
+                            status_reason_code)
+from mir.warning_list import WarningList
 
 PREVIEW_CHARS = 120
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
@@ -47,16 +50,16 @@ CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"
 
 # ---------- helpers ----------
 
-def json_list(value: str | None, field: str, warnings: list[str]) -> list:
+def json_list(value: str | None, field: str, warnings: WarningList) -> list:
     if not value:
         return []
     try:
         data = json.loads(value)
     except ValueError:
-        warnings.append(f"{field} 格式錯誤，無法讀取")
+        warnings.add("warning.field_unreadable", field=field)
         return []
     if not isinstance(data, list):
-        warnings.append(f"{field} 不是清單，無法讀取")
+        warnings.add("warning.field_not_list", field=field)
         return []
     return data
 
@@ -159,11 +162,11 @@ def omitted_reason(r: Report) -> str:
     return omitted_reason_code(r)[0]
 
 
-def _quote_items(items: list, field: str, value_key: str, warnings: list[str]) -> list[dict]:
+def _quote_items(items: list, field: str, value_key: str, warnings: WarningList) -> list[dict]:
     """cited_numbers / key_numbers with each quote clipped like a source sentence."""
     readable = [x for x in items if isinstance(x, dict) and short_value(x, value_key)]
     if len(readable) != len(items):                    # text that cannot be limited is not returned
-        warnings.append(f"{field} 有無法讀取的項目，沒有顯示")
+        warnings.add("warning.items_unreadable", field=field)
     out = []
     for x in readable:
         quote = x.get("quote")
@@ -276,7 +279,7 @@ def number_evidence(r: Report, cited: list,
 ENGLISH_NOTE_MAX_CHARS = 500
 
 
-def english_item(r: Report, warnings: list[str]) -> dict | None:
+def english_item(r: Report, warnings: WarningList) -> dict | None:
     """The saved English version, or None when there is none yet."""
     if not r.summary_en:
         return None
@@ -288,13 +291,15 @@ def english_item(r: Report, warnings: list[str]) -> dict | None:
         "readers": [{"reader": x.get("reader"), "reason": x.get("reason")} for x in readers],
         "check": r.summary_en_check,
         "check_note": None if note is None else note[:ENGLISH_NOTE_MAX_CHARS],
+        "check_note_code": english_note_code(note)[0],
+        "check_note_params": english_note_code(note)[1],
         "generated_at": iso_utc(r.summary_en_at),
         "prompt_version": r.summary_en_prompt_version,
     }
 
 
 def detail_item(r: Report) -> dict:
-    warnings: list[str] = []
+    warnings = WarningList()
     cited = json_list(r.cited_numbers, "cited_numbers", warnings)
     key_points = json_list(r.key_points, "key_points", warnings)
     readers = json_list(r.readers, "readers", warnings)
@@ -313,6 +318,8 @@ def detail_item(r: Report) -> dict:
         "cited_numbers": cited_shown,
         "readers": readers,
         "reader_reason_flag": r.reader_reason_flag,
+        "reader_reason_flag_code": reader_reason_flag_code(r.reader_reason_flag)[0],
+        "reader_reason_flag_params": reader_reason_flag_code(r.reader_reason_flag)[1],
         "relevance_reason": r.relevance_reason,
         "filter_basis": r.filter_basis,
         "summary_basis": r.summary_basis,
@@ -322,11 +329,15 @@ def detail_item(r: Report) -> dict:
         "summary_check_note_params": note_code(r.summary_check_note)[1],
         "category_note": r.category_note,
         "duplicate_reason": r.duplicate_reason,
+        "duplicate_reason_code": duplicate_reason_code(r.duplicate_reason)[0],
+        "duplicate_reason_params": duplicate_reason_code(r.duplicate_reason)[1],
         "date_status": r.date_status,
         "extract_status": r.extract_status,
         "extract_error": r.extract_error,
         "final_url": r.final_url,
         "status_reason": r.status_reason,
+        "status_reason_code": status_reason_code(r.status_reason)[0],
+        "status_reason_params": status_reason_code(r.status_reason)[1],
         "summarized_at": iso_utc(r.summarized_at),
         "summary_prompt_version": r.summary_prompt_version,
         "filter_prompt_version": r.filter_prompt_version,
@@ -334,7 +345,8 @@ def detail_item(r: Report) -> dict:
     item["number_evidence"] = evidence
     item["english"] = english_item(r, warnings)      # saved English version (routes_english), or None
     item["english_available"] = r.status == STATUS_SUMMARIZED and bool(r.summary)
-    item["warnings"] = warnings
+    item["warnings"] = list(warnings)
+    item["warning_codes"] = warnings.codes
     return item
 
 

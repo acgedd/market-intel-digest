@@ -14,6 +14,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -82,6 +83,13 @@ class NoSlashRedirect:
             if path != "/" and path.endswith("/") and (self.pages or path.startswith("/api/")):
                 return await JSONResponse({"detail": "Not Found", "code": NOT_FOUND}, status_code=404)(scope, receive, send)
         await self.app(scope, receive, send)
+
+
+def _status_phrase(status_code: int) -> str:
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Error"
 
 
 def _validation_message(exc: RequestValidationError) -> str:
@@ -173,7 +181,9 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
         if isinstance(exc, ApiError):
             body = error_body(exc.detail, exc.code, exc.params)
         else:
-            body = error_body(str(exc.detail), code_for_status(exc.status_code))
+            # a detail that is not text (a list or an object some library raised) is never echoed: the status phrase instead
+            detail = exc.detail if isinstance(exc.detail, str) else _status_phrase(exc.status_code)
+            body = error_body(detail, code_for_status(exc.status_code))
         return JSONResponse({**body}, status_code=exc.status_code, headers=headers)     # body: detail, code, params
 
     @app.exception_handler(AuthStoreBusy)
