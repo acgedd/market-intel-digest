@@ -28,6 +28,7 @@
 - s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成並部署到 Agent37，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`；真實 AI 實測證據：`docs/evidence/s20_realtest_20261205.md`
 - UI 深色改版（設計文件 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；驗收例子 `docs/features/ui_curate.feature` UC-01–14；設計文件第 14 節是完成紀錄）：2026-12-06 使用者驗收通過、合進 main、部署到 Agent37
 - 公開網址 CSP 被代理換掉的修正（2026-12-06，驗收例子 C-01–C-08，檔頭有資安審查的提醒）：`docs/features/csp_proxy.feature`；2026-12-06 部署到 Agent37（commit `4e54b17`）
+- 動態設計 motion（2026-12-07 完成並部署到 Agent37；使用者把計畫、實作、部署交給 Claude）：設計文件 `docs/superpowers/specs/2026-12-06-motion-design.md`；驗收例子 `docs/features/motion.feature`（M-01–M-16）
 - 介面中英切換 i18n（2026-12-06 使用者驗收、部署到 Agent37，commit `65776f3`；L-14 英文字體等使用者選）：計畫 `docs/planning/i18n_plan.md`（介面合約、名詞對照表）；驗收例子 `docs/features/i18n.feature`（L-01–L-15）
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
@@ -91,6 +92,15 @@
 - 不符合篩選的卡片淡化 85%（`FADED`）；75% 時鼠尾草綠、暖沙標籤對比低於 4.5。
 - 字型：`@fontsource/noto-sans-tc` 只載 500、600；只打包 woff2，不內嵌成 `data:`（`web/fontWoff2Only.ts` 的 Vite 外掛與 `assetsInlineLimit`）；字型檔長期快取。
 - 窄於 768px 時側欄選單預設收起（手機寬度不出現橫向捲軸）。
+
+## 動態（motion，使用者 2026-12-06 決定；套件 motion.dev 的 `motion`）
+
+- 每個成功的動作同時有原地的勾（`SavedTick`）和右下角通知（`useToasts().success(kind)`，窄於 768px 在頁首下方置中）；同一種成功在通知還在時合併計數（「已採用 3 篇」），3 秒後消失、滑鼠停著暫停。失敗不跳通知。新的成功動作要接上兩者，通知文字放 i18n 的 `toast.*`（單次與 `_n` 兩個 key）。
+- 時間只用 `lib/motion.ts` 的 `DUR`（0.15／0.2／0.25 秒）與 `EASE_OUT`；簡單淡入用 CSS `animate-fade-in`（`FADE_IN`）。元件只用 `m.*`（`LazyMotion strict`），不用 `motion.*`。
+- 減少動態：`MotionConfig reducedMotion="user"`；進場起點一律經 `useStart()`（去掉位移，避免第一格跳動）。
+- CSP：不用 `AnimatePresence mode="popLayout"`、AnimateView（會插 `<style>`；`motion.test.ts` 擋）。
+- 通知是不可聚焦的 `div`，不是按鈕（按鈕名「已採用」會撞到每個「採用」按鈕的查詢）；通知只重複畫面上已有的資訊。
+- 挑選頁卡片的依序淡入在外層包裝，卡片本身的 `FADED` 不能被行內透明度蓋掉。
 - 改 UI 的流程：先做並排樣張給使用者用眼睛挑，Claude 自己多加的改動要標出來；不整套照搬設計 skill 或別人 prompt 的輸出（使用者稱 ui-ux-pro-max 的版本為「ai slop」）。
 
 ## 技術選擇
