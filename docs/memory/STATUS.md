@@ -1,6 +1,6 @@
 # 目前進度
 
-最後更新：2026-12-06 上午（UI 深色改版程式完成，在 `feat/ui-dark`，等使用者目視驗收；見「下次從這裡接」）
+最後更新：2026-12-06 中午（UI 深色改版完成：驗收、加「已採用 N」、合進 main、push、部署 Agent37；見「下次從這裡接」）
 
 ## 下次從這裡接（2026-12-06 上午）
 
@@ -15,7 +15,21 @@
   - 完成紀錄寫在設計文件第 14 節（對比表、大小、UC 對照表）。最後一次：Vitest 624、build、tsc 0 錯誤、e2e 89 過 1 跳過。
   - `verify_deploy_bundle.py --browser` 615 項全部通過（commit `14330a6`，包 5.09 MB）。
   - 使用者同意後 main fast-forward 到 `14330a6`（main 上未 commit 的指路幾行照計畫丟掉）。
-  - 下一步（每步先問）：push → 部署 Agent37（`-CodeOnly`，不用 migrate）→ 清理 worker worktree。
+  - push：GitHub main `b8f845b..ac0d420`。
+  - 部署 Agent37（使用者同意、說不用再問；Claude 經 SSH 照第 11 節做，2026-12-06 12:55 台灣時間）：
+    - `-CodeOnly -KeywordsPath` 打包 commit `ac0d420`（5.1 MB，md5 `8fc52e79…e808`），上傳後 md5 相同、包內沒有資料庫；舊包改名 `~/mir-update-5050a3d.tar.gz`。
+    - 確認沒有蒐集在跑；停止伺服器；備份 `~/mir-db-backups/mir-20261206-045516.db`（integrity ok，reports 1051、activity_log 5375）。
+    - 換程式（舊版 `~/mir-old`，前一個改名 `mir-old-20261205-143032`）；migrate 顯示已是最新；啟動 PID 1367。
+    - 檢查：公開網址 health、`/login`、`/curate`、`/upload`、`/settings` 200；未登入的 API 401；`/.env`、`/docs` 404；字型 216 個 woff2 可下載（`font/woff2`）、沒有 woff；只有 1 個伺服器；server.log 沒有錯誤、沒有 key；`.env` 的 `MIR_SCHEDULER=true`、`MIR_KEYWORDS` 都還在。
+    - 部署時的小插曲：Claude 在停止那段前面多加了 `set -e`，文件那段的 `grep` 找不到程式時回傳 1，整段無聲結束（伺服器已停、pid 檔沒刪）；拿掉 `set -e` 照原樣重跑就好。文件本身沒問題。
+  - 新發現（還沒處理，等使用者決定）：公開網址回應的 `Content-Security-Policy` 被 Agent37 代理換成 `frame-ancestors *`（伺服器本機 8000 的回應是程式自己的完整 CSP，含 `font-src 'self'`、`frame-ancestors 'none'`）。所以對外 CSP 沒有生效，也沒有防被嵌入。功能正常；應該是第一次上線就這樣。
+  - 伺服器備份照舊保留：`~/mir-db-backups/`、`~/mir-old`、`~/mir-old-*`、`~/mir-backup-20261129-035103*`、`~/mir-update-*.tar.gz`。
+- 下一步：
+  1. 使用者在 Safari 開公開網址看一次深色畫面與「已採用 N」。
+  2. 2026-12-07 週一 03:00 第一次正式排程：跑完看設定頁「最近執行」。
+  3. 決定 CSP 被代理換掉的問題要不要處理（例如問 Agent37 能不能保留程式的 CSP，或改用 `<meta>` CSP，`<meta>` 不能設 frame-ancestors）。
+  4. B「已用於電子報」：照 AI x BDD 先寫例子給使用者看（約 1 天，不花 AI 費用）。
+  5. 清理 worker worktree（先問）。
 - （舊）等使用者：用眼睛驗收新畫面。
   - 本機看法：後端用 worktree 的程式、暫存資料庫複本 `$env:TEMP\mir-ui-review.db`（mir.db 的複本，11/25 的舊資料，沒有上傳與電子報草稿），前端 `cd .claude\worktrees\mgr-ui\web; npm run dev`，開 http://127.0.0.1:5173/login。
   - 後端啟動指令見 CLAUDE.md「常用指令」那三行註解：worktree 沒有 `.env`，只把 4 個登入欄位讀進來，不載入 AI／搜尋 key，不會花錢。
