@@ -27,7 +27,7 @@
 - s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
 - s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成並部署到 Agent37，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`；真實 AI 實測證據：`docs/evidence/s20_realtest_20261205.md`
 - UI 深色改版（設計文件 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；驗收例子 `docs/features/ui_curate.feature` UC-01–14；設計文件第 14 節是完成紀錄）：2026-12-06 使用者驗收通過、合進 main、部署到 Agent37
-- 公開網址 CSP 被代理換掉的修正（2026-12-06，驗收例子 C-01–C-08，檔頭有資安審查的提醒）：`docs/features/csp_proxy.feature`；已 push，還沒部署
+- 公開網址 CSP 被代理換掉的修正（2026-12-06，驗收例子 C-01–C-08，檔頭有資安審查的提醒）：`docs/features/csp_proxy.feature`；2026-12-06 部署到 Agent37（commit `4e54b17`）
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
