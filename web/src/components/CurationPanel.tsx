@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { translate, useT, type MessageKey } from "../lib/i18n";
 import { useNotices } from "../lib/notices";
 import type { Curation, CurationHistoryRow, ReportCuration } from "../lib/types";
 import { ALERT_DANGER, BTN, CARD } from "../lib/ui";
 import { CurationControls } from "./CurationControls";
 
-/** The 挑選與歸類 section of the report detail page: the controls plus the change history. */
+/** The Review & Classify section of the report detail page: the controls plus the change history. */
 
-const FIELD_LABEL: Record<string, string> = { decision: "決定", library: "文件庫", category: "子資料夾" };
-const DECISION_LABEL: Record<string, string> = { adopted: "採用", rejected: "不採用", undecided: "未決定" };
+const FIELD_LABEL: Record<string, MessageKey> = {
+  decision: "curate.decision",
+  library: "curate.library",
+  category: "curate.subfolder",
+};
+const DECISION_LABEL: Record<string, MessageKey> = {
+  adopted: "curate.decision_adopt",
+  rejected: "curate.decision_reject",
+  undecided: "curate.decision_undecided",
+};
 
-/** null means "no value": 未決定 for the decision, 自動 for the other two fields. */
+/** null means "no value": Undecided for the decision, Auto for the other two fields (in the language chosen now). */
 export function historyValue(field: string, value: string | null): string {
-  if (field === "decision") return value === null ? "未決定" : (DECISION_LABEL[value] ?? value);
-  return value === null ? "自動" : value;
+  if (field === "decision") {
+    if (value === null) return translate("curate.decision_undecided");
+    const key = DECISION_LABEL[value];
+    return key ? translate(key) : value;
+  }
+  return value === null ? translate("curate.auto") : value;
 }
 
 type Load =
@@ -23,6 +36,7 @@ type Load =
   | { status: "error"; message: string };
 
 export function CurationPanel({ reportId, reportStatus }: { reportId: number; reportStatus: string | null }) {
+  const t = useT();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [reload, setReload] = useState(0);
   const { pushError } = useNotices();
@@ -49,7 +63,7 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
             setLoad((s) => (s.status === "ok" ? { ...s, historyError: true } : s));
             return;
           }
-          const message = err instanceof ApiError ? err.message : "發生未預期的錯誤";
+          const message = err instanceof ApiError ? err.message : translate("curate.unexpected");
           console.error("[curation]", reportId, "load failed", message);
           setLoad({ status: "error", message });
         });
@@ -78,23 +92,23 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
   return (
     <section className="mt-6" data-testid="curation-panel" aria-labelledby="curation-heading">
       <h2 id="curation-heading" className="mb-2 text-base font-semibold">
-        挑選與歸類
+        {t("nav.curate")}
       </h2>
       <div className={CARD}>
         {load.status === "loading" && (
           <p role="status" className="text-sm text-fg-sub">
-            挑選與歸類載入中…
+            {t("curate.panel_loading")}
           </p>
         )}
         {load.status === "error" && (
           <div role="alert" className={ALERT_DANGER}>
-            <p>挑選與歸類載入失敗：{load.message}</p>
+            <p>{t("curate.panel_load_failed", { message: load.message })}</p>
             <button
               type="button"
               onClick={() => setReload((n) => n + 1)}
               className={`${BTN} mt-2 px-3 py-1`}
             >
-              重試
+              {t("common.retry")}
             </button>
           </div>
         )}
@@ -117,34 +131,35 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
 }
 
 function History({ rows, refreshFailed }: { rows: CurationHistoryRow[]; refreshFailed: boolean }) {
+  const t = useT();
   return (
     <div className="mt-4 border-t border-line pt-3">
       {/* outside <details>: it must be seen while the history is closed */}
       {refreshFailed && (
         <p role="status" className="mb-2 text-sm text-warn">
-          已儲存，但修改紀錄沒有更新，請重新整理頁面。
+          {t("curate.history_stale")}
         </p>
       )}
       <details data-testid="curation-history">
-        <summary className="cursor-pointer text-sm text-fg">修改紀錄（{rows.length}）</summary>
+        <summary className="cursor-pointer text-sm text-fg">{t("curate.history_title", { n: rows.length })}</summary>
         {rows.length === 0 ? (
-          <p className="mt-2 text-sm text-fg-sub">還沒有修改紀錄。</p>
+          <p className="mt-2 text-sm text-fg-sub">{t("curate.history_empty")}</p>
         ) : (
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[520px] text-left text-sm">
               <thead className="text-xs text-fg-sub">
                 <tr>
-                  <th className="px-2 py-1 font-medium">時間</th>
-                  <th className="px-2 py-1 font-medium">欄位</th>
-                  <th className="px-2 py-1 font-medium">修改</th>
-                  <th className="px-2 py-1 font-medium">帳號</th>
+                  <th className="px-2 py-1 font-medium">{t("curate.history_time")}</th>
+                  <th className="px-2 py-1 font-medium">{t("curate.history_field")}</th>
+                  <th className="px-2 py-1 font-medium">{t("curate.history_change")}</th>
+                  <th className="px-2 py-1 font-medium">{t("curate.history_user")}</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((h, i) => (
                   <tr key={i} data-testid="history-row" className="border-t border-line">
                     <td className="whitespace-nowrap px-2 py-1 tabular-nums">{formatDateTime(h.changed_at)}</td>
-                    <td className="px-2 py-1">{FIELD_LABEL[h.field] ?? h.field}</td>
+                    <td className="px-2 py-1">{FIELD_LABEL[h.field] ? t(FIELD_LABEL[h.field]) : h.field}</td>
                     <td className="px-2 py-1">
                       {historyValue(h.field, h.old_value)} → {historyValue(h.field, h.new_value)}
                     </td>

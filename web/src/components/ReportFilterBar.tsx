@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { DECISIONS, DECISION_LABELS, LIBRARIES, type CurateExtras } from "../lib/curateFilters";
+import { DECISIONS, DECISION_LABEL_KEYS, LIBRARIES, type CurateExtras } from "../lib/curateFilters";
+import { useT } from "../lib/i18n";
 import {
   CATEGORIES,
   READERS,
@@ -12,6 +13,7 @@ import {
 } from "../lib/reportFilters";
 import type { Decision, FilterOptions, Library } from "../lib/types";
 import { ALERT_WARN, BTN, FOCUS_RING, INPUT, LINK } from "../lib/ui";
+import { useValueLabels } from "../lib/valueLabels";
 
 const SELECT = `${INPUT} px-2 py-1.5 text-sm`;
 
@@ -22,15 +24,15 @@ interface Props {
   onChange: (change: Partial<ReportFilters & CurateExtras>) => void;
   onClear: () => void;
   /**
-   * The 挑選與歸類 page: also show 決定 and 文件庫 (the page keeps them in `filters.decision` and
+   * The Review & Classify page: also show Decision and Library (the page keeps them in `filters.decision` and
    * `filters.library`). Left out, the bar has only the base filters of reportFilters.ts.
    */
   curate?: boolean;
-  /** Label of the category filter (the curation page calls it 子資料夾). */
+  /** Label of the category filter (the curation page calls it Subfolder). Default: Category. */
   categoryLabel?: string;
 }
 
-/** The filter bar of 「挑選與歸類」 (`curate`); without `curate` it shows only the base filters. */
+/** The filter bar of Review & Classify (`curate`); without `curate` it shows only the base filters. */
 export function ReportFilterBar({
   filters,
   options,
@@ -38,8 +40,10 @@ export function ReportFilterBar({
   onChange,
   onClear,
   curate = false,
-  categoryLabel = "類別",
+  categoryLabel,
 }: Props) {
+  const t = useT();
+  const labels = useValueLabels();
   const [sourceText, setSourceText] = useState(filters.source ?? "");
   const [sourceError, setSourceError] = useState(false);
   useEffect(() => {
@@ -62,7 +66,7 @@ export function ReportFilterBar({
   const categories = (options?.categories.length ? options.categories : [...CATEGORIES]) as string[];
 
   return (
-    <div className="mt-4 rounded-xl border border-line bg-surface p-4" aria-label="篩選" role="group">
+    <div className="mt-4 rounded-xl border border-line bg-surface p-4" aria-label={t("curate.filter")} role="group">
       {warning && (
         <p role="status" className={`${ALERT_WARN} mb-3`}>
           {warning}
@@ -70,7 +74,7 @@ export function ReportFilterBar({
       )}
       <div className="flex flex-wrap items-end gap-4">
         <fieldset className="flex items-center gap-3">
-          <legend className="mb-1 text-xs font-medium text-fg-sub">相關度</legend>
+          <legend className="mb-1 text-xs font-medium text-fg-sub">{t("curate.filter_relevance")}</legend>
           {RELEVANCE_LEVELS.map((level) => {
             const checked = filters.relevance !== "any" && filters.relevance.includes(level);
             return (
@@ -82,25 +86,25 @@ export function ReportFilterBar({
                   type="checkbox"
                   autoComplete="off"
                   className="accent-fg"
-                  aria-label={`相關度：${level}`}
+                  aria-label={t("curate.filter_relevance_option", { level: labels.relevance(level) })}
                   checked={checked}
                   onChange={() => onChange({ relevance: toggleRelevance(filters.relevance, level) })}
                 />
-                {level}
+                {labels.relevance(level)}
               </label>
             );
           })}
-          {filters.relevance === "any" && <span className="text-xs text-fg-sub">不限（含未篩選）</span>}
+          {filters.relevance === "any" && <span className="text-xs text-fg-sub">{t("curate.filter_any_relevance")}</span>}
         </fieldset>
 
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          主題
+          {t("curate.filter_topic")}
           <select
             className={SELECT}
             value={filters.topic ?? ""}
             onChange={(e) => onChange({ topic: e.target.value || null })}
           >
-            <option value="">全部主題</option>
+            <option value="">{t("curate.filter_all_topics")}</option>
             {filters.topic && !topics.some((t) => t.id === filters.topic) && (
               <option value={filters.topic}>{filters.topic}</option>
             )}
@@ -113,54 +117,54 @@ export function ReportFilterBar({
         </label>
 
         <form onSubmit={applySource} className="flex flex-col text-xs font-medium text-fg-sub">
-          <label htmlFor="source-filter">來源網域</label>
+          <label htmlFor="source-filter">{t("curate.filter_source")}</label>
           <div className="flex gap-1">
             <input
               id="source-filter"
               list="source-options"
               value={sourceText}
-              placeholder="例如 example.com"
+              placeholder={t("curate.filter_source_placeholder")}
               onChange={(e) => setSourceText(e.target.value)}
               onBlur={() => applySource()}
               aria-invalid={sourceError}
               className={`${SELECT} w-48`}
             />
             <button type="submit" className={`${BTN} px-2 text-sm`}>
-              套用
+              {t("curate.filter_apply")}
             </button>
           </div>
           <datalist id="source-options">
             {(options?.sources ?? []).map((s) => (
-              <option key={s.domain} value={s.domain}>{`${s.count} 篇`}</option>
+              <option key={s.domain} value={s.domain}>{t("curate.filter_source_count", { count: s.count })}</option>
             ))}
           </datalist>
-          {sourceError && <span className="mt-1 text-danger">來源網域格式不對</span>}
+          {sourceError && <span className="mt-1 text-danger">{t("curate.filter_source_invalid")}</span>}
         </form>
 
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          主要讀者
+          {t("curate.filter_primary_reader")}
           <select
             className={SELECT}
             value={filters.reader ?? ""}
             onChange={(e) => onChange({ reader: (e.target.value || null) as ReaderName | null })}
           >
-            <option value="">全部</option>
+            <option value="">{t("curate.filter_all")}</option>
             {READERS.map((r) => (
               <option key={r} value={r}>
-                {r}
+                {labels.reader(r)}
               </option>
             ))}
           </select>
         </label>
 
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          {categoryLabel}
+          {categoryLabel ?? t("curate.filter_category")}
           <select
             className={SELECT}
             value={filters.category ?? ""}
             onChange={(e) => onChange({ category: (e.target.value || null) as CategoryName | null })}
           >
-            <option value="">全部</option>
+            <option value="">{t("curate.filter_all")}</option>
             {categories.map((c) => (
               <option key={c} value={c}>
                 {c}
@@ -172,28 +176,28 @@ export function ReportFilterBar({
         {curate && (
           <>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              決定
+              {t("curate.filter_decision")}
               <select
                 className={SELECT}
                 value={filters.decision ?? ""}
                 onChange={(e) => onChange({ decision: (e.target.value || null) as Decision | null })}
               >
-                <option value="">全部</option>
+                <option value="">{t("curate.filter_all")}</option>
                 {DECISIONS.map((d) => (
                   <option key={d} value={d}>
-                    {DECISION_LABELS[d]}
+                    {t(DECISION_LABEL_KEYS[d])}
                   </option>
                 ))}
               </select>
             </label>
             <label className="flex flex-col text-xs font-medium text-fg-sub">
-              文件庫
+              {t("curate.filter_library")}
               <select
                 className={SELECT}
                 value={filters.library ?? ""}
                 onChange={(e) => onChange({ library: (e.target.value || null) as Library | null })}
               >
-                <option value="">全部</option>
+                <option value="">{t("curate.filter_all")}</option>
                 {LIBRARIES.map((l) => (
                   <option key={l} value={l}>
                     {l}
@@ -205,18 +209,18 @@ export function ReportFilterBar({
         )}
 
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          日期依據
+          {t("curate.filter_date_basis")}
           <select
             className={SELECT}
             value={filters.dateField}
             onChange={(e) => onChange({ dateField: e.target.value === "found" ? "found" : "published" })}
           >
-            <option value="published">發布日期</option>
-            <option value="found">找到日期</option>
+            <option value="published">{t("curate.filter_published")}</option>
+            <option value="found">{t("curate.filter_found")}</option>
           </select>
         </label>
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          從
+          {t("curate.filter_from")}
           <input
             type="date"
             className={SELECT}
@@ -225,7 +229,7 @@ export function ReportFilterBar({
           />
         </label>
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          到
+          {t("curate.filter_to")}
           <input
             type="date"
             className={SELECT}
@@ -235,15 +239,15 @@ export function ReportFilterBar({
         </label>
 
         <label className="flex flex-col text-xs font-medium text-fg-sub">
-          摘要
+          {t("curate.filter_summary")}
           <select
             className={SELECT}
             value={filters.summarized ?? ""}
             onChange={(e) => onChange({ summarized: (e.target.value || null) as "yes" | "no" | null })}
           >
-            <option value="">全部</option>
-            <option value="yes">已摘要</option>
-            <option value="no">未摘要</option>
+            <option value="">{t("curate.filter_all")}</option>
+            <option value="yes">{t("curate.filter_summarized")}</option>
+            <option value="no">{t("curate.filter_not_summarized")}</option>
           </select>
         </label>
       </div>
@@ -257,10 +261,10 @@ export function ReportFilterBar({
             checked={filters.hidden}
             onChange={(e) => onChange({ hidden: e.target.checked })}
           />
-          也顯示排除、近似重複、內容不足
+          {t("curate.filter_hidden")}
         </label>
         <button type="button" onClick={onClear} className={`${LINK} text-sm ${FOCUS_RING}`}>
-          清除篩選
+          {t("curate.clear_filters")}
         </button>
       </div>
     </div>
