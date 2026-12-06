@@ -22,8 +22,11 @@ async function step(name, run) {
     problems.push(`${name}: ${error.name}: ${error.message}`);
   }
 }
+// i18n (docs/planning/i18n_plan.md 3.4): a fresh browser starts in English (D1). These checks match the Chinese
+// interface, so every context starts in zh-Hant; one step at the end checks the English interface under the CSP.
+const zhState = { cookies: [], origins: [{ origin: base, localStorage: [{ name: "mir.lang", value: "zh-Hant" }] }] };
 try {
-  const page = await browser.newPage();
+  const page = await (await browser.newContext({ storageState: zhState })).newPage();
   await page.exposeFunction("reportViolation", (text) => problems.push(`CSP: ${text}`));
   await page.addInitScript(() => {
     document.addEventListener("securitypolicyviolation", (e) =>
@@ -65,7 +68,7 @@ try {
   await step("C-04 the proxy swaps the CSP header for frame-ancestors *: the page still enforces its own CSP", async () => {
     // docs/features/csp_proxy.feature C-04. The public proxy (Agent37) answers pages with only
     // "Content-Security-Policy: frame-ancestors *"; here the browser rewrites every page response the same way.
-    const context = await browser.newContext();
+    const context = await browser.newContext({ storageState: zhState });
     const proxied = await context.newPage();
     const blocked = []; // violations this step causes on purpose (the injected scripts below)
     let expectViolations = false;
@@ -122,6 +125,33 @@ try {
     if (!inlineBlocked || !outsideBlocked)
       problems.push(`C-04：插入的程式沒有全部被 script-src 擋下（行內 ${inlineBlocked}、外站 ${outsideBlocked}；看到：${blocked.join("；") || "沒有任何違規"}）`);
     else console.log("  C-04：插入的行內程式與外站程式都被網頁的 CSP 擋下");
+    await context.close();
+  });
+
+  await step("L-03 a fresh browser gets the English interface, and it works under the CSP", async () => {
+    const context = await browser.newContext(); // nothing stored: English (D1)
+    const en = await context.newPage();
+    await en.exposeFunction("reportViolation", (text) => problems.push(`CSP (English): ${text}`));
+    await en.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (e) =>
+        window.reportViolation(`${e.violatedDirective} ${e.blockedURI}`));
+    });
+    en.on("pageerror", (error) => problems.push(`page error (English): ${error.message}`));
+    en.on("console", (m) => {
+      if (m.type() === "error" && !m.text().includes("401")) problems.push(`console (English): ${m.text()}`);
+    });
+    await en.goto(`${base}/curate`);
+    await en.waitForURL(/\/login/);
+    await en.locator('input[autocomplete="username"]').fill(user);
+    await en.locator('input[autocomplete="current-password"]').fill(password);
+    await en.locator('button[type="submit"]').click();
+    await en.waitForURL(`${base}/curate`);
+    await en.getByRole("heading", { name: "Review & Classify" }).waitFor();
+    await en.goto(`${base}/activity`);
+    await en.getByText("Connected", { exact: false }).first().waitFor();
+    const lang = await en.evaluate(() => document.documentElement.lang);
+    if (lang !== "en") problems.push(`L-03：英文介面的 <html lang> 是 ${lang}，不是 en`);
+    console.log("  L-03：新瀏覽器是英文介面，挑選頁與即時動態在 CSP 下照常");
     await context.close();
   });
 } catch (error) {
