@@ -5,7 +5,7 @@ import LanguageSwitch from "../components/LanguageSwitch";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { backendText, translate, useT, type MessageKey, type TFunction } from "../lib/i18n";
+import { backendText, translate, useLang, useT, type MessageKey, type TFunction } from "../lib/i18n";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type {
@@ -134,6 +134,7 @@ const BUTTON = `${BTN} px-3 py-1.5 text-sm`;
 
 export default function SettingsPage() {
   const t = useT();
+  const [lang] = useLang();
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   /** null = nothing edited: the form shows what the server has. */
   const [draft, setDraft] = useState<Form | null>(null);
@@ -323,10 +324,13 @@ export default function SettingsPage() {
       ? t("settings.next_no_scheduler")
       : t("settings.next_at", { time: formatDateTime(data.next_run_at) });
 
+  // Chinese: the backend's own text as before. English: a page-only sentence (the code's text is the save error's).
   const topicsError = data.topics_error
-    ? t("settings.topics_error", {
-        message: backendText(data.topics_error_code ?? null, data.topics_error_params ?? null, data.topics_error) ?? data.topics_error,
-      })
+    ? lang === "zh-Hant"
+      ? t("settings.topics_error", {
+          message: backendText(data.topics_error_code ?? null, data.topics_error_params ?? null, data.topics_error) ?? data.topics_error,
+        })
+      : t("settings.topics_load_error")
     : null;
 
   return (

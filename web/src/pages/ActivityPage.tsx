@@ -7,7 +7,7 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { activityReason } from "../lib/activityText";
 import { formatCost, formatDateTime, formatInt, formatTime } from "../lib/format";
-import { translate, useT, type MessageKey } from "../lib/i18n";
+import { translate, useLang, useT, type MessageKey } from "../lib/i18n";
 import { stepName } from "../lib/steps";
 import type { ActivityPage as ActivityPageData, ActivityRow, RunSummary, SettingsBudget, SettingsState } from "../lib/types";
 import { BudgetBanner } from "../components/BudgetBanner";
@@ -323,8 +323,9 @@ export default function ActivityPage() {
 
 function ActivityItem({ row }: { row: ActivityRow }) {
   const t = useT();
+  const [lang] = useLang();
   const isError = row.status === "error";
-  const reason = activityReason(row);
+  const reason = activityReason(row, lang);
   const tokens =
     row.input_tokens !== null || row.output_tokens !== null
       ? t("activity.tokens", { input: formatInt(row.input_tokens), output: formatInt(row.output_tokens) }) +
