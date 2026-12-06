@@ -24,10 +24,21 @@ export function storeLang(lang: Lang | null | string): void {
 
 /** Everything a person can read on the page: visible text plus the text attributes a screen reader or hover shows. */
 export function uiText(root: ParentNode = document.body): string {
-  const parts: string[] = [(root as HTMLElement).textContent ?? ""];
+  let text = (root as HTMLElement).textContent ?? "";
+  // Two things on the page are not the app's interface text and are left out of the "no Chinese" check:
+  // 1. the test probe of renderApp (data-testid="where") prints the raw address, which may hold 低 or 研發 on purpose;
+  // 2. the language option named 「中文」: by contract its name is the same in both languages (i18n_plan.md 3.4).
+  const skipped = [
+    ...Array.from(root.querySelectorAll('[data-testid="where"]')),
+    ...Array.from(root.querySelectorAll('[role="radio"]')).filter((el) => (el.textContent ?? "").trim() === "中文"),
+  ];
+  for (const el of skipped) text = text.replace(el.textContent ?? "", "");
+  const parts: string[] = [text];
   for (const el of Array.from(root.querySelectorAll("[aria-label],[title],[placeholder],[alt]"))) {
+    if (skipped.some((s) => s.contains(el))) continue;
     for (const attr of ["aria-label", "title", "placeholder", "alt"]) {
       const v = el.getAttribute(attr);
+      if (v === "中文" && (el as HTMLElement).getAttribute("role") === "radio") continue;
       if (v) parts.push(v);
     }
   }
@@ -39,7 +50,10 @@ export function uiText(root: ParentNode = document.body): string {
 
 /** The first line of `text` that has a CJK character (for a readable failure message), or null. */
 export function firstCjkLine(text: string): string | null {
-  return text.split("\n").find((l) => CJK.test(l))?.slice(0, 200) ?? null;
+  const line = text.split("\n").find((l) => CJK.test(l));
+  if (line === undefined) return null;
+  const at = line.search(CJK);
+  return `...${line.slice(Math.max(0, at - 40), at + 40)}...`;     // the text around the first Chinese character
 }
 
 export function quiet(): void {
@@ -120,16 +134,21 @@ export function detailFixture(omittedCode: string | null = "omitted.see_source")
     english: null,
     english_available: true,
   });
-  const gone = { source_sentence: null, ai_quote: null, found: true, omitted: true };
+  // All three rows are written out in ASCII: the base sample's evidence has Chinese source sentences (that is data, but it
+  // would make the "no Chinese in the English interface" check meaningless). Only omitted_reason is Chinese, on purpose:
+  // it is the backend's old text that the code replaces.
+  const summaryText = "The market reached 12.5 billion dollars, growing 8.2% a year.";
+  const row = { cited_by_ai: false, ai_quote: null, source_sentence: null, found: false, omitted: false, omitted_reason: null, omitted_code: null };
   return {
     ...base,
     number_evidence: [
-      { ...base.number_evidence[0], places: [{ field: "Summary", text: "The market reached 12.5 billion dollars, growing 8.2% a year." }] },
-      { ...base.number_evidence[1], places: [{ field: "Summary", text: "The market reached 12.5 billion dollars, growing 8.2% a year." }] },
+      { ...row, number: "12.5", cited_by_ai: true, ai_quote: "market reached 12.5 billion dollars", source_sentence: "The market reached 12.5 billion dollars.", found: true, places: [{ field: "Summary", text: summaryText }] },
+      { ...row, number: "8.2%", places: [{ field: "Summary", text: summaryText }] },
       {
-        ...base.number_evidence[0],
+        ...row,
         number: "99",
-        ...gone,
+        found: true,
+        omitted: true,
         omitted_reason: "對照省略：請看原文連結",
         omitted_code: omittedCode,
         places: [{ field: "Summary", text: "99 units" }],

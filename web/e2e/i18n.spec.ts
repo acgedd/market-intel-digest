@@ -44,7 +44,8 @@ async function interfaceTexts(page: Page, extra: string[] = []): Promise<string[
 }
 
 async function expectEnglishInterface(page: Page, what: string, extra: string[] = []): Promise<void> {
-  const texts = (await interfaceTexts(page, extra)).filter((t) => CJK.test(t));
+  // the language option named 中文 keeps that name in both languages (i18n_plan.md 3.4)
+  const texts = (await interfaceTexts(page, extra)).filter((t) => CJK.test(t) && t.trim() !== "中文");
   expect(texts, `${what}: Chinese in the English interface`).toEqual([]);
 }
 
