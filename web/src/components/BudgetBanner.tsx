@@ -1,3 +1,4 @@
+import { useT } from "../lib/i18n";
 import type { SettingsBudget } from "../lib/types";
 import { ALERT_DANGER } from "../lib/ui";
 
@@ -8,6 +9,7 @@ export function formatUsd(value: number): string {
 
 /** The red banner shown on the settings page and on the live-activity page when the monthly AI budget is used up. */
 export function BudgetBanner({ budget }: { budget: SettingsBudget }) {
+  const t = useT();
   if (!budget.exceeded) return null;
   return (
     <p
@@ -15,7 +17,7 @@ export function BudgetBanner({ budget }: { budget: SettingsBudget }) {
       data-testid="budget-banner"
       className={`${ALERT_DANGER} font-medium`}
     >
-      本月 AI 花費 {formatUsd(budget.month_spent_usd)} 已達上限 {formatUsd(budget.monthly_limit_usd)}，系統已停止呼叫 AI
+      {t("budget.banner", { spent: formatUsd(budget.month_spent_usd), limit: formatUsd(budget.monthly_limit_usd) })}
     </p>
   );
 }

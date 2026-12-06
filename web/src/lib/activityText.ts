@@ -1,0 +1,33 @@
+/**
+ * The reason text of one live-activity row (i18n_plan.md 3.2, feature L-07).
+ *
+ * The backend sends `reason_code` + `reason_params` next to the old `reason`. The text comes from `backendText`: in
+ * Chinese the stored `reason` as it always was, in English the catalog entry of the code (the numbers come from the
+ * params). A row without a code (older rows) or with a code the catalog does not know shows its stored `reason`.
+ */
+import { backendText, cleanParams, getLang, has, translate, type Lang, type MessageKey, type Params } from "./i18n";
+import { relevanceKey } from "./reportFilters";
+import type { ActivityRow } from "./types";
+
+/** Fixed values inside params (a relevance, a pipeline step, a reason to skip) are shown in the language chosen. */
+function displayValue(name: string, value: string | number, lang: Lang): string | number {
+  if (typeof value !== "string") return value;
+  let key: MessageKey | null = null;
+  if (name === "relevance") key = relevanceKey(value);
+  else if (name === "step" && has(`activity.pipeline_name.${value}`)) key = `activity.pipeline_name.${value}` as MessageKey;
+  else if (name === "why" && has(`activity.skip_why.${value}`)) key = `activity.skip_why.${value}` as MessageKey;
+  return key ? translate(key, undefined, lang) : value;
+}
+
+/** The catalog code of a row. The summary step has two shapes (the sample was empty or not): the second one has its own text. */
+function codeOf(code: string, raw: ActivityRow["reason_params"]): string {
+  // (a boolean in params is dropped by cleanParams, so the raw object is asked)
+  return code === "activity.pipeline_step.summary" && raw?.sample_empty === true ? "activity.pipeline_step.summary_empty" : code;
+}
+
+export function activityReason(row: Pick<ActivityRow, "reason" | "reason_code" | "reason_params">, lang: Lang = getLang()): string | null {
+  const params = cleanParams(row.reason_params);
+  const shown: Params = Object.fromEntries(Object.entries(params).map(([name, value]) => [name, displayValue(name, value, lang)]));
+  const code = typeof row.reason_code === "string" ? codeOf(row.reason_code, row.reason_params) : row.reason_code;
+  return backendText(code, shown, row.reason, lang);
+}

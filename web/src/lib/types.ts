@@ -126,6 +126,9 @@ export interface ActivityRow {
   result_count: number | null;
   kept_count: number | null;
   reason: string | null;
+  /** i18n: a dotted code for `reason` and its display values; absent or null on rows from before the migration. */
+  reason_code?: string | null;
+  reason_params?: Record<string, unknown> | null;
   input_tokens: number | null;
   output_tokens: number | null;
   cache_read_tokens: number | null;
@@ -317,6 +320,9 @@ export interface SettingsRun {
   started_at: string | null;
   finished_at: string | null;
   message: string | null;
+  /** i18n: a code for `message` and its display values (optional: older servers do not send them). */
+  message_code?: string | null;
+  message_params?: Record<string, unknown> | null;
 }
 
 export interface SettingsState {
@@ -324,6 +330,9 @@ export interface SettingsState {
   limits: SettingsLimits;
   topics: SettingsTopic[];
   topics_error: string | null;
+  /** i18n: a code for `topics_error` and its display values (optional). */
+  topics_error_code?: string | null;
+  topics_error_params?: Record<string, unknown> | null;
   budget: SettingsBudget;
   scheduler_active: boolean;
   has_search_key: boolean;
