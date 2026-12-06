@@ -40,8 +40,8 @@ for (const path of ["/login", "/curate", "/reports/1"]) {
     const link = frame.getByRole("link", { name: /開啟|Open this address/ });
     await expect(link).toHaveAttribute("href", appUrl);
     await expect(link).toHaveAttribute("target", "_blank");
-    await expect(frame.getByLabel("帳號")).toHaveCount(0);
-    await expect(frame.getByLabel("密碼")).toHaveCount(0);
+    await expect(frame.getByLabel(/帳號|Username/)).toHaveCount(0);
+    await expect(frame.getByLabel(/密碼|Password/)).toHaveCount(0);
     await expect(frame.getByRole("button")).toHaveCount(0);
     // give a late request a moment to show up
     await page.waitForTimeout(500);

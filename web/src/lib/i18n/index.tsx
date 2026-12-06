@@ -31,13 +31,15 @@ function isLang(value: unknown): value is Lang {
 
 /** The language now: the stored choice, else English. Reads storage every time, so it is always current. */
 export function getLang(): Lang {
+  // a write that failed leaves the choice in memory only; that choice is newer than whatever storage still holds
+  if (memoryLang !== null) return memoryLang;
   try {
     const stored = localStorage.getItem(LANG_STORAGE_KEY);
     if (isLang(stored)) return stored;
   } catch {
-    // storage blocked: fall through to the in-memory choice
+    // storage blocked: English
   }
-  return memoryLang ?? DEFAULT_LANG;
+  return DEFAULT_LANG;
 }
 
 /** Remember the choice (storage when possible) and tell the other tabs of the app (they see a `storage` event). */
@@ -97,6 +99,21 @@ export function translateCode(code: unknown, params?: unknown, lang: Lang = getL
   const needed = [...CATALOGS[lang][code].matchAll(PLACEHOLDER)].map((m) => m[1]);
   if (needed.some((name) => !(name in given))) return null;
   return fill(CATALOGS[lang][code], given);
+}
+
+/**
+ * The text to show for something the backend sent: `code` + `params` (the catalog) and `text` (its own Chinese
+ * `detail`, `reason`, ...). One rule for every backend-made message:
+ *   - Chinese mode: the backend's own text when it sent one (it is the Chinese the pages always showed, so Chinese mode
+ *     stays exactly as before); the catalog only when there is no text.
+ *   - English mode: the catalog entry for the code; when there is none (unknown code, missing param, no code) the
+ *     backend's text, never the code itself.
+ * null when neither exists; the caller then uses a generic text.
+ */
+export function backendText(code: unknown, params: unknown, text: unknown, lang: Lang = getLang()): string | null {
+  const own = typeof text === "string" && text.trim() !== "" ? text : null;
+  if (lang === "zh-Hant" && own !== null) return own;
+  return translateCode(code, params, lang) ?? own;
 }
 
 export type TFunction = (key: MessageKey, params?: Params) => string;

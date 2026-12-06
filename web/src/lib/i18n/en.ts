@@ -101,9 +101,9 @@ export const en: Record<keyof typeof zh, string> = {
   "request.bad_origin": "The request came from an unexpected origin and was rejected.",
   "request.missing_csrf": "A security header is missing. Please use the dashboard.",
   "request.json_only": "Only Content-Type: application/json is accepted.",
-  "request.invalid": "Invalid request parameters.",
+  "request.invalid": "Invalid request parameter.",
   "report.not_found": "Report not found.",
-  "budget.monthly_exceeded": "This month's AI spending has reached the limit of US${limit_usd}. AI calls are stopped.",
+  "budget.monthly_exceeded": "AI spending this month is US${spent_usd}, which has reached the limit of US${limit_usd}. AI calls are stopped.",
   "settings.run_already_running": "A collection run is already in progress.",
 
   // ---------- round 2, page curate / detail / newsletter (worker B): add below this line ----------
