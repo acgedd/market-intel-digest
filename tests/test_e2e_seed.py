@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timezone
+
 from mir import db
 from mir.api.routes_reports import detail_item
 from tests.e2e_seed import _reports
@@ -28,6 +30,61 @@ def test_report_14_has_a_number_that_is_not_in_its_text():
 def test_evidence_reports_do_not_change_the_list_counts():
     """curate-filters.spec.ts and report-detail.spec.ts count the 高 and 中 reports."""
     assert {r["relevance_level"] for r in _reports() if r["id"] in (13, 14)} == {"低"}
+
+
+def _default_list():
+    """What the 挑選與歸類 default list shows (相關度 高 and 中; hidden ones only when adopted)."""
+    from tests.e2e_seed import ADOPTED_IDS
+
+    def hidden(r: dict) -> bool:
+        return r.get("status") == "excluded" or r.get("duplicate_of") is not None or bool(r.get("content_insufficient"))
+
+    return [r for r in _reports()
+            if r["relevance_level"] in ("高", "中") and (not hidden(r) or r["id"] in ADOPTED_IDS)]
+
+
+def test_ui_curate_numbers_for_the_count_row():
+    """web/e2e/ui-curate.spec.ts (UC-01, UC-03, UC-04): 7 reports in the default list, 5 undecided, 2 found this week."""
+    from tests.e2e_seed import ADOPTED_IDS, found_this_week
+
+    shown = _default_list()
+    assert [r["id"] for r in shown] == [1, 2, 3, 4, 7, 10, 11]
+    assert sorted(r["id"] for r in shown if r["id"] not in ADOPTED_IDS) == [2, 3, 4, 10, 11]
+    # "found this week" is created_at on or after the Monday date at 00:00 (what the list API compares)
+    monday = found_this_week(0)
+    assert [r["id"] for r in shown if r["created_at"] >= monday] == [10, 11]
+    # nothing else is that new, whatever the day: the other reports are all from 2026-11-20 and before
+    assert all(r["created_at"] < monday for r in _reports() if r["id"] not in (10, 11))
+    # the order of the list (newest first, then the larger id) is the one it had before: 11, 10, 7, 4, 3, 2, 1
+    order = sorted(shown, key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    assert [r["id"] for r in order] == [11, 10, 7, 4, 3, 2, 1]
+
+
+def test_ui_curate_found_this_week_is_in_the_current_taiwan_week():
+    from datetime import datetime, timedelta
+
+    from tests.e2e_seed import TAIPEI, found_this_week
+
+    taipei = found_this_week(0).replace(tzinfo=timezone.utc).astimezone(TAIPEI)
+    today = datetime.now(TAIPEI).date()
+    assert taipei.weekday() == 0  # a Monday in Taipei time as well
+    assert taipei.date() == today - timedelta(days=today.weekday())  # the Monday of this Taiwan week
+    assert found_this_week(2) - found_this_week(1) == timedelta(minutes=1)
+
+
+def test_ui_curate_long_title_and_paging_reports_are_low():
+    """UC-12 needs a ~120 character title without spaces; UC-11 needs 相關度 低 to have two pages. All of them are 低."""
+    from tests.e2e_seed import LONG_TITLE, PAGING_IDS
+
+    rows = _reports()
+    long_row = next(r for r in rows if r["title"] == LONG_TITLE)
+    assert len(LONG_TITLE) == 120 and " " not in LONG_TITLE
+    assert long_row["relevance_level"] == "低" and long_row["source_domain"] == "long-title.example.com"
+    assert {r["relevance_level"] for r in rows if r["id"] == long_row["id"] or r["id"] in PAGING_IDS} == {"低"}
+    low = [r for r in rows if r["relevance_level"] == "低"]
+    assert len(low) == 24  # 5, 13, 14, the long title, and 16-35: two pages of 20
+    assert not any(r.get("duplicate_of") or r.get("content_insufficient") or r.get("status") == "excluded" for r in low)
+    assert [r["id"] for r in rows] == list(range(1, 36))
 
 
 def test_newsletter_seed_matches_the_plan(tmp_path):
