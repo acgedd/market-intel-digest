@@ -217,7 +217,8 @@ def test_runs_latest_ten_newest_first_with_iso_times(client):
     assert runs[0]["started_at"] == "2026-12-01T17:00:00Z" and runs[0]["finished_at"] is None
     assert runs[1]["finished_at"] == "2026-12-01T16:05:00Z"
     assert {r["status"] for r in runs} <= {"running", "ok", "error", "interrupted", "skipped"}
-    assert set(runs[0]) == {"id", "trigger", "status", "run_id", "started_at", "finished_at", "message"}
+    assert set(runs[0]) == {"id", "trigger", "status", "run_id", "started_at", "finished_at", "message",
+                           "message_code", "message_params"}
     assert state["running"] is True
 
 
@@ -434,7 +435,8 @@ def test_run_now_202_spawns(live):
     r = run_now(live)
     assert r.status_code == 202, r.text
     run = r.json()["run"]
-    assert set(run) == {"id", "trigger", "status", "run_id", "started_at", "finished_at", "message"}
+    assert set(run) == {"id", "trigger", "status", "run_id", "started_at", "finished_at", "message",
+                       "message_code", "message_params"}
     assert run["trigger"] == "manual" and run["status"] == "running" and run["finished_at"] is None
     assert run["started_at"].endswith("Z")
     assert live.app.state.spawn.calls == [run["id"]]
