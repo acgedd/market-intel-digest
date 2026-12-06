@@ -1,6 +1,18 @@
 # 目前進度
 
-最後更新：2026-12-06 下午（CSP 修正已部署到 Agent37；見「2026-12-06 CSP 修正部署」）
+最後更新：2026-12-06 晚上（介面中英切換做完，等目視驗收；見「2026-12-06 介面中英切換 i18n」）
+
+## 2026-12-06 介面中英切換 i18n（做完、全部測試通過，等使用者目視驗收）
+
+- 分支 `feat/i18n`（經理 worktree `.claude/worktrees/mgr-i18n`），還沒合進 main、還沒 push、還沒部署。
+- 使用者決定：只改介面（含後端顯示在畫面上的訊息）、設定頁可中英切換、D1–D6 照建議（預設 English、存瀏覽器、只在設定頁切、字體使用者選、電子報 Markdown 不換、固定值只在顯示時翻）；「待挑選」= Need to review，「需人工確認」改 Needs manual check。
+- 做法：AI x BDD。例子 `docs/features/i18n.feature`（L-01–L-15）；計畫 `docs/planning/i18n_plan.md`（3.4 介面合約、3.4.1 經理補充）。QA 先寫測試鎖定（`7ece1b7`，之後經理核准修正三次：`74b8415`、`1a3f200`，都是測試本身寫錯，經 RD 舉證、QA 驗證）；RD：A 前端機制、C1 後端代碼（兩輪）、B 挑選／報告詳細／電子報、C2 上傳／即時動態／設定、e2e 修正。每個檢查點 reviewer 審過，C1 另加資安審查（通過）。
+- 規則：中文模式顯示後端原本的中文（保證和改版前一樣）；英文模式用代碼翻，翻不出來退回後端原文（`backendText`）。
+- 資料庫：`activity_log` 加 `reason_code`、`reason_params`；伺服器部署要先 `python -m mir.api migrate`。
+- 測試（經理依序跑）：pytest 2496 過 2 跳過（分 4 批，第一次整套跑時電腦記憶體不足被系統停掉）；Vitest 782 過 1 跳過（L-14 等字體）；build；e2e 147 過 1 跳過；`verify_deploy_bundle.py --browser` 624 項全過（瀏覽器檢查改成從中文開始，另加英文 L-03 檢查，`b7220ae`）。
+- 已知限制：品質備註同時有多種問題（`quality.note.other`）英文模式仍顯示中文；上傳頁「最近上傳」錯誤英文只顯示 Processing failed.；舊的動態紀錄、AI 內容、主題名稱、報告標題是中文資料；電子報分頁標題保留舊判斷（QA 測試用 ASCII 標題）。
+- 等使用者：本機看中英兩版（後端 8000 用 worktree 程式與 `$env:TEMP\mir-i18n-review.db`，前端 5173）；選英文字體後做 L-14。
+- 之後（都先問）：merge main → push → 部署 Agent37（要 migrate）。
 
 ## 2026-12-06 CSP 修正部署（完成，等使用者 Safari 看一次）
 
