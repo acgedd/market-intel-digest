@@ -120,7 +120,19 @@ def params_json(params: dict | None) -> str | None:
     """reason_params as JSON text with key-like strings masked (None stays None)."""
     if not params:
         return None
-    return redact(json.dumps(params, ensure_ascii=False, default=str))
+    return json.dumps(mask_json_values(params), ensure_ascii=False, default=str)
+
+
+def mask_json_values(value):
+    """Key-like text is masked in each string value, before the JSON text is made (a mask over the dumped text
+    could cut across a quote or an escape and break the JSON)."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {redact(str(k)): mask_json_values(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [mask_json_values(v) for v in value]
+    return value
 
 
 class Base(DeclarativeBase):
