@@ -122,6 +122,7 @@ test("L-11 the html lang attribute is en in English and zh-Hant in Chinese", asy
   await page.goto("/login");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await signInEnglish(page);
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible(); // the login has finished: going away now would abort it
   await page.goto("/settings");
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
@@ -186,7 +187,8 @@ for (const entry of PAGES) {
     await expectEnglishInterface(page, entry.name, entry.extra);
     // the menu and the header on every page except the bare 404 / login pages
     if (entry.path !== "/no-such-page") {
-      await expect(page.getByRole("navigation")).not.toContainText(CJK);
+      // the main menu by its name (the review page has a second nav, the pager)
+      await expect(page.getByRole("navigation", { name: "Main menu" })).not.toContainText(CJK);
       await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
     }
     expect(errors).toEqual([]);
@@ -256,10 +258,6 @@ test("L-13 English keeps the dollar sign and the 24-hour Taiwan time", async ({ 
 test("L-15 embedded by another site, a browser that chose English sees the English notice", async ({ page, baseURL }) => {
   const other = "http://other-site.example";
   const appUrl = new URL("/login", baseURL).href;
-  const apiCalls: string[] = [];
-  page.on("request", (r) => {
-    if (new URL(r.url()).pathname.startsWith("/api/")) apiCalls.push(r.url());
-  });
   await page.route(`${other}/**`, (route) =>
     route.fulfill({
       contentType: "text/html; charset=utf-8",
@@ -269,6 +267,11 @@ test("L-15 embedded by another site, a browser that chose English sees the Engli
   // the choice lives in the app's own origin: set it there first, then embed
   await page.goto(appUrl);
   await page.evaluate(() => localStorage.setItem("mir.lang", "en"));
+  // only now count API calls: the priming visit above (the app opened on its own) legitimately asks /api/auth/me
+  const apiCalls: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.startsWith("/api/")) apiCalls.push(r.url());
+  });
   await page.goto(`${other}/`);
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("body")).not.toBeEmpty();
