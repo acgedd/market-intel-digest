@@ -1,5 +1,5 @@
 import * as m from "motion/react-m";
-import { NUMBER_ENTER } from "../lib/motion";
+import { NUMBER_ENTER, useStart } from "../lib/motion";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, isTimeoutError } from "../lib/api";
 import { countApiQuery, type CountKind } from "../lib/curateCounts";
@@ -25,6 +25,7 @@ const ITEMS: { kind: CountKind; labelKey: MessageKey; testId: string }[] = [
 
 export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPick: (kind: CountKind) => void }) {
   const t = useT();
+  const numberStart = useStart(NUMBER_ENTER.initial);
   // null = not known (still loading, or it failed): shown as 「—」
   const [counts, setCounts] = useState<Counts>({ undecided: null, thisWeek: null, adopted: null });
 
@@ -75,7 +76,7 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
         >
           <span>{t(labelKey)}</span>{" "}
           {/* a new number fades in from 3px below (motion.feature M-16); the text is right at once */}
-          <m.span key={String(counts[kind] ?? "—")} {...NUMBER_ENTER} className="inline-block font-semibold text-fg tabular-nums">
+          <m.span key={String(counts[kind] ?? "—")} {...NUMBER_ENTER} initial={numberStart} className="inline-block font-semibold text-fg tabular-nums">
             {counts[kind] ?? "—"}
           </m.span>
         </button>

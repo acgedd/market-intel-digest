@@ -20,6 +20,17 @@ import SavedTick from "./SavedTick";
 export const AUTO = "auto";
 
 /** The success toast of a saved change (motion.feature M-01, M-05): the decision it now has, or a classification. */
+/**
+ * True when the server state has the change this save asked for. A check after a lost answer uses it: a state
+ * that differs for another reason (a change from another tab) must not show this save's success.
+ */
+function hasChange(path: string, body: Record<string, unknown>, curation: Curation): boolean {
+  if (path === "decision") return curation.decision === body.decision;
+  return Object.entries(body).every(([field, picked]) =>
+    field === "library" ? curation.library.user === picked : field === "category" ? curation.category.user === picked : false,
+  );
+}
+
 function savedKind(path: string, curation: Curation): ToastKind {
   if (path !== "decision") return "classify";
   return curation.decision === "adopted" ? "adopt" : curation.decision === "rejected" ? "reject" : "undecided";
@@ -157,18 +168,25 @@ export function CurationControls({
   const internalOnly = value.internal_only;
 
   /** The server may have saved even though the answer never came: ask it, and follow it. */
-  const resync = (requestId: number, mine: number, noticeMark: number, path: string): Promise<void> => {
+  const resync = (
+    requestId: number,
+    mine: number,
+    noticeMark: number,
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<void> => {
     return withSaveTimeout((signal) => apiFetch<ReportCuration>(`/api/reports/${requestId}/curation`, { signal }))
       .then((data) => {
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) {
           // the row was left: it cannot change, but the parent's list may now be out of date
           latest.current.onLateSaved?.(requestId, data.curation);
+          if (hasChange(path, body, data.curation)) toasts.success(savedKind(path, data.curation));
           return;
         }
         if (sameState(data.curation, latest.current.value)) return;
         setLocal((p) => ({ from: p.from, value: data.curation }));
         latest.current.clearReport(requestId, noticeMark); // the server did save: the notices up to this check
-        succeeded(path, data.curation);
+        if (hasChange(path, body, data.curation)) succeeded(path, data.curation);
         latest.current.onSaved?.(data.curation);
       })
       .catch((err) => {
@@ -234,7 +252,7 @@ export function CurationControls({
         }
         // A lost answer: the save is over only when the check has told whether the server saved. This also
         // runs for a row that was left: the check then reports to onLateSaved, so the parent's list is not stale.
-        if (lost) void resync(requestId, mine, latest.current.mark(), path).finally(end);
+        if (lost) void resync(requestId, mine, latest.current.mark(), path, body).finally(end);
         else end();
       });
   };

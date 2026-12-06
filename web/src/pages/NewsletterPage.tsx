@@ -77,7 +77,7 @@ export default function NewsletterPage() {
   const toasts = useToasts();
   // one check per reader panel, for any success of that panel (generate, save, copy, download)
   const [ticks, setTicks] = useState<Partial<Record<NewsletterReaderKey, number>>>({});
-  const tick = useCallback((key: NewsletterReaderKey) => setTicks((t) => ({ ...t, [key]: (t[key] ?? 0) + 1 })), []);
+  const tick = useCallback((key: NewsletterReaderKey) => setTicks((counts) => ({ ...counts, [key]: (counts[key] ?? 0) + 1 })), []);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [active, setActive] = useState<NewsletterReaderKey>("sales");
   const [edits, setEdits] = useState<Partial<Record<NewsletterReaderKey, string>>>({});

@@ -49,19 +49,19 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
   return (
     <div className="flex flex-col items-end gap-1 text-right" data-testid="export-box">
       <div className="flex items-center gap-1.5">
-      <SavedTick signal={done} />
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={run}
-        className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
-      >
-        {running
-          ? t("curate.export_running")
-          : adoptedTotal === null
-            ? t("curate.export_button_unknown")
-            : t("curate.export_button", { n: adoptedTotal })}
-      </button>
+        <SavedTick signal={done} />
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={run}
+          className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
+        >
+          {running
+            ? t("curate.export_running")
+            : adoptedTotal === null
+              ? t("curate.export_button_unknown")
+              : t("curate.export_button", { n: adoptedTotal })}
+        </button>
       </div>
       {empty && !running && <p className="text-xs text-fg-sub">{t("curate.export_none")}</p>}
       <p className="text-xs text-fg-sub">{t("curate.export_note")}</p>
