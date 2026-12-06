@@ -26,7 +26,7 @@
 - s21 挑選與歸類後端計畫（第 12 節是使用者的決定）：`docs/planning/s21_backend_plan.md`
 - s21 前端計畫（第 9 節是使用者的決定，最後有完成紀錄；2026-12-01 修完剩下的 low 並部署到 Agent37）：`docs/planning/s21_frontend_plan.md`
 - s20 上傳頁計畫（使用者 2026-12-05 的 6 個決定、D1–D17、API 合約；2026-12-05 完成並部署到 Agent37，最後有完成紀錄、情境對照表、已知風險）：`docs/planning/s20_upload_plan.md`；驗收例子：`docs/features/s20_upload.feature`；真實 AI 實測證據：`docs/evidence/s20_realtest_20261205.md`
-- UI 深色改版設計文件（使用者 2026-12-05 確認，還沒寫計畫、還沒實作）：`docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`
+- UI 深色改版（設計文件 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；驗收例子 `docs/features/ui_curate.feature` UC-01–13）：2026-12-06 程式完成，在分支 `feat/ui-dark`（worktree `.claude/worktrees/mgr-ui`），等使用者目視驗收，還沒合進 main、還沒部署
 - 部署到 Agent37 的每一行指令：`docs/planning/deploy_agent37.md`
 - 決策紀錄：@docs/memory/DECISIONS.md
 - 目前進度：@docs/memory/STATUS.md
@@ -66,7 +66,7 @@
 
 不加 pytest-bdd、playwright-bdd 套件：`.feature` 檔是給人看的規格，測試照編號對應。
 
-## UI 設計規範（使用者 2026-12-05 決定；深色改版還沒實作，過程記在 STATUS.md）
+## UI 設計規範（使用者 2026-12-05 決定；已實作在 feat/ui-dark，過程記在 STATUS.md）
 
 整體感覺（使用者原話）：「低調、克制、不廉價，且自帶獨特氣質與品味」。低飽和、極簡、留白。
 
@@ -85,6 +85,10 @@
 - 數字用 `font-variant-numeric: tabular-nums`。
 - 挑選頁標題下的數字列：「待挑選 N　本週新增 N」，數字和文字一樣大、不上色，只加粗變 `#EEEDE9`；點了套用對應篩選（hover 時文字底線）。只有真的會篩選才做成可點。
 - 不要：純黑底、高飽和色（Apple 藍、螢光橘）、毛玻璃、大陰影、膠囊形按鈕、中文負字距、側欄左側色條、外框標籤、表情符號、低對比灰字。
+- 實作：主題色名稱只在 `web/src/index.css` 的 `@theme`（canvas、surface、fg、fg-sub、line、line-strong、chip、sage、sand、danger、danger-base、warn、warn-base、focus），常用 class 組合在 `web/src/lib/ui.ts`（BTN、BTN_STRONG、SEG_ON、INPUT、CARD、ALERT_DANGER、ALERT_WARN、CHIP*、LINK、PAGE_TITLE、FADED、FOCUS_RING）；元件只能用這兩處，不准寫 slate、red、sky 等色號（`ui.test.ts`、`theme.test.ts` 會擋，也檢查對比）。電子報匯出的 HTML（`newsletterMarkdown.ts`）刻意保留淺色色碼。
+- 不符合篩選的卡片淡化 85%（`FADED`）；75% 時鼠尾草綠、暖沙標籤對比低於 4.5。
+- 字型：`@fontsource/noto-sans-tc` 只載 500、600；只打包 woff2，不內嵌成 `data:`（`web/fontWoff2Only.ts` 的 Vite 外掛與 `assetsInlineLimit`）；字型檔長期快取。
+- 窄於 768px 時側欄選單預設收起（手機寬度不出現橫向捲軸）。
 - 改 UI 的流程：先做並排樣張給使用者用眼睛挑，Claude 自己多加的改動要標出來；不整套照搬設計 skill 或別人 prompt 的輸出（使用者稱 ui-ux-pro-max 的版本為「ai slop」）。
 
 ## 技術選擇
@@ -176,10 +180,11 @@ scripts/
 web/                      階段 2 前端（React、TypeScript、Vite、Tailwind；node_modules、dist 不進 Git）
   package.json            套件全部鎖確切版本，搭配 package-lock.json；安裝一律 npm ci
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
+  fontWoff2Only.ts        Vite 外掛：思源黑體只打包 woff2、字型不內嵌
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
-  src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）等
+  src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）、ui.ts（共用 class）、contrast.ts（對比計算）、week.ts（taipeiMonday）、curateCounts.ts（數字列查詢）、timeout.ts（QUIET_REFRESH_TIMEOUT_MS）等
   src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、SettingsPage（s23 設定：排程、上限、主題、立即執行一次、最近執行）、UploadPage（s20 上傳：表單與最近上傳）、BudgetBanner（超過每月上限的紅字，設定頁與即時動態頁共用）、NotOpenPage
-  src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurationPanel、ReportFilterBar、ExportButton 等
+  src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurateCard（挑選頁卡片：上段內容、下段讀者與決定）、CurateCounts（「待挑選／本週新增」數字列）、CurationPanel、ReportFilterBar、ExportButton 等
   src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
   e2e/                    Playwright 端到端測試（Chromium、WebKit）
@@ -232,6 +237,10 @@ cd web; npm ci                                         # 前端安裝（照 pack
 cd web; npm run dev                                    # 前端 http://127.0.0.1:5173（後端要先開在 8000）
 cd web; npm test                                       # 前端單元測試（Vitest）
 cd web; npm run build                                  # 型別檢查 + 建置 web/dist/
+# 用 worktree 的新程式在本機看畫面（從主目錄跑；worktree 沒有 .env，config.ENV_PATH 跟著程式位置找，所以只把 4 個登入欄位讀進來，不載入 AI／搜尋 key）：
+#   $env:PYTHONPATH="<worktree>\src"; $env:MIR_DB_PATH="$env:TEMP\mir-ui-review.db"（mir.db 的 sqlite backup 複本，先 python -m mir.api migrate）
+#   .\.venv\Scripts\python.exe -c "import os,sys,runpy; from dotenv import dotenv_values; v=dotenv_values('.env'); [os.environ.__setitem__(k,v[k]) for k in ('MIR_ADMIN_USERNAME','MIR_ADMIN_PASSWORD_HASH','MIR_SESSION_PEPPER','COOKIE_SECURE') if v.get(k)]; sys.argv=['mir','api']; runpy.run_module('mir',run_name='__main__',alter_sys=True)"
+#   另開視窗：cd <worktree>\web; npm run dev（worktree 第一次先 npm ci）
 cd web; npm run e2e                                    # 端到端測試（Chromium、WebKit；暫存資料庫、隨機帳密；第一次先 npx playwright install chromium webkit）
 ```
 
@@ -259,6 +268,10 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - s23 每月 AI 花費上限在 `llm.py` 每次呼叫前檢查（`budget.py`）：台灣時間每月 1 日 00:00 起算，只加總 `activity_log.source` 是 `claude-` 開頭的紀錄（步驟合計列不算，避免重複）；每月上限填 0 = 停止所有 AI 呼叫；超過回 `MonthlyBudgetExceeded`，英文版與電子報回 429。
 - s23 排程器只在 API 程序裡、`MIR_SCHEDULER=true` 才啟動（預設 false；e2e 與測試不開）。`scheduled_runs.status`：running、ok、error、interrupted（重開或程序被殺；running 超過 12 小時也當作已死）、skipped（那個時間點因前一次在跑、少 key、超過每月上限沒執行；時間點作廢，之後不補跑）。每次上限（花費、搜尋）停下來算 ok 並附註「達到每次上限，剩下的下次繼續」；達到每月上限算 error。設定剛打開或改時間時只跑之後才到的時間點；睡醒只補最近一個。
 - s20 上傳：檢查順序和錯誤代碼照 `s20_upload_plan.md` 的 API 合約，不要調換；Confidential 只由程式看檔名與文件屬性（不看內文、不問 AI），被擋下時紀錄不留檔名、屬性內容、文字。原檔不存，只存抽出的文字；讀 Office 檔與 PDF 屬性一律走 `upload_worker.run_isolated`。上傳的報告不看相關度（D3），標「內部購買，僅限內部使用」、固定 Internal Insight；它的原文連結（詳細頁、電子報、匯出）一律是 SharePoint 連結，沒填就寫「內部購買（無公開連結）」，不用 `upload://` 網址。上傳後的品質檢查用 `run_quality(only_ids=[那篇])`，不改其他報告。新欄位 `reports.processing_started_at`，伺服器要先 `python -m mir.api migrate`。
+- 「找到日期」篩選用台灣時間的日子（`routes_reports._taipei_midnight_as_utc`，`created_at` 是 UTC）；日期參數年份不在 1970–9998 回 422。週一 03:00 排程找到的報告算本週。
+- 上傳報告的「對照省略」字由後端 `routes_reports.omitted_reason()` 決定：有 SharePoint 連結「對照省略：請看 SharePoint 上的原檔」、沒有「對照省略：內部購買報告，沒有公開原文」；其他報告「對照省略：請看原文連結」。
+- 前端算台灣日期用 `Intl.DateTimeFormat(..., {timeZone: "Asia/Taipei"}).formatToParts()`，不靠 `en-CA` 輸出格式（舊 Safari 不同）。
+- 挑選頁數字列（`CurateCounts`）：查詢只用預設篩選＋一個條件、`page_size=1` 讀 `total`；點了重設其他篩選；存檔成功或重新載入才重抓；失敗顯示「—」（不顯示 0）並 `console.error`；離開時中止查詢。測試用 `web/src/test/curateFetch.ts` 把數字列查詢和清單查詢分開。
 - e2e 的假 AI：`MIR_FAKE_AI=1` 讓 `llm.py` 回固定結果（相關度「低」、不花錢），只在 `ANTHROPIC_API_KEY` 空、`MIR_DB_PATH` 在系統暫存資料夾、沒設 `MIR_WEB_DIST` 時才准啟動；只有上傳路由的 501 檢查視為通過。
 - s23「立即執行一次」要同時有：`MIR_SCHEDULER=true`、Tavily key、AI key、本月沒超過上限，否則 501／429；已有一次在跑回 409。排程主題只存和預設（優先級 P1）不同的開關。獨立的命令列（filter、summarize、quality、search、review）仍讀 Excel，只有 pipeline 與排程用 `MIR_KEYWORDS`。
 - 換 prompt 版本時新增檔案（例如 filter_v3.md），舊版保留；先用 `--prompt-version` 或少量篇數試跑，使用者確認後才改 config。

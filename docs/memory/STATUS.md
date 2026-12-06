@@ -1,15 +1,49 @@
 # 目前進度
 
-最後更新：2026-12-05 深夜（s20 上傳頁完成、已 push、已部署到 Agent37 並實測 70 MB；下一步：寫 UI 深色改版的計畫，見「下次從這裡接」）
+最後更新：2026-12-06 上午（UI 深色改版程式完成，在 `feat/ui-dark`，等使用者目視驗收；見「下次從這裡接」）
 
-## 下次從這裡接（2026-12-05 深夜）
+## 下次從這裡接（2026-12-06 上午）
 
-- 現況：階段 2 功能 s16、s17、s20、s21、s22、s23 都完成並部署；伺服器跑 `5050a3d`；本機 main 已 push，工作區乾淨（只有 `.claude/` 沒進 Git，照規則不 commit）。
-- UI 深色改版（2026-12-05 深夜）：第二輪樣張（`.superpowers/brainstorm/5136-1796482932/content/dark-round2.html`）使用者選「B,B 第三組全部都要」：提示淡底無框、卡片上下兩段、其他頁預覽全部採用；已寫進設計文件與 CLAUDE.md。實作計畫已寫好、等使用者看：`docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；驗收例子 `docs/features/ui_curate.feature`（UC-01–13，兩個「Claude 提議」待確認：UC-07 存檔後數字更新、UC-10 淡化 60% 改 75%，因為 60% 時次要文字對比只有 3.6:1）。使用者同意前不寫程式。這些檔案還沒 commit。
-- 一起處理（都記在別處）：s20 前端 6 個 low（`s20_upload_plan.md`「已知風險」）、詳細頁「對照省略：請看原文連結」對上傳報告的用字（`docs/evidence/s20_realtest_20261205.md`）、WebKit 不穩定的 e2e（見「s20 上傳頁完成」一節）。
+- 現況：
+  - main 和伺服器沒變（伺服器跑 `5050a3d`）。
+  - UI 深色改版全部做完，在分支 `feat/ui-dark`（經理 worktree `.claude/worktrees/mgr-ui`，最新 `03eca80` 加本次文件 commit），還沒合進 main、還沒 push、還沒部署。
+  - 合併後的分支上依序跑完：pytest 2372 過 2 跳過、Vitest 619 全過、build 成功、e2e 87 過 1 跳過。
+  - 字型 216 個 woff2，共 4.66 MB（瀏覽器只下載用到的子集）；`web/dist/assets` 共 5.27 MB。
+- 等使用者：用眼睛驗收新畫面。
+  - 本機看法：後端用 worktree 的程式、暫存資料庫複本 `$env:TEMP\mir-ui-review.db`（mir.db 的複本，11/25 的舊資料，沒有上傳與電子報草稿），前端 `cd .claude\worktrees\mgr-ui\web; npm run dev`，開 http://127.0.0.1:5173/login。
+  - 後端啟動指令見 CLAUDE.md「常用指令」那三行註解：worktree 沒有 `.env`，只把 4 個登入欄位讀進來，不載入 AI／搜尋 key，不會花錢。
+  - 2026-12-06 上午 Claude 開的後端（8000）與前端（5173）可能還在跑；8000 被占用就先關掉那個 python 程序。
+- 使用者說 OK 之後，依序做，每一步先問：
+  1. 設計文件最後寫「完成紀錄」：對比表（`theme.test.ts` 的組合）、大小、UC 編號對照測試名稱表。
+  2. `scripts\verify_deploy_bundle.py --browser`（要先 commit 乾淨）。
+  3. merge 進 main → push → 部署 Agent37（`deploy_agent37.md` 的 `-CodeOnly`）。不用 migrate；後端有改的是「找到日期」用台灣時間、日期參數範圍 422、`omitted_reason()`。
+  4. 清理這次的 worker worktree（`.claude/worktrees/agent-adccfe2…`、`agent-ad7eaf8…`、`agent-a47e084…`、`agent-a98258e…`、`agent-ac83d9b…`、`agent-a4c583d…`）；舊的 s23 worktree 照舊待確認。
+- 電子報舊報告問題（使用者 2026-12-06 提出）：電子報從「所有已採用」挑，舊報告不取消就一直被選。
+  - A：數字列加「已採用 N」，點了只看已採用的，方便取消。
+  - B：產生電子報後自動標「已用於電子報」，下一期預設不放（卡片淡灰標籤「已用於 12/08 電子報」，可手動加回）；要改後端與電子報選取規則。
+  - Claude 建議：A 放進這次改版（UC-14，約半小時）；B 改版上線後另開一步，照 BDD 先寫例子，約 1 天，不花 AI 費用。
+  - 使用者已決定 B 的定義：「產生過電子報就算」。
+  - 還沒確認「A 現在做、B 另開一步」；開工前要先問。
 - 等著看：2026-12-07 週一 03:00 第一次正式每週排程；跑完看設定頁「最近執行」是「成功」還是「已中斷」。
 - 之後：s27 階段 2 驗收、投稿 s30–s33（截止 2026-12-31）；s24 PWA、s28、s29、n2、n4–n6 看時間。
-- 連 Agent37 前一律先問使用者。
+- 連 Agent37 前一律先問使用者。WebKit 偶爾不穩定的 e2e 仍見「s20 上傳頁完成」一節（這次全過）。
+
+## 2026-12-06 UI 深色改版實作（完成，等目視驗收）
+
+- 做法：照計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`，經理 Claude 加 Sonnet worker：A（任務 1–3a）、B（3b、5）、QA（4a）、RD（4b）；每個檢查點唯讀 reviewer，4b 另加資安 reviewer。
+- merge 順序：任務 1–2 `2f6be3d`、3b `3ec4d87`、3a `6de8e3e`、5 `d5114f5`、4a+4b `03eca80`。QA 鎖定基準 `c3df150`（RD 沒改任何 QA 測試檔，經理自己用 git diff 核對）。
+- 第二輪樣張（`.superpowers/brainstorm/5136-1796482932/content/dark-round2.html`）：使用者選提示淡底無框、卡片上下兩段、其他頁全部採用。
+- 審查找到並修掉：
+  - 3a 兩個 medium：勾選框打勾是瀏覽器藍色（加 `accent-fg`）；即時動態浮動按鈕 hover 半透明。
+  - 4b 資安 low：極端日期回 500（改 422）；小字型被內嵌成 `data:` 會被 CSP 擋（共 8 個）。
+  - 其他 low：停用按鈕看不出來、上傳頁日期在舊 Safari、live region、數字列中止查詢等。
+- 實作中發現並修掉：
+  - `web/index.html` 的 body 還是淺灰底。
+  - fontsource 連 `.woff` 一起打包，白帶 5.9 MB。
+  - 「找到日期」用 UTC 算，週一 03:00 排程的報告會被算成上週。
+  - 淡化 75% 時標籤對比不足，改 85%。
+- s20 前端 low：實際只有 5 個（原寫 6 個，查不到第 6 個），都已修；上傳報告的「對照省略」用字改由後端決定。
+- 手機寬度（窄於 768px）側欄選單預設收起（UC-12 不出現橫向捲軸需要）。
 
 ## 2026-12-05 深夜 s20 部署到 Agent37（完成）
 
