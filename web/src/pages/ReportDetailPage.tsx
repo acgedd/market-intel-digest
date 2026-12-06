@@ -6,9 +6,21 @@ import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
+import {
+  codedText,
+  englishReaderName,
+  fieldLabelText,
+  keyNumberTypeText,
+  omittedFallbackCode,
+  omittedReasonText,
+  qualityNoteText,
+  warningTexts,
+} from "../lib/backendLabels";
 import { formatDate, formatDateTime } from "../lib/format";
+import { translate, useT, type TFunction } from "../lib/i18n";
 import { safeExternalUrl } from "../lib/safeUrl";
 import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, LINK, SEG_ON } from "../lib/ui";
+import { useValueLabels } from "../lib/valueLabels";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
 type DetailState =
@@ -17,7 +29,7 @@ type DetailState =
   | { status: "missing" }
   | { status: "error"; message: string };
 
-/** Where "back" goes: the 挑選與歸類 list the user came from (with its filters), else /curate. */
+/** Where "back" goes: the Review & Classify list the user came from (with its filters), else /curate. */
 export function backTarget(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
   if (typeof from !== "string" || from.startsWith("//")) return "/curate";
@@ -26,6 +38,7 @@ export function backTarget(state: unknown): string {
 }
 
 export default function ReportDetailPage() {
+  const t = useT();
   const { id = "" } = useParams();
   const location = useLocation();
   const back = backTarget(location.state);
@@ -46,7 +59,7 @@ export default function ReportDetailPage() {
         if (isAbort(err)) return;
         if (err instanceof ApiError && err.status === 401) return;
         if (err instanceof ApiError && err.status === 404) setState({ status: "missing" });
-        else setState({ status: "error", message: err instanceof ApiError ? err.message : "發生未預期的錯誤" });
+        else setState({ status: "error", message: err instanceof ApiError ? err.message : translate("curate.unexpected") });
       });
     return () => ac.abort();
   }, [id, validId, reload]);
@@ -54,14 +67,14 @@ export default function ReportDetailPage() {
   return (
     <section className="max-w-5xl">
       <Link to={back} className={`${LINK} text-sm`}>
-        ← 回到挑選與歸類
+        {t("detail.back")}
       </Link>
       <div className="mt-3">
-        {state.status === "loading" && <LoadingBlock rows={4} label="報告載入中…" />}
+        {state.status === "loading" && <LoadingBlock rows={4} label={t("detail.loading")} />}
         {state.status === "missing" && (
-          <EmptyState title={`找不到這篇報告（#${id}）`}>
+          <EmptyState title={t("detail.missing", { id })}>
             <Link to="/curate" className={LINK}>
-              回到挑選與歸類
+              {t("detail.back_plain")}
             </Link>
           </EmptyState>
         )}
@@ -108,43 +121,46 @@ function Warn({ tone, title, children }: { tone: "red" | "orange" | "gray"; titl
 }
 
 function Warnings({ r }: { r: ReportDetail }) {
+  const t = useT();
+  const duplicateReason = codedText(r.duplicate_reason_code, r.duplicate_reason_params, r.duplicate_reason);
+  const statusReason = codedText(r.status_reason_code, r.status_reason_params, r.status_reason);
   const items: ReactNode[] = [];
   if (r.snippet_only) {
     items.push(
-      <Warn key="snippet" tone="orange" title="僅依搜尋摘要">
-        沒有讀到全文，摘要只根據搜尋結果的片段。
+      <Warn key="snippet" tone="orange" title={t("badge.snippet_only")}>
+        {t("detail.snippet_body")}
       </Warn>,
     );
   }
   if (r.needs_review) {
     items.push(
-      <Warn key="review" tone="red" title="需人工確認">
-        {r.summary_check_note ?? "摘要中的數字沒有全部在原文找到。"}
+      <Warn key="review" tone="red" title={t("badge.needs_review")}>
+        {qualityNoteText(r.summary_check_note, r.summary_check_note_code, r.summary_check_note_params) ?? t("detail.check_default")}
       </Warn>,
     );
   }
   if (r.duplicate_of !== null) {
     items.push(
-      <Warn key="dup" tone="gray" title="近似重複">
-        {r.duplicate_reason && <p>{r.duplicate_reason}</p>}
+      <Warn key="dup" tone="gray" title={t("badge.duplicate")}>
+        {duplicateReason && <p>{duplicateReason}</p>}
         <Link to={`/reports/${r.duplicate_of}`} className={LINK}>
-          原報告 #{r.duplicate_of}
+          {t("detail.original_report", { id: r.duplicate_of })}
         </Link>
       </Warn>,
     );
   }
-  if (r.content_insufficient) items.push(<Warn key="short" tone="gray" title="內容不足" />);
+  if (r.content_insufficient) items.push(<Warn key="short" tone="gray" title={t("badge.insufficient")} />);
   if (r.status === "excluded") {
     items.push(
-      <Warn key="excluded" tone="gray" title="已排除">
-        {r.status_reason}
+      <Warn key="excluded" tone="gray" title={t("badge.excluded")}>
+        {statusReason}
       </Warn>,
     );
   }
-  for (const [i, w] of r.warnings.entries()) items.push(<Warn key={`w${i}`} tone="red" title={w} />);
+  for (const [i, w] of warningTexts(r.warnings, r.warning_codes).entries()) items.push(<Warn key={`w${i}`} tone="red" title={w} />);
   if (!items.length) return null;
   return (
-    <ul data-testid="warnings" aria-label="警示" className="mb-4 space-y-2">
+    <ul data-testid="warnings" aria-label={t("detail.warnings")} className="mb-4 space-y-2">
       {items}
     </ul>
   );
@@ -159,11 +175,18 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function textOf(item: unknown): string {
+function textOf(item: unknown, t: TFunction): string {
   if (typeof item === "string") return item;
   if (item && typeof item === "object") {
     const o = item as Record<string, unknown>;
-    if (o.value !== undefined) return [o.type, o.value].filter((x) => x !== undefined && x !== null).join("：");
+    if (o.value !== undefined) {
+      const parts = [o.type, o.value].filter((x) => x !== undefined && x !== null);
+      // "type: value" (the separator is the language's own); a lone type or value is shown as it is
+      // the type is a fixed vocabulary (市場規模, 金額, ...): named in the interface language; the value is data
+      return parts.length === 2
+        ? t("detail.type_value", { type: keyNumberTypeText(String(parts[0])), value: String(parts[1]) })
+        : parts.join("");
+    }
   }
   return JSON.stringify(item);
 }
@@ -177,11 +200,11 @@ function Section({ title, children, testId }: { title: string; children: ReactNo
   );
 }
 
-const READER_EN: Record<string, string> = { 業務: "Sales", 研發: "R&D", PM: "Product management", 主管: "Executives" };
-
 type OnEnglish = (reportId: number, english: EnglishVersion) => void;
 
 function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
+  const t = useT();
+  const labels = useValueLabels();
   const showFinal = r.final_url && r.final_url !== r.url;
   const isUpload = r.source_type === "upload";
   // an uploaded report has no public address: only an https SharePoint link may be shown, never upload://
@@ -202,7 +225,7 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   return (
     <article>
       <Warnings r={r} />
-      <h1 className="font-title text-xl font-medium">{r.title || `（沒有標題）#${r.id}`}</h1>
+      <h1 className="font-title text-xl font-medium">{r.title || t("curate.no_title", { id: r.id })}</h1>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <RelevanceTag level={r.relevance_level} />
         <Badges badges={[...reportBadges(r), ...uploadBadges(r, { internalLabel: true })]} />
@@ -210,89 +233,91 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
       <dl className="mt-4 rounded-xl border border-line bg-surface px-4 py-2">
         {isUpload ? (
           <>
-            <Row label="來源類型">內部購買</Row>
-            <Row label="授權範圍">{r.license_scope || null}</Row>
-            <Row label="原文連結">
+            <Row label={t("detail.row_source_type")}>{t("detail.row_purchased")}</Row>
+            <Row label={t("detail.row_license")}>{r.license_scope || null}</Row>
+            <Row label={t("detail.row_source_link")}>
               {sharepointUrl ? (
                 <ExternalLink url={sharepointUrl}>{sharepointUrl}</ExternalLink>
               ) : (
-                "內部購買（無公開連結）"
+                t("detail.row_no_public_link")
               )}
             </Row>
           </>
         ) : (
-          <Row label="原文連結">
+          <Row label={t("detail.row_source_link")}>
             <ExternalLink url={r.url}>{r.url}</ExternalLink>
           </Row>
         )}
         {showFinal && !isUpload && (
-          <Row label="轉址後網址">
+          <Row label={t("detail.row_final_url")}>
             <ExternalLink url={r.final_url}>{r.final_url}</ExternalLink>
           </Row>
         )}
-        <Row label="來源">{r.source_domain}</Row>
-        <Row label="發布者">{r.publisher}</Row>
-        <Row label="發布日期">{formatDate(r.published_at)}</Row>
-        <Row label="找到時間">{formatDateTime(r.found_at)}</Row>
-        <Row label="摘要時間">{formatDateTime(r.summarized_at)}</Row>
-        <Row label="相關度理由">{r.relevance_reason}</Row>
-        <Row label="類別">{[r.category, r.subcategory].filter(Boolean).join(" / ") || "—"}</Row>
-        {r.category_note && <Row label="類別備註">{r.category_note}</Row>}
-        <Row label="主要讀者">{r.primary_reader}</Row>
-        <Row label="主題">{r.topic_ids.join(", ") || "—"}</Row>
-        <Row label="報告類型">{r.report_type}</Row>
+        <Row label={t("detail.row_source")}>{r.source_domain}</Row>
+        <Row label={t("detail.row_publisher")}>{r.publisher}</Row>
+        <Row label={t("detail.row_published")}>{formatDate(r.published_at)}</Row>
+        <Row label={t("detail.row_found_at")}>{formatDateTime(r.found_at)}</Row>
+        <Row label={t("detail.row_summarized_at")}>{formatDateTime(r.summarized_at)}</Row>
+        <Row label={t("detail.row_relevance_reason")}>{r.relevance_reason}</Row>
+        <Row label={t("detail.row_category")}>{[r.category, r.subcategory].filter(Boolean).join(" / ") || "—"}</Row>
+        {r.category_note && <Row label={t("detail.row_category_note")}>{r.category_note}</Row>}
+        <Row label={t("detail.row_primary_reader")}>{r.primary_reader ? labels.reader(r.primary_reader) : r.primary_reader}</Row>
+        <Row label={t("detail.row_topic")}>{r.topic_ids.join(", ") || "—"}</Row>
+        <Row label={t("detail.row_report_type")}>{r.report_type}</Row>
       </dl>
 
       <CurationPanel reportId={r.id} reportStatus={r.status} />
 
-      <LanguageSwitch english={english} onChange={setLanguage} />
+      <SummaryLanguageSwitch english={english} onChange={setLanguage} />
       {english ? (
         <EnglishView r={r} onEnglish={onEnglish} write={write} setWrite={setWrite} />
       ) : (
         <>
-          <Section title="摘要">
+          <Section title={t("detail.summary")}>
             {r.summary ? (
               <p className={`${CARD} whitespace-pre-wrap leading-[1.7]`}>
                 {r.summary}
               </p>
             ) : (
-              <p className="text-fg-sub">{r.summary_pending ? "待摘要（還沒有摘要）" : "沒有摘要"}</p>
+              <p className="text-fg-sub">{r.summary_pending ? t("detail.summary_pending") : t("detail.no_summary")}</p>
             )}
           </Section>
 
           {r.key_points.length > 0 && (
-            <Section title="重點">
+            <Section title={t("detail.key_points")}>
               <ol className="list-decimal space-y-1.5 pl-6 leading-[1.7]">
                 {r.key_points.map((p, i) => (
-                  <li key={i}>{textOf(p)}</li>
+                  <li key={i}>{textOf(p, t)}</li>
                 ))}
               </ol>
             </Section>
           )}
 
           {r.key_numbers.length > 0 && (
-            <Section title="關鍵數據">
+            <Section title={t("detail.key_numbers")}>
               <ul className="list-disc space-y-1.5 pl-6 leading-[1.7]">
                 {r.key_numbers.map((n, i) => (
-                  <li key={i}>{textOf(n)}</li>
+                  <li key={i}>{textOf(n, t)}</li>
                 ))}
               </ul>
             </Section>
           )}
 
           {r.readers.length > 0 && (
-            <Section title="讀者">
+            <Section title={t("detail.readers")}>
               {r.reader_reason_flag && (
                 <p className={`${ALERT_WARN} mb-2`}>
-                  讀者理由提示：{r.reader_reason_flag}
+                  {t("detail.reader_flag", {
+                    flag: codedText(r.reader_reason_flag_code, r.reader_reason_flag_params, r.reader_reason_flag) ?? r.reader_reason_flag,
+                  })}
                 </p>
               )}
               <table className="w-full rounded-xl border border-line bg-surface text-left text-sm">
                 <thead className="text-xs text-fg-sub">
                   <tr>
-                    <th className="px-3 py-2 font-medium">讀者</th>
-                    <th className="px-3 py-2 font-medium">分數</th>
-                    <th className="px-3 py-2 font-medium">理由</th>
+                    <th className="px-3 py-2 font-medium">{t("detail.col_reader")}</th>
+                    <th className="px-3 py-2 font-medium">{t("detail.col_score")}</th>
+                    <th className="px-3 py-2 font-medium">{t("detail.col_reason")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -301,8 +326,8 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
                     return (
                       <tr key={i} className={`border-t border-line ${primary ? "font-semibold" : ""}`}>
                         <td className="px-3 py-2">
-                          {x.reader ?? "—"}
-                          {primary && <span className="ml-1 text-xs text-fg-sub">（主要讀者）</span>}
+                          {x.reader ? labels.reader(x.reader) : (x.reader ?? "—")}
+                          {primary && <span className="ml-1 text-xs text-fg-sub">{t("detail.primary_reader_tag")}</span>}
                         </td>
                         <td className="px-3 py-2 tabular-nums">{x.score ?? "—"}</td>
                         <td className="px-3 py-2">{x.reason ?? "—"}</td>
@@ -316,11 +341,11 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
         </>
       )}
 
-      <Section title={`數字對照（${r.number_evidence.length}）`} testId="number-evidence">
+      <Section title={t("detail.evidence_title", { n: r.number_evidence.length })} testId="number-evidence">
         {r.number_evidence.length === 0 ? (
-          <p className="text-fg-sub">摘要、重點、讀者理由裡沒有需要對照的數字。</p>
+          <p className="text-fg-sub">{t("detail.evidence_empty")}</p>
         ) : (
-          <EvidenceTable rows={r.number_evidence} omittedDefault={omittedText(isUpload, sharepointUrl !== null)} />
+          <EvidenceTable rows={r.number_evidence} omittedFallback={omittedFallbackCode(isUpload, sharepointUrl !== null)} />
         )}
       </Section>
     </article>
@@ -328,39 +353,36 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
 }
 
 /**
- * Fallback for an omitted number when the API sent no reason (the API normally does, per report; see omitted_reason in
- * routes_reports.py). An uploaded report has no public original: point to SharePoint when it has a link, else say none.
+ * `omittedFallback` (a catalog code) is the sentence for an omitted number when the API sent neither a code nor a reason
+ * (the API normally does, per report; see omitted_reason in routes_reports.py). An uploaded report has no public original:
+ * point to SharePoint when it has a link, else say none (lib/backendLabels.ts).
  */
-function omittedText(isUpload: boolean, hasSharepoint: boolean): string {
-  if (!isUpload) return "對照省略：請看原文連結";
-  return hasSharepoint ? "對照省略：請看 SharePoint 上的原檔" : "對照省略：內部購買報告，沒有公開原文";
-}
-
-function EvidenceTable({ rows, omittedDefault }: { rows: NumberEvidence[]; omittedDefault: string }) {
+function EvidenceTable({ rows, omittedFallback }: { rows: NumberEvidence[]; omittedFallback: string }) {
+  const t = useT();
   return (
     <div className="overflow-x-auto rounded-xl border border-line bg-surface">
       <table className="w-full min-w-[760px] text-left text-sm">
         <thead className="text-xs text-fg-sub">
           <tr>
-            <th className="px-3 py-2 font-medium">數字</th>
-            <th className="px-3 py-2 font-medium">出現在</th>
-            <th className="px-3 py-2 font-medium">AI 有引用</th>
-            <th className="px-3 py-2 font-medium">原文句子</th>
+            <th className="px-3 py-2 font-medium">{t("detail.col_number")}</th>
+            <th className="px-3 py-2 font-medium">{t("detail.col_places")}</th>
+            <th className="px-3 py-2 font-medium">{t("detail.col_cited")}</th>
+            <th className="px-3 py-2 font-medium">{t("detail.col_sentence")}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((e, i) => (
             <tr key={i} data-testid="evidence-row" className="border-t border-line align-top">
               <td className="whitespace-nowrap px-3 py-2 font-semibold tabular-nums">{e.number}</td>
-              <td className="px-3 py-2 text-xs text-fg-sub">{e.places.map((p) => p.field).join("、") || "—"}</td>
-              <td className="px-3 py-2">{e.cited_by_ai ? "是" : "否"}</td>
+              <td className="px-3 py-2 text-xs text-fg-sub">{e.places.map((p) => fieldLabelText(p)).join(t("detail.list_sep")) || "—"}</td>
+              <td className="px-3 py-2">{e.cited_by_ai ? t("detail.yes") : t("detail.no")}</td>
               <td className="px-3 py-2">
                 {e.found && e.source_sentence ? (
                   <Highlight text={e.source_sentence} needle={e.number} />
                 ) : e.found && e.omitted ? (
-                  <span className="text-fg-sub">{e.omitted_reason || omittedDefault}</span>
+                  <span className="text-fg-sub">{omittedReasonText(e.omitted_code, e.omitted_reason, omittedFallback)}</span>
                 ) : (
-                  <span className="font-semibold text-danger">原文找不到這個數字</span>
+                  <span className="font-semibold text-danger">{t("detail.not_found_number")}</span>
                 )}
               </td>
             </tr>
@@ -371,18 +393,20 @@ function EvidenceTable({ rows, omittedDefault }: { rows: NumberEvidence[]; omitt
   );
 }
 
-function LanguageSwitch({ english, onChange }: { english: boolean; onChange: (english: boolean) => void }) {
+/** Which language the report's own summary is shown in. Named apart from components/LanguageSwitch (the interface language). */
+function SummaryLanguageSwitch({ english, onChange }: { english: boolean; onChange: (english: boolean) => void }) {
+  const t = useT();
   const base =
     "px-3 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus";
   const on = SEG_ON;
   const off = "text-fg hover:bg-fg/5";
   return (
-    <div className="mt-6 inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong" role="group" aria-label="摘要語言">
+    <div className="mt-6 inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong" role="group" aria-label={t("detail.summary_language")}>
       <button type="button" aria-pressed={!english} className={`${base} ${english ? off : on}`} onClick={() => onChange(false)}>
-        中文
+        {t("detail.summary_lang_zh")}
       </button>
       <button type="button" aria-pressed={english} className={`${base} ${english ? on : off}`} onClick={() => onChange(true)}>
-        English
+        {t("detail.summary_lang_en")}
       </button>
     </div>
   );
@@ -401,22 +425,23 @@ function EnglishView({
   write: WriteState;
   setWrite: (w: WriteState) => void;
 }) {
+  const t = useT();
   const en = r.english;
 
   const generate = () => {
     setWrite({ status: "working" });
     apiFetch<EnglishWriteResult>(`/api/reports/${r.id}/english`, { method: "PUT", json: {} })
       .then((res) => {
-        if (!res.english) throw new ApiError(0, "伺服器沒有回傳英文版，請重新整理");
+        if (!res.english) throw new ApiError(0, translate("detail.english_not_returned"));
         for (const w of res.warnings) console.warn("[english]", r.id, w);
         setWrite({ status: "idle" });
         onEnglish(r.id, res.english);
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
-        const message = err instanceof ApiError ? err.message : "發生未預期的錯誤";
+        const message = err instanceof ApiError ? err.message : translate("curate.unexpected");
         console.error("[english]", r.id, message);
-        setWrite({ status: "error", message: `英文版產生失敗：${message}` });
+        setWrite({ status: "error", message: translate("detail.english_generate_failed", { message }) });
       });
   };
 
@@ -424,12 +449,11 @@ function EnglishView({
     return (
       <Section title="English summary" testId="english">
         {!r.english_available ? (
-          <p className="text-fg-sub">這篇還沒有中文摘要，無法產生英文版。</p>
+          <p className="text-fg-sub">{t("detail.english_needs_chinese")}</p>
         ) : (
           <div className="rounded-xl border border-line bg-surface p-4">
             <p className="text-sm text-fg-sub">
-              這篇還沒有英文版。按下按鈕後由 AI 從原文寫英文摘要、重點與讀者理由（約 US$0.03，需要 30 到 60
-              秒），之後會保存，再看不會再花錢。
+              {t("detail.english_none")}
             </p>
             <button
               type="button"
@@ -437,7 +461,7 @@ function EnglishView({
               disabled={write.status === "working"}
               className={`${BTN_STRONG} mt-3 px-3 py-1.5 text-sm`}
             >
-              {write.status === "working" ? "產生中…" : "產生英文版"}
+              {write.status === "working" ? t("detail.english_generating") : t("detail.english_generate")}
             </button>
             {write.status === "error" && (
               <p role="alert" className={`${ALERT_DANGER} mt-3`}>
@@ -455,8 +479,8 @@ function EnglishView({
     <div data-testid="english">
       {en.check === "needs_review" && (
         <p role="status" className={`${ALERT_DANGER} mt-4`}>
-          <span className="font-semibold">需人工確認：</span>
-          {en.check_note ?? "英文版的數字沒有全部在原文找到。"}
+          <span className="font-semibold">{t("detail.english_needs_review")}</span>
+          {codedText(en.check_note_code, en.check_note_params, en.check_note) ?? t("detail.english_check_default")}
         </p>
       )}
       <Section title="Summary">
@@ -490,7 +514,7 @@ function EnglishView({
                 return (
                   <tr key={i} className={`border-t border-line ${primary ? "font-semibold" : ""}`}>
                     <td className="px-3 py-2">
-                      {(x.reader !== null && READER_EN[x.reader]) || x.reader || "—"}
+                      {(x.reader !== null && englishReaderName(x.reader)) || x.reader || "—"}
                       {primary && <span className="ml-1 text-xs text-fg-sub">(primary)</span>}
                     </td>
                     <td className="px-3 py-2 tabular-nums">{score ?? "—"}</td>
@@ -503,7 +527,7 @@ function EnglishView({
         </Section>
       )}
       <p className="mt-2 text-xs text-fg-sub">
-        英文版產生時間：{formatDateTime(en.generated_at)}。下方的數字對照表依中文摘要。
+        {t("detail.english_generated_at", { time: formatDateTime(en.generated_at) })}
       </p>
     </div>
   );

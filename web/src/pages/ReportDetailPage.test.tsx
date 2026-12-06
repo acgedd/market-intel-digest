@@ -200,9 +200,9 @@ describe("ReportDetailPage English version", () => {
     expect(put?.init.body).toBe("{}");
     expect(new Headers(put?.init.headers).get("X-MIR-Request")).toBe("1");
     const english = screen.getByTestId("english");
-    expect(within(english).getByText("Product management")).toBeInTheDocument();
+    expect(within(english).getByText("PM")).toBeInTheDocument();
     expect(within(english).getByText("(primary)")).toBeInTheDocument();
-    expect(within(english).getByText("Executives")).toBeInTheDocument();
+    expect(within(english).getByText("Executive")).toBeInTheDocument();
     // the number table (Chinese summary) is still there
     expect(screen.getByTestId("number-evidence")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "中文" }));

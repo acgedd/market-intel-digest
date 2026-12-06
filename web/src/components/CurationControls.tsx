@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../lib/api";
 import { SAVE_TIMEOUT_MS, TIMEOUT_MESSAGE, withTimeout } from "../lib/timeout";
 import { LIBRARIES } from "../lib/curateFilters";
+import { translate, useT, type MessageKey } from "../lib/i18n";
 import { useNotices, type NoticeKind } from "../lib/notices";
 import { CATEGORIES } from "../lib/reportFilters";
 import type { Curation, CurationWriteResult, Decision, Library, ReportCuration } from "../lib/types";
@@ -9,14 +10,11 @@ import { ALERT_DANGER, ALERT_WARN, INPUT, SEG_ON } from "../lib/ui";
 import { ManualMark } from "./ManualMark";
 
 /**
- * 挑選與歸類 controls for one report: 採用 / 不採用 / 未決定 buttons plus the 文件庫 and 子資料夾 selects.
+ * Review & Classify controls for one report: Adopt / Reject / Undecided buttons plus the Library and Subfolder selects.
  * Used by the report detail page and the curate list rows. Every click saves at once
  * (PUT decision / classification); the screen changes only after the server answered.
  */
 
-export const EXCLUDED_NOTE = "已被系統排除，不能採用";
-export const BUSY_NOT_SAVED = "系統忙碌（可能正在跑品質檢查），這次沒有儲存，請稍後再試";
-export const RESYNC_FAILED = "目前顯示的值可能不是最新的，請重新整理";
 export const AUTO = "auto";
 const INTERNAL: Library = "Internal Insight";
 
@@ -27,11 +25,11 @@ export { SAVE_TIMEOUT_MS, TIMEOUT_MESSAGE };
 const withSaveTimeout = <T,>(run: (signal: AbortSignal) => Promise<T>): Promise<T> =>
   withTimeout(run, SAVE_TIMEOUT_MS, "curation");
 
-// Button wording (採用), not the filter wording (已採用) of curateFilters.ts.
-const DECISION_BUTTONS: { value: Decision; label: string }[] = [
-  { value: "adopted", label: "採用" },
-  { value: "rejected", label: "不採用" },
-  { value: "undecided", label: "未決定" },
+// Button wording (Adopt), not the filter wording (Adopted) of curateFilters.ts.
+const DECISION_BUTTONS: { value: Decision; labelKey: MessageKey }[] = [
+  { value: "adopted", labelKey: "curate.decision_adopt" },
+  { value: "rejected", labelKey: "curate.decision_reject" },
+  { value: "undecided", labelKey: "curate.decision_undecided" },
 ];
 
 export interface CurationControlsProps {
@@ -74,8 +72,13 @@ interface Status {
 const IDLE = (id: number): Status => ({ id, saving: false, error: null, warnings: [] });
 
 function failureMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.status === 503 ? BUSY_NOT_SAVED : err.message;
-  return "發生未預期的錯誤";
+  if (err instanceof ApiError) return err.status === 503 ? translate("curate.busy_not_saved") : err.message;
+  return translate("curate.unexpected");
+}
+
+/** True when `message` already ends with the "may be out of date" sentence (in either language, in case the language changed meanwhile). */
+function hasResyncNote(message: string): boolean {
+  return (["zh-Hant", "en"] as const).some((lang) => message.endsWith(translate("curate.resync_failed", undefined, lang)));
 }
 
 function sameState(a: Curation, b: Curation): boolean {
@@ -93,6 +96,7 @@ export function CurationControls({
   onSaveStart,
   onSaveEnd,
 }: CurationControlsProps) {
+  const t = useT();
   const [local, setLocal] = useState({ from: curation, value: curation });
   const [status, setStatus] = useState<Status>(IDLE(reportId));
   const idRef = useRef(reportId);
@@ -156,8 +160,8 @@ export function CurationControls({
         if (!mounted.current || idRef.current !== requestId || seq.current !== mine) return;
         // we could not check: tell the user the shown value may be old
         setStatus((s) =>
-          s.id === requestId && s.error && !s.error.endsWith(RESYNC_FAILED)
-            ? { ...s, error: `${s.error} ${RESYNC_FAILED}` }
+          s.id === requestId && s.error && !hasResyncNote(s.error)
+            ? { ...s, error: `${s.error} ${translate("curate.resync_failed")}` }
             : s,
         );
       });
@@ -245,7 +249,7 @@ export function CurationControls({
   return (
     <div data-testid="curation-controls" data-report-id={reportId} className={compact ? "space-y-1.5" : "space-y-3"}>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="決定" className="inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong">
+        <div role="group" aria-label={t("curate.decision")} className="inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong">
           {DECISION_BUTTONS.map((d) => {
             const pressed = value.decision === d.value;
             const blocked = d.value === "adopted" && excluded;
@@ -257,20 +261,20 @@ export function CurationControls({
                 // while saving: aria-disabled, not disabled, so the keyboard focus stays on the button
                 aria-disabled={saving || undefined}
                 disabled={blocked}
-                title={blocked ? EXCLUDED_NOTE : undefined}
+                title={blocked ? t("curate.excluded_note") : undefined}
                 onClick={() => chooseDecision(d.value)}
                 className={`${btn} ${pressed ? SEG_ON : "text-fg enabled:hover:bg-fg/5"}`}
               >
-                {d.label}
+                {t(d.labelKey)}
               </button>
             );
           })}
         </div>
         {/* always mounted, so screen readers announce what appears in it */}
         <div role="status" aria-live="polite" className={current.warnings.length > 0 ? "basis-full" : undefined}>
-          {saving && <span className="text-sm text-fg-sub">儲存中…</span>}
+          {saving && <span className="text-sm text-fg-sub">{t("curate.saving")}</span>}
           {current.warnings.length > 0 && (
-            <ul aria-label="儲存提醒" className="space-y-1">
+            <ul aria-label={t("curate.save_notes")} className="space-y-1">
               {current.warnings.map((w, i) => (
                 <li key={i} className={ALERT_WARN}>
                   {w}
@@ -280,11 +284,11 @@ export function CurationControls({
           )}
         </div>
       </div>
-      {excluded && <p className="text-xs text-fg-sub">{EXCLUDED_NOTE}</p>}
+      {excluded && <p className="text-xs text-fg-sub">{t("curate.excluded_note")}</p>}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <FieldSelect
-          label="文件庫"
+          label={t("curate.library")}
           compact={compact}
           field={library}
           options={libraryOptions}
@@ -293,7 +297,7 @@ export function CurationControls({
           onPick={(v) => chooseField("library", v)}
         />
         <FieldSelect
-          label="子資料夾"
+          label={t("curate.subfolder")}
           compact={compact}
           field={value.category}
           options={CATEGORIES}
@@ -329,6 +333,7 @@ function FieldSelect({
   className: string;
   onPick: (value: string) => void;
 }) {
+  const t = useT();
   return (
     <div className="inline-flex items-center gap-1.5">
       {!compact && (
@@ -346,7 +351,7 @@ function FieldSelect({
         className={className}
         onChange={(e) => onPick(e.target.value)}
       >
-        <option value={AUTO}>自動（{field.auto ?? "無"}）</option>
+        <option value={AUTO}>{t("curate.auto_option", { value: field.auto ?? t("curate.none") })}</option>
         {options.map((o) => (
           <option key={o} value={o}>
             {o}

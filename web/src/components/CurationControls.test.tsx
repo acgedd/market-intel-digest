@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFetch, json, type FakeCall, type FakeHandler } from "../test/fakeFetch";
 import { curation as makeCuration } from "../test/samples";
 import type { Curation } from "../lib/types";
-import { BUSY_NOT_SAVED, CurationControls, EXCLUDED_NOTE } from "./CurationControls";
+import { zh } from "../lib/i18n/zh";
+import { CurationControls } from "./CurationControls";
+
+// the texts moved into the catalog (i18n); the tests run in Chinese, as before
+const BUSY_NOT_SAVED = zh["curate.busy_not_saved"];
+const EXCLUDED_NOTE = zh["curate.excluded_note"];
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -4,6 +4,7 @@
  * parts cannot drift apart. Values that do not look right are ignored.
  */
 
+import type { MessageKey } from "./i18n";
 import { DEFAULT_FILTERS, parseFilters, toApiQuery, toSearchParams, type ReportFilters } from "./reportFilters";
 import type { Decision, Library } from "./types";
 
@@ -13,6 +14,13 @@ export const DECISION_LABELS: Record<Decision, string> = {
   undecided: "未決定",
   adopted: "已採用",
   rejected: "不採用",
+};
+
+/** Catalog keys for showing the decision filter values (the values themselves stay what the address and the API use). */
+export const DECISION_LABEL_KEYS: Record<Decision, MessageKey> = {
+  undecided: "curate.filter_decision_undecided",
+  adopted: "curate.filter_decision_adopted",
+  rejected: "curate.filter_decision_rejected",
 };
 
 /** The two filters only the curation page has. */
