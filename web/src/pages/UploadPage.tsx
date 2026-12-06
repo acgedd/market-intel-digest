@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { backendText, translate, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
+import { backendText, translate, useLang, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
 import { withTimeout } from "../lib/timeout";
 import { ALERT_DANGER, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 
@@ -120,6 +120,7 @@ function maybeAccepted(err: unknown): boolean {
 
 export default function UploadPage() {
   const t = useT();
+  const [lang] = useLang();
   const [file, setFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0); // a new key empties the file input after a successful upload
   const [fields, setFields] = useState<Fields>(EMPTY);
@@ -393,7 +394,7 @@ export default function UploadPage() {
                   {STATUS_LABEL[item.upload_status] ? t(STATUS_LABEL[item.upload_status]) : item.upload_status}
                 </span>
                 {item.upload_status === "failed" && item.upload_error && (
-                  <span className="basis-full text-danger">{item.upload_error}</span>
+                  <span className="basis-full text-danger">{lang === "zh-Hant" ? item.upload_error : t("upload.processing_failed")}</span>
                 )}
               </li>
             ))}

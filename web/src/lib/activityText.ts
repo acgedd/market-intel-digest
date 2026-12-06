@@ -31,8 +31,9 @@ export function activityReason(row: Pick<ActivityRow, "reason" | "reason_code" |
   const code = typeof row.reason_code === "string" ? codeOf(row.reason_code, row.reason_params) : row.reason_code;
   const own = typeof row.reason === "string" && row.reason.trim() !== "";
   if (typeof code === "string" && has(code) && !(lang === "zh-Hant" && own)) {
-    // a known code whose numbers did not arrive: the sentence is still shown, a dash stands for each missing number
-    return translate(code, shown, lang).replace(/\{\w+\}/g, "—");
+    // a known code whose numbers did not arrive: the sentence is still shown, a dash stands for each number that is missing
+    const missing = [...translate(code, undefined, lang).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((name) => !(name in shown));
+    return translate(code, { ...shown, ...Object.fromEntries(missing.map((name) => [name, "\u2014"])) }, lang);
   }
   return backendText(code, shown, row.reason, lang);
 }
