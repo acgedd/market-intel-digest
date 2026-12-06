@@ -1,8 +1,23 @@
 # 目前進度
 
-最後更新：2026-12-06 下午（UI 深色改版已上線；CSP 修正已 push、還沒部署；見「下次從這裡接」）
+最後更新：2026-12-06 下午（CSP 修正已部署到 Agent37；見「2026-12-06 CSP 修正部署」）
 
-## 下次從這裡接（2026-12-06 下午）
+## 2026-12-06 CSP 修正部署（完成，等使用者 Safari 看一次）
+
+- 使用者核准計畫後，Claude 經 SSH 照 `deploy_agent37.md` 第 11 節部署（14:56 台灣時間）。
+  - `-CodeOnly -KeywordsPath` 打包 commit `4e54b17`（比 `3f0f914` 只多文件；5.11 MB，md5 `d411dfb7…ebf6f`）；上傳後 md5 相同、包內沒有資料庫。舊包改名 `~/mir-update-ac0d420.tar.gz`。
+  - 確認沒有蒐集在跑；停止伺服器；備份 `~/mir-db-backups/mir-20261206-065635.db`（integrity ok，reports 1051、activity_log 5376）。
+  - 換程式（舊版 `~/mir-old` = `ac0d420`，前一個改名 `mir-old-<時間>`）；migrate 顯示已是最新；啟動 PID 1610。
+- 檢查（公開網址從本機電腦打）：health、`/login`、`/curate`、`/upload`、`/settings` 200；未登入 `/api/reports`、`/api/auth/me` 401；`/.env`、`/docs`、`/data/mir.db` 404；JS、CSS、woff2 字型 200。
+  - CSP：`/login` 有 1 個 CSP meta，內容 `default-src 'self'; script-src 'self'; … form-action 'self'`，沒有 frame-ancestors；回應標頭仍是代理的 `frame-ancestors *`（預期，防嵌入靠 `FramedNotice`）。
+  - 伺服器：只有 1 個伺服器；server.log 沒錯誤、沒 key；`.env` 的 `MIR_SCHEDULER=true`、`MIR_KEYWORDS` 還在。
+- 注意：公開網址是 `8e9895a4…agent37.app`，不是 SSH 主機名 `8i5z93vsk3.agent37.app`（後者的 https 要 `X-Agent37-Key`，一律 401）。第 10 節的 curl 檢查要用公開網址。
+- 下一步：
+  1. 使用者用 Safari 開公開網址看一次（登入、挑選頁、字型）。
+  2. 2026-12-07 週一 03:00 第一次正式排程：跑完看設定頁「最近執行」。
+  3. 之後照下面「之後（都先問）」。
+
+## 先前的交接（2026-12-06 下午，部署前）
 
 - 現況：
   - GitHub main = `3f0f914`（工作區乾淨，只有 `.claude/` 沒進 Git）。
