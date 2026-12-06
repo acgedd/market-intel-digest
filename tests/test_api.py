@@ -179,7 +179,7 @@ def test_every_protected_route_needs_login(app, client):
             continue
         r = client.request(method, concrete(path))
         assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
-        assert r.json() == {"detail": "請先登入"}
+        assert r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
         checked += 1
     assert checked >= 3            # /api/auth/me, /docs, /openapi.json at least
 
@@ -213,7 +213,7 @@ def test_wrong_login_same_message(client, username, password):
     """3."""
     r = login(client, username, password)
     assert r.status_code == 401
-    assert r.json() == {"detail": "帳號或密碼錯誤"}
+    assert r.json() == {"detail": "帳號或密碼錯誤", "code": "auth.bad_credentials"}
     assert COOKIE_NAME not in r.headers.get("set-cookie", "")
 
 
@@ -522,7 +522,7 @@ def test_login_needs_json(client):
 
 # ---------- login and logout: the Origin check (user decision 2026-11-28) ----------
 
-BAD_ORIGIN_BODY = {"detail": "請求來源不符，已拒絕"}
+BAD_ORIGIN_BODY = {"detail": "請求來源不符，已拒絕", "code": "request.bad_origin"}
 FOREIGN = {"Origin": "https://evil.example"}
 PROXY_NET = (ipaddress.ip_network("10.0.0.0/8"),)
 FROM_PROXY = ("10.0.0.5", 5000)
@@ -694,7 +694,7 @@ def test_auth_db_busy_gives_503(app, client, monkeypatch):
     monkeypatch.setattr(app.state.auth, "get_session", busy)
     r = client.get("/api/auth/me")
     assert r.status_code == 503
-    assert r.json() == {"detail": "系統忙碌，請稍後再試"}
+    assert r.json() == {"detail": "系統忙碌，請稍後再試", "code": "server.busy"}
     assert any(row.step == "api_error" for row in db.recent_activity(20, engine=app.state.engine))
 
 
@@ -1147,7 +1147,7 @@ def test_long_ai_quotes_are_clipped_like_source_sentences(authed, app):
     assert len(cut) <= 602 and cut != sentence
     [evidence] = [e for e in body["number_evidence"] if e["cited_by_ai"]]
     assert evidence["ai_quote"] == evidence["source_sentence"] == cut
-    assert body["cited_numbers"] == [{"number": "77777", "quote": cut, "omitted": False, "omitted_reason": None}]
+    assert body["cited_numbers"] == [{"number": "77777", "quote": cut, "omitted": False, "omitted_reason": None, "omitted_code": None}]
     assert body["key_numbers"][0]["quote"] == export.clip_quote(sentence, "77777 億元", always_cut=True)
     with Session(app.state.engine) as s:
         report = s.get(db.Report, 1)
@@ -1841,7 +1841,7 @@ def test_internal_error_hides_details(app, monkeypatch):
         assert login(c).status_code == 204
         r = c.get("/api/reports")
     assert r.status_code == 500
-    assert r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試"}
+    assert r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試", "code": "server.internal_error"}
     for leak in ("SELECT", "extracted_text", "secret", "mir.db", "Traceback", "OperationalError"):
         assert leak not in r.text
     logged = [x for x in db.recent_activity(20, engine=app.state.engine) if x.step == "api_error"]

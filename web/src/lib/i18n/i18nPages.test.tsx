@@ -25,8 +25,8 @@ afterEach(() => {
 });
 
 const noCjk = (what: string) => {
-  const text = uiText();
-  expect(firstCjkLine(text), `${what}: Chinese is still on the page`).toBeNull();
+  const hit = firstCjkLine(uiText());
+  if (hit !== null) throw new Error(`${what}: Chinese is still on the page, near: ${hit}`);
 };
 
 const radio = (name: string) => screen.findByRole("radio", { name });
@@ -356,14 +356,14 @@ describe("fixed values (L-05)", () => {
     await userEvent.selectOptions(select, option);
     await waitFor(() => expect(decodeURIComponent(screen.getByTestId("where").textContent ?? "")).toContain("reader=業務"));
     const list = calls.filter((c) => c.url.pathname === "/api/curation/reports" && c.url.searchParams.get("page_size") !== "1");
-    expect(list.at(-1)!.url.searchParams.get("reader")).toBe("業務");
+    expect(list.at(-1)!.url.searchParams.get("primary_reader")).toBe("業務");
   });
 
   it("L-05 an address made in Chinese mode still works in English: same API query, boxes ticked", async () => {
     const calls = await openPage("/curate?relevance=低&reader=研發", "en", () => screen.findAllByTestId("curate-row"));
     const list = calls.filter((c) => c.url.pathname === "/api/curation/reports" && c.url.searchParams.get("page_size") !== "1");
     expect(list[0].url.searchParams.getAll("relevance")).toEqual(["低"]);
-    expect(list[0].url.searchParams.get("reader")).toBe("研發");
+    expect(list[0].url.searchParams.get("primary_reader")).toBe("研發");
     expect(screen.getByRole("checkbox", { name: /Low/ })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: /High/ })).not.toBeChecked();
   });

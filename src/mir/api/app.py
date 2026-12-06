@@ -19,6 +19,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 from sqlalchemy import Engine, create_engine
 from starlette.concurrency import run_in_threadpool
 
@@ -27,6 +29,8 @@ from mir.api import (routes_activity, routes_auth, routes_curate, routes_english
 from mir.api.auth_store import AuthStore, AuthStoreBusy
 from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
+from mir.api.errors import (INVALID, NOT_FOUND, SERVER_BUSY, SERVER_BUSY_NOT_SAVED, SERVER_ERROR, ApiError, code_for_status,
+                            error_body)
 from mir import llm, upload
 from mir.db import log_activity, redact
 from mir.scheduler import SchedulerLoop, reap_stale, spawn_scheduled_run
@@ -76,7 +80,7 @@ class NoSlashRedirect:
         if scope["type"] == "http":
             path = scope["path"]
             if path != "/" and path.endswith("/") and (self.pages or path.startswith("/api/")):
-                return await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+                return await JSONResponse({"detail": "Not Found", "code": NOT_FOUND}, status_code=404)(scope, receive, send)
         await self.app(scope, receive, send)
 
 
@@ -157,25 +161,38 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_request: Request, exc: RequestValidationError):
-        return JSONResponse(status_code=422, content={"detail": _validation_message(exc)})
+        return JSONResponse(status_code=422, content={"detail": _validation_message(exc), "code": INVALID})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_request: Request, exc: StarletteHTTPException):
+        """Every HTTP error answers {detail, code[, params]}: an ApiError brings its own code, the router's own
+        404 / 405 get a generic one. Headers (Retry-After) are kept; a status without a body stays bodiless."""
+        headers = getattr(exc, "headers", None)
+        if exc.status_code in (204, 304) or 100 <= exc.status_code < 200:
+            return Response(status_code=exc.status_code, headers=headers)
+        if isinstance(exc, ApiError):
+            body = error_body(exc.detail, exc.code, exc.params)
+        else:
+            body = error_body(str(exc.detail), code_for_status(exc.status_code))
+        return JSONResponse({**body}, status_code=exc.status_code, headers=headers)     # body: detail, code, params
 
     @app.exception_handler(AuthStoreBusy)
     async def _auth_busy(request: Request, exc: AuthStoreBusy):
         log_api_error(app, f"{request.method} {request.url.path}", exc)
-        return JSONResponse(status_code=503, content={"detail": BUSY})
+        return JSONResponse(status_code=503, content={"detail": BUSY, "code": SERVER_BUSY})
 
     @app.exception_handler(ReportDbBusy)
     async def _report_db_busy(request: Request, exc: ReportDbBusy):
         # the lock is probably still held: wait only 1 s for the error row, off the event loop
         await run_in_threadpool(log_api_error, app, f"{request.method} {request.url.path}", exc,
                                 engine=app.state.auth_log_engine)
-        return JSONResponse(status_code=503, content={"detail": NOT_SAVED_BUSY},
+        return JSONResponse(status_code=503, content={"detail": NOT_SAVED_BUSY, "code": SERVER_BUSY_NOT_SAVED},
                             headers={"Retry-After": str(BUSY_RETRY_SECONDS)})
 
     @app.exception_handler(Exception)
     async def _internal_error(request: Request, exc: Exception):
         log_api_error(app, f"{request.method} {request.url.path}", exc)
-        return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR})
+        return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR, "code": SERVER_ERROR})
 
     @app.get("/api/health", tags=["system"])
     def health() -> dict:

@@ -7,13 +7,14 @@ import hmac
 import sys
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import EVENT_LOCKED, EVENT_LOGIN_FAIL, EVENT_LOGIN_OK, EVENT_LOGOUT, SessionInfo
+from mir.api.errors import ApiError
 from mir.api.passwords import verify_password
 from mir.api.security import (COOKIE_NAME, client_ip, rate_limit_key, require_json, require_login_origin,
                               require_session)
@@ -92,8 +93,9 @@ async def login(body: LoginBody, request: Request) -> Response:
         if retry:
             debug_login_ip(request, ip, key, "鎖定中仍嘗試登入")
             await run_in_threadpool(record_auth, request, EVENT_LOCKED, ip, "鎖定中仍嘗試登入")
-            raise HTTPException(status_code=429, headers={"Retry-After": str(retry)},
-                                detail=f"登入失敗太多次，請 {(retry + 59) // 60} 分鐘後再試")
+            minutes = (retry + 59) // 60
+            raise ApiError(429, f"登入失敗太多次，請 {minutes} 分鐘後再試", code="auth.login_locked",
+                           params={"minutes": minutes}, headers={"Retry-After": str(retry)})
 
         if not await run_in_threadpool(_credentials_ok, s, body.username, body.password):
             debug_login_ip(request, ip, key, "登入失敗")
@@ -102,7 +104,7 @@ async def login(body: LoginBody, request: Request) -> Response:
             if locked:
                 await run_in_threadpool(record_auth, request, EVENT_LOCKED, ip,
                                         f"{s.ip_fail_limit} 次失敗，鎖 {s.ip_lock_seconds // 60} 分鐘")
-            raise HTTPException(status_code=401, detail=WRONG_LOGIN)
+            raise ApiError(401, WRONG_LOGIN, code="auth.bad_credentials")
 
         await run_in_threadpool(store.record_attempt, key, True)
     await run_in_threadpool(store.purge_expired)

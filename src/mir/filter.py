@@ -389,6 +389,9 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             log_activity(STEP_RUN, run_id=summary.run_id,
                          reason=f"已花 US${summary.cost_usd:.4f}，達到單次上限 "
                                 f"US${settings.max_cost_usd_per_run:g}；尚有 {remaining} 篇未篩選",
+                         reason_code="activity.filter_cost_limit",
+                         reason_params={"spent": round(summary.cost_usd, 4),
+                                        "limit": settings.max_cost_usd_per_run, "remaining": remaining},
                          error="cost limit reached; waiting for a person to decide", engine=engine)
             echo(f"  已達單次花費上限 US${settings.max_cost_usd_per_run:g}，停止。尚有 {remaining} 篇未篩選。")
             break
@@ -402,7 +405,8 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             _save_error(engine, r.id, row.error, None)
             log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id,
                          source=r.source_domain, result_count=1, kept_count=0,
-                         reason=f"report_id={r.id}", error=row.error, engine=engine)
+                         reason=f"report_id={r.id}", reason_code="activity.filter_error",
+                         reason_params={"report_id": r.id}, error=row.error, engine=engine)
             echo(f"  [錯誤] #{r.id} {row.error}")
             continue
         row.basis, content = prepared
@@ -429,6 +433,8 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             remaining = len(reports) - len(summary.rows)
             log_activity(STEP_RUN, run_id=summary.run_id,
                          reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未篩選",
+                         reason_code="activity.filter_monthly_stop",
+                         reason_params={"spent": round(summary.cost_usd, 4), "remaining": remaining},
                          error=str(exc), engine=engine)
             echo(f"  {exc}。尚有 {remaining} 篇未篩選。")
             break
@@ -437,7 +443,8 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
             _save_error(engine, r.id, row.error, row.basis)
             log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id,
                          source=r.source_domain, result_count=1, kept_count=0,
-                         reason=f"report_id={r.id} | basis={row.basis}", error=row.error,
+                         reason=f"report_id={r.id} | basis={row.basis}", reason_code="activity.filter_error",
+                         reason_params={"report_id": r.id, "basis": row.basis}, error=row.error,
                          engine=engine)
             echo(f"  [錯誤] #{r.id} {row.error}")
             continue
@@ -452,6 +459,11 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
                              f"topics={','.join(v.topic_ids) or '-'} | lines={','.join(v.product_lines) or '-'} | "
                              f"{v.reason} | report_id={r.id}"
                              + (f" | previous={row.previous}" if row.previous else "")),
+                     reason_code="activity.filter_result",
+                     reason_params={"report_id": r.id, "relevance": v.relevance, "report_type": v.report_type,
+                                    "basis": row.basis, "topics": ",".join(v.topic_ids),
+                                    "lines": ",".join(v.product_lines), "date_unknown": r.published_at is None,
+                                    **({"previous": row.previous} if row.previous else {})},
                      engine=engine)
         echo(f"  [{v.relevance}] #{r.id} {v.reason}")
 
@@ -466,6 +478,11 @@ def check_relevance(config: KeywordConfig | None = None, settings: FilterSetting
                  reason=" ".join(f"{k}={c[k]}" for k in ("高", "中", "低", "無關", "error"))
                         + f" | snippet_only={sum(1 for r in summary.rows if r.basis == BASIS_SNIPPET_ONLY)}"
                         + f" | cache saved US${summary.cache_savings_usd:.6f} | prompt={version}",
+                 reason_code="activity.filter_run",
+                 reason_params={"high": c["高"], "mid": c["中"], "low": c["低"], "irrelevant": c["無關"],
+                                "error": c["error"],
+                                "snippet_only": sum(1 for r in summary.rows if r.basis == BASIS_SNIPPET_ONLY),
+                                "cache_saved": round(summary.cache_savings_usd, 6), "prompt": version},
                  engine=engine)
     return summary
 
