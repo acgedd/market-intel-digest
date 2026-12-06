@@ -30,6 +30,7 @@
 | e1 | 摘要中英文切換（使用者 2026-11-30 新增） | 完成（等部署） | Claude | （見本次 commit） | 報告頁「中文／English」；按 English 時伺服器用 Sonnet 從原文寫英文摘要、重點、讀者理由並保存；同一套數字檢查；每 24 小時上限 US$1；伺服器 key 用 `scripts/set_server_ai_key.py` 放（部署文件第 14 節）；reviewer 審查沒有阻擋，High 1、Medium 2–5、Low 7–10 已修 |
 | ui | UI 深色改版 | 完成並部署（2026-12-06）：使用者目視驗收通過，加「已採用 N」（UC-14）；main `ac0d420` 已 push；Agent37 跑 `ac0d420`（pytest 2372+2 skip、Vitest 624、build、e2e 89+1 skip、部署包驗證 615 項） | 經理 Claude；worker A（任務 1–3a）、worker B（3b、5）、QA/RD（4a、4b）（Sonnet） | `98c9476`（文件） | 設計 `docs/superpowers/specs/2026-12-05-ui-dark-redesign-design.md`；計畫 `docs/superpowers/plans/2026-12-05-ui-dark-redesign.md`；例子 `docs/features/ui_curate.feature`；分支 `feat/ui-dark`（經理 worktree `.claude/worktrees/mgr-ui`） |
 | i18n | 介面中英切換 | 完成並部署（2026-12-06）：使用者目視驗收通過；Agent37 跑 `65776f3`（migrate 加 activity_log 兩欄）；L-14 英文字體等使用者選：pytest 2496+2 skip、Vitest 782+1 skip、build、e2e 147+1 skip、部署包驗證 624 項 | 經理 Claude；QA、RD A／B／C1／C2、e2e 修正（Sonnet） | `65776f3` | 計畫 `docs/planning/i18n_plan.md`；例子 `docs/features/i18n.feature`（L-01–L-15）；分支 `feat/i18n`（經理 worktree `.claude/worktrees/mgr-i18n`） |
+| motion | 動態設計（成功回饋與通知） | 完成並部署（2026-12-07）：Agent37 跑 `f04d6ef`；Vitest 830+1 skip、build、e2e 155、pytest 2496+2 skip、部署包驗證 624 項；等使用者目視 | Claude（自己寫）；reviewer（Sonnet） | `f04d6ef` | 設計 `docs/superpowers/specs/2026-12-06-motion-design.md`；例子 `docs/features/motion.feature`（M-01–M-16）；分支 `feat/motion` |
 | s27 | 階段 2 驗收 | 未開始 | 未指定 | | 依路線圖完成標準逐條檢查 |
 
 ## 階段 3
