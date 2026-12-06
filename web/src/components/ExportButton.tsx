@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiError, apiDownload, saveBlob } from "../lib/api";
+import { translate, useT } from "../lib/i18n";
 import { BTN_STRONG } from "../lib/ui";
 
 type ExportState =
@@ -8,17 +9,16 @@ type ExportState =
   | { status: "done"; count: number | null; warning: string | null }
   | { status: "error"; message: string };
 
-const ACTIVITY_LOG_FAILED = "檔案已下載，但動態紀錄沒有寫進去";
-
 function warningText(warning: string): string {
-  return warning === "activity-log-failed" ? ACTIVITY_LOG_FAILED : `檔案已下載，但伺服器回報警告：${warning}`;
+  return warning === "activity-log-failed" ? translate("curate.export_log_failed") : translate("curate.export_warning", { warning });
 }
 
 /**
- * 「匯出已採用的 N 篇（zip）」. `adoptedTotal` is what the export contains (all adopted reports, whatever the
+ * "Export N adopted reports (zip)". `adoptedTotal` is what the export contains (all adopted reports, whatever the
  * page filters are); null = not known yet. The download goes through fetch so every failure shows on screen.
  */
 export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) {
+  const t = useT();
   const [state, setState] = useState<ExportState>({ status: "idle" });
   const running = state.status === "running";
   const empty = adoptedTotal === 0;
@@ -34,7 +34,7 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
       console.error("[export]", err);
       setState({
         status: "error",
-        message: err instanceof ApiError ? err.message : "下載檔案失敗，請再試一次或重新整理頁面",
+        message: err instanceof ApiError ? err.message : translate("curate.export_download_failed"),
       });
     }
   };
@@ -47,15 +47,19 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
         onClick={run}
         className={`${BTN_STRONG} px-3 py-1.5 text-sm`}
       >
-        {running ? "匯出中…" : adoptedTotal === null ? "匯出已採用的報告（zip）" : `匯出已採用的 ${adoptedTotal} 篇（zip）`}
+        {running
+          ? t("curate.export_running")
+          : adoptedTotal === null
+            ? t("curate.export_button_unknown")
+            : t("curate.export_button", { n: adoptedTotal })}
       </button>
-      {empty && !running && <p className="text-xs text-fg-sub">還沒有採用任何報告</p>}
-      <p className="text-xs text-fg-sub">匯出全部已採用的報告，不受篩選影響</p>
+      {empty && !running && <p className="text-xs text-fg-sub">{t("curate.export_none")}</p>}
+      <p className="text-xs text-fg-sub">{t("curate.export_note")}</p>
       <div aria-live="polite">
         {state.status === "done" && (
           <>
             <p className="text-sm text-fg" data-testid="export-done">
-              {state.count === null ? "已下載" : `已下載 ${state.count} 篇`}
+              {state.count === null ? t("curate.export_done") : t("curate.export_done_count", { n: state.count })}
             </p>
             {state.warning && (
               <p role="status" className="text-sm text-warn" data-testid="export-warning">
@@ -66,7 +70,7 @@ export function ExportButton({ adoptedTotal }: { adoptedTotal: number | null }) 
         )}
         {state.status === "error" && (
           <p role="alert" className="text-sm text-danger" data-testid="export-error">
-            匯出失敗：{state.message}
+            {t("curate.export_failed", { message: state.message })}
           </p>
         )}
       </div>

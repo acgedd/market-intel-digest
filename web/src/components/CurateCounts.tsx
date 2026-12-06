@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, isTimeoutError } from "../lib/api";
 import { countApiQuery, type CountKind } from "../lib/curateCounts";
+import { useT, type MessageKey } from "../lib/i18n";
 import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type { CurationPage } from "../lib/types";
 import { FOCUS_RING } from "../lib/ui";
@@ -14,13 +15,14 @@ import { FOCUS_RING } from "../lib/ui";
 
 type Counts = Record<CountKind, number | null>;
 
-const ITEMS: { kind: CountKind; label: string; testId: string }[] = [
-  { kind: "undecided", label: "待挑選", testId: "count-undecided" },
-  { kind: "thisWeek", label: "本週新增", testId: "count-this-week" },
-  { kind: "adopted", label: "已採用", testId: "count-adopted" },
+const ITEMS: { kind: CountKind; labelKey: MessageKey; testId: string }[] = [
+  { kind: "undecided", labelKey: "curate.count_undecided", testId: "count-undecided" },
+  { kind: "thisWeek", labelKey: "curate.count_this_week", testId: "count-this-week" },
+  { kind: "adopted", labelKey: "curate.count_adopted", testId: "count-adopted" },
 ];
 
 export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPick: (kind: CountKind) => void }) {
+  const t = useT();
   // null = not known (still loading, or it failed): shown as 「—」
   const [counts, setCounts] = useState<Counts>({ undecided: null, thisWeek: null, adopted: null });
 
@@ -61,7 +63,7 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
 
   return (
     <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-fg-sub">
-      {ITEMS.map(({ kind, label, testId }) => (
+      {ITEMS.map(({ kind, labelKey, testId }) => (
         <button
           key={kind}
           type="button"
@@ -69,7 +71,7 @@ export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPic
           onClick={() => onPick(kind)}
           className={`rounded-md py-1 text-left hover:underline hover:underline-offset-3 ${FOCUS_RING}`}
         >
-          <span>{label}</span>{" "}
+          <span>{t(labelKey)}</span>{" "}
           <span className="font-semibold text-fg tabular-nums">{counts[kind] ?? "—"}</span>
         </button>
       ))}
