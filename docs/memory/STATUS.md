@@ -29,7 +29,12 @@
   2. 2026-12-07 週一 03:00 第一次正式排程：跑完看設定頁「最近執行」。
   3. 決定 CSP 被代理換掉的問題要不要處理（例如問 Agent37 能不能保留程式的 CSP，或改用 `<meta>` CSP，`<meta>` 不能設 frame-ancestors）。
   4. B「已用於電子報」：照 AI x BDD 先寫例子給使用者看（約 1 天，不花 AI 費用）。
-  5. 清理 worker worktree（先問）。
+  5. （已完成，使用者同意）清理 worker worktree：13 個 `agent-*` worktree 與分支刪除（都已在 main；先拆掉指向主目錄 `.venv` 的 junction，主目錄 `.venv` 檔案數不變）。留著經理的 `mgr-ui`（已合進 main）。
+- 2026-12-06 README 改寫成英文（使用者同意，`04caea8`）：照目前功能寫，不放伺服器位址、client 名稱。
+- 使用者問公開 repo 要藏什麼（還沒決定要不要公開）。Claude 掃描結果：
+  - 一定要處理：255 個 commit 的作者 email 是使用者的 Gmail；Agent37 執行個體 ID 與公開網址（STATUS、ROADMAP、`deploy_walkthrough_beginner.md`）；`docs/evidence/` 的真實報告摘要與引用數字（版權）；client 名稱（15 個檔案）、14 家競爭者清單、照需求規格寫的規劃文件（要 client 同意）；使用者電腦的 Windows 路徑（含帳號名稱）。
+  - 沒問題：沒有真的 key（歷史裡只有測試用假字串與範本）；`.env`、資料庫、Excel、`docs/requirements/`、`docs/competition/` 從沒進過 Git。
+  - 建議：不要直接把這個 repo 改公開；另開公開 repo，放整理過的最新版、一個 commit、noreply email；先問 client，並確認比賽規則（截止前公開是否影響）。
 - （舊）等使用者：用眼睛驗收新畫面。
   - 本機看法：後端用 worktree 的程式、暫存資料庫複本 `$env:TEMP\mir-ui-review.db`（mir.db 的複本，11/25 的舊資料，沒有上傳與電子報草稿），前端 `cd .claude\worktrees\mgr-ui\web; npm run dev`，開 http://127.0.0.1:5173/login。
   - 後端啟動指令見 CLAUDE.md「常用指令」那三行註解：worktree 沒有 `.env`，只把 4 個登入欄位讀進來，不載入 AI／搜尋 key，不會花錢。
