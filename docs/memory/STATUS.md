@@ -13,7 +13,9 @@
   - A 已做完（未 commit）：數字列加「已採用 N」（UC-14），不限相關度（Claude 提議，feature 檔有標）；點了套用 decision=adopted、relevance=any。Vitest 624 全過、build 成功；e2e 全部跑一次 86 過、UC-14 兩個瀏覽器重跑通過。
   - WebKit 換頁中斷自己的 `/api/` 請求時報「… cannot load … due to access control checks.」（訊息裡網址寫成 `http: /…`），讓 `curate-filters`、`report-detail` 偶爾失敗；`e2e/helpers.ts` 的 `collectPageErrors` 改成只在 WebKit、只對同源 `/api/` 忽略這句（使用者同意）。
   - 完成紀錄寫在設計文件第 14 節（對比表、大小、UC 對照表）。最後一次：Vitest 624、build、tsc 0 錯誤、e2e 89 過 1 跳過。
-  - 下一步（每步先問）：`verify_deploy_bundle.py --browser` → merge 進 main → push → 部署 Agent37。
+  - `verify_deploy_bundle.py --browser` 615 項全部通過（commit `14330a6`，包 5.09 MB）。
+  - 使用者同意後 main fast-forward 到 `14330a6`（main 上未 commit 的指路幾行照計畫丟掉）。
+  - 下一步（每步先問）：push → 部署 Agent37（`-CodeOnly`，不用 migrate）→ 清理 worker worktree。
 - （舊）等使用者：用眼睛驗收新畫面。
   - 本機看法：後端用 worktree 的程式、暫存資料庫複本 `$env:TEMP\mir-ui-review.db`（mir.db 的複本，11/25 的舊資料，沒有上傳與電子報草稿），前端 `cd .claude\worktrees\mgr-ui\web; npm run dev`，開 http://127.0.0.1:5173/login。
   - 後端啟動指令見 CLAUDE.md「常用指令」那三行註解：worktree 沒有 `.env`，只把 4 個登入欄位讀進來，不載入 AI／搜尋 key，不會花錢。
