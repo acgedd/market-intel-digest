@@ -4,6 +4,9 @@
 # 做法：伺服器把 CSP（除了 frame-ancestors）也放進網頁的 <meta>；被別的網站嵌入時不顯示內容。
 # 測試名稱帶情境編號（pytest: test_c01_...；Vitest、Playwright: "C-01 ..."；verify_csp_browser.mjs: 段落標記 "C-04"）。
 # tests/test_csp_coverage.py 檢查每個編號都有對應的測試。
+# 資安審查（2026-12-06）提醒：登入 cookie 的 SameSite=Strict 是看「同一個網站」（註冊網域），不是完全同一個主機名稱。
+# 如果 Agent37 讓不同客戶共用一個不在公共後綴清單上的上層網域，別的客戶網站算同網站、可帶著 cookie 嵌入本站；
+# 所以 C-06 的防嵌入（程式自己檢查）是主要防線，cookie 只是第二層。
 
 功能: 代理換掉 CSP 標頭時，網頁仍受 CSP 保護，也不能被嵌入
 

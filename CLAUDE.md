@@ -281,6 +281,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 登入、登出：先做同一個 Origin 檢查再驗帳密（不用 `X-MIR-Request`）；被 403 擋的不計入 IP 鎖定；沒帶 Origin 照常處理。
 - 帶編號的參數（路徑、查詢參數、`Last-Event-ID` 標頭）一律用 `mir.api.ids`（`ReportId`、`BoundedId`、`header_id`）：超過 SQLite 整數上限回 422（標頭則忽略），範圍內找不到回 404。
 - `/api/` 網址結尾多斜線一律 404，不轉址。
+- CSP：`routes_web.CONTENT_SECURITY_POLICY` 是唯一來源。伺服器啟動時把它（去掉 frame-ancestors）寫成 `<meta>` 插在建置檔 `index.html` 的 `<meta charset>` 後面（`with_csp_meta`），因為公開網址的代理會把 CSP 標頭換成 `frame-ancestors *`；`web/index.html` 原始檔不放 meta（開發模式會被擋）。被別的網站嵌入時 `main.tsx` 只畫 `FramedNotice`，不啟動 App（`lib/framed.ts`）。規格與測試對照：`docs/features/csp_proxy.feature`、`tests/test_csp_coverage.py`。
 - 報告詳細頁的原文衍生文字（原文對照句子、`ai_quote`、`cited_numbers`／`key_numbers` 的 quote、檢查備註裡的引用片段）共用一個上限：全文 30% 且最多 2,000 字（只有搜尋片段的報告只套 2,000 字），相同字串算一次；放不下的標 `omitted`，前端顯示灰字「對照省略：請看原文連結」，紅字只給原文真的找不到的數字。截短一律用 `export.py` 的共用函式，數字整段保留或整段丟掉；詳細頁和匯出用同一套。超過 50 字的 number／value 當成壞資料不輸出。
 - 自動分類不被人工值覆蓋：人工值只存在 `report_curation`，pipeline 只寫 `reports`。
 - 部署包：`tests/`、`docs/`、`CLAUDE.md` 由打包腳本的排除清單排除（不用 .gitattributes export-ignore）。完整 key 樣式必須 0 筆；`sk-ant-`、`tvly-` 開頭字串只准出現在 `db.py` 的兩行遮蔽規則。伺服器更新只換程式，不覆蓋伺服器資料庫。

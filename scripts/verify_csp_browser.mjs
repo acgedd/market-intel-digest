@@ -117,8 +117,10 @@ try {
     await proxied.waitForTimeout(200);
     expectViolations = false;
     if (ran) problems.push("C-04：代理換掉 CSP 標頭後，插入的行內程式竟然執行了（網頁的 CSP meta 沒有生效）");
-    if (!blocked.some((text) => text.includes("script-src")))
-      problems.push(`C-04：插入的程式沒有觸發 script-src 違規（看到：${blocked.join("；") || "沒有任何違規"}）`);
+    const inlineBlocked = blocked.some((text) => text.includes("script-src") && text.includes("inline"));
+    const outsideBlocked = blocked.some((text) => text.includes("script-src") && text.includes("scripts.example.invalid"));
+    if (!inlineBlocked || !outsideBlocked)
+      problems.push(`C-04：插入的程式沒有全部被 script-src 擋下（行內 ${inlineBlocked}、外站 ${outsideBlocked}；看到：${blocked.join("；") || "沒有任何違規"}）`);
     else console.log("  C-04：插入的行內程式與外站程式都被網頁的 CSP 擋下");
     await context.close();
   });
