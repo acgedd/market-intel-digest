@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
+import { warningTexts } from "../lib/backendLabels";
 import { formatDate } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { PushError } from "../lib/notices";
@@ -59,7 +60,7 @@ export function CurateCard({
       </div>
       <p className="mt-1 min-w-0 break-words text-xs text-fg-sub">{meta.join(" · ") || "—"}</p>
       {item.summary_preview && <p className="mt-2 text-sm leading-relaxed text-fg-sub">{item.summary_preview}</p>}
-      {item.warnings.map((w, i) => (
+      {warningTexts(item.warnings, item.warning_codes).map((w, i) => (
         <p key={`${i}-${w}`} className="mt-1.5 text-sm text-warn">
           {w}
         </p>

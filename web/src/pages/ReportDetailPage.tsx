@@ -6,7 +6,16 @@ import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
-import { englishReaderName, fieldLabelText, omittedFallbackCode, omittedReasonText, qualityNoteText } from "../lib/backendLabels";
+import {
+  codedText,
+  englishReaderName,
+  fieldLabelText,
+  keyNumberTypeText,
+  omittedFallbackCode,
+  omittedReasonText,
+  qualityNoteText,
+  warningTexts,
+} from "../lib/backendLabels";
 import { formatDate, formatDateTime } from "../lib/format";
 import { translate, useT, type TFunction } from "../lib/i18n";
 import { safeExternalUrl } from "../lib/safeUrl";
@@ -113,6 +122,8 @@ function Warn({ tone, title, children }: { tone: "red" | "orange" | "gray"; titl
 
 function Warnings({ r }: { r: ReportDetail }) {
   const t = useT();
+  const duplicateReason = codedText(r.duplicate_reason_code, r.duplicate_reason_params, r.duplicate_reason);
+  const statusReason = codedText(r.status_reason_code, r.status_reason_params, r.status_reason);
   const items: ReactNode[] = [];
   if (r.snippet_only) {
     items.push(
@@ -131,7 +142,7 @@ function Warnings({ r }: { r: ReportDetail }) {
   if (r.duplicate_of !== null) {
     items.push(
       <Warn key="dup" tone="gray" title={t("badge.duplicate")}>
-        {r.duplicate_reason && <p>{r.duplicate_reason}</p>}
+        {duplicateReason && <p>{duplicateReason}</p>}
         <Link to={`/reports/${r.duplicate_of}`} className={LINK}>
           {t("detail.original_report", { id: r.duplicate_of })}
         </Link>
@@ -142,11 +153,11 @@ function Warnings({ r }: { r: ReportDetail }) {
   if (r.status === "excluded") {
     items.push(
       <Warn key="excluded" tone="gray" title={t("badge.excluded")}>
-        {r.status_reason}
+        {statusReason}
       </Warn>,
     );
   }
-  for (const [i, w] of r.warnings.entries()) items.push(<Warn key={`w${i}`} tone="red" title={w} />);
+  for (const [i, w] of warningTexts(r.warnings, r.warning_codes).entries()) items.push(<Warn key={`w${i}`} tone="red" title={w} />);
   if (!items.length) return null;
   return (
     <ul data-testid="warnings" aria-label={t("detail.warnings")} className="mb-4 space-y-2">
@@ -171,7 +182,10 @@ function textOf(item: unknown, t: TFunction): string {
     if (o.value !== undefined) {
       const parts = [o.type, o.value].filter((x) => x !== undefined && x !== null);
       // "type: value" (the separator is the language's own); a lone type or value is shown as it is
-      return parts.length === 2 ? t("detail.type_value", { type: String(parts[0]), value: String(parts[1]) }) : parts.join("");
+      // the type is a fixed vocabulary (市場規模, 金額, ...): named in the interface language; the value is data
+      return parts.length === 2
+        ? t("detail.type_value", { type: keyNumberTypeText(String(parts[0])), value: String(parts[1]) })
+        : parts.join("");
     }
   }
   return JSON.stringify(item);
@@ -293,7 +307,9 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
             <Section title={t("detail.readers")}>
               {r.reader_reason_flag && (
                 <p className={`${ALERT_WARN} mb-2`}>
-                  {t("detail.reader_flag", { flag: r.reader_reason_flag })}
+                  {t("detail.reader_flag", {
+                    flag: codedText(r.reader_reason_flag_code, r.reader_reason_flag_params, r.reader_reason_flag) ?? r.reader_reason_flag,
+                  })}
                 </p>
               )}
               <table className="w-full rounded-xl border border-line bg-surface text-left text-sm">
@@ -464,7 +480,7 @@ function EnglishView({
       {en.check === "needs_review" && (
         <p role="status" className={`${ALERT_DANGER} mt-4`}>
           <span className="font-semibold">{t("detail.english_needs_review")}</span>
-          {en.check_note ?? t("detail.english_check_default")}
+          {codedText(en.check_note_code, en.check_note_params, en.check_note) ?? t("detail.english_check_default")}
         </p>
       )}
       <Section title="Summary">

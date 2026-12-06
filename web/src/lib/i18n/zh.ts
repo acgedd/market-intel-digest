@@ -275,6 +275,33 @@ export const zh = {
   "omitted.see_source": "對照省略：請看原文連結",
   "omitted.see_sharepoint": "對照省略：請看 SharePoint 上的原檔",
   "omitted.internal_no_public": "對照省略：內部購買報告，沒有公開原文",
+  "quality.content_omitted": "（內容省略）",
+
+  // number types of key_numbers (fixed vocabulary of summarize.KEY_TYPES; the data value stays Chinese)
+  "numtype.market_size": "市場規模",
+  "numtype.amount": "金額",
+  "numtype.fine": "罰款",
+  "numtype.cagr": "CAGR",
+  "numtype.percentage": "百分比",
+  "numtype.count": "數量",
+  "numtype.deadline": "期限",
+
+  // texts the backend computes with a code (tests/i18n_codes.py): warnings, check notes, reasons
+  "warning.field_unreadable": "{field} 格式錯誤，無法讀取",
+  "warning.field_not_list": "{field} 不是清單，無法讀取",
+  "warning.items_unreadable": "{field} 有無法讀取的項目，沒有顯示",
+  "warning.no_source_link": "#{report_id} 沒有可用的原文連結（網址不是 http/https）",
+  "newsletter.check.wrong_ids": "報告編號應該是 {expected}，回答的是 {got}",
+  "english.check.readers_mismatch": "讀者應該是 {wanted}，回答的是 {got}",
+  "english.check.too_long": "英文摘要 {words} 字，超過 {max} 字",
+  "quality.duplicate.title_and_overlap": "標題相似 {title_similarity}、內容重疊 {overlap}",
+  "quality.duplicate.overlap": "內容重疊 {overlap}",
+  "quality.duplicate.same_group": "同一組近似重複",
+  "status.too_old": "發布超過 {months} 個月",
+  "status.too_old_event": "發布超過 {months} 個月（展會保留當屆與前一屆）",
+  "status.excluded_domain": "社群網站，依設定排除",
+  "status.ai_irrelevant": "AI 判定無關：{ai_reason}",
+  "reader_reason.banned_left": "重寫後仍有禁用句：{hits}",
 
   // ----- newsletter -----
   "newsletter.conflict": "這份已在別處更新，請重新整理後再改",

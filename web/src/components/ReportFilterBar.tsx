@@ -105,12 +105,12 @@ export function ReportFilterBar({
             onChange={(e) => onChange({ topic: e.target.value || null })}
           >
             <option value="">{t("curate.filter_all_topics")}</option>
-            {filters.topic && !topics.some((t) => t.id === filters.topic) && (
+            {filters.topic && !topics.some((x) => x.id === filters.topic) && (
               <option value={filters.topic}>{filters.topic}</option>
             )}
-            {topics.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name_zh ? `${t.id} ${t.name_zh}` : t.id}
+            {topics.map((topic) => (
+              <option key={topic.id} value={topic.id}>
+                {topic.name_zh ? `${topic.id} ${topic.name_zh}` : topic.id}
               </option>
             ))}
           </select>
