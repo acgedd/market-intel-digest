@@ -50,7 +50,8 @@ def test_l08_the_three_codes_are_exactly_the_contract_values():
 
 
 def test_l08_not_omitted_means_no_code(authed):
-    article_report(authed.app, "公司營收達1,250億元。" + "結語" * 5 + "。", SUMMARY_LINE)
+    # long enough that the 12-character sentence is under the 30 % evidence limit (an article of ~26 characters allows 7)
+    article_report(authed.app, "公司營收達1,250億元。" + "結語" * 100 + "。", SUMMARY_LINE)
     body = authed.get("/api/reports/1").json()
     shown = [e for e in body["number_evidence"] if not e["omitted"]]
     assert shown
@@ -103,7 +104,9 @@ def test_l08_quality_check_note_has_a_code(authed, app):
 def test_l07_list_rows_have_reason_code_and_params_as_an_object(authed, app):
     log(app, "search_run", reason="搜尋完成", reason_code="activity.search_done", reason_params={"found": 12, "kept": 5})
     log(app, "dev_fake", reason="old style row")
-    new, old = authed.get("/api/activity").json()["items"]
+    # the login of `authed` wrote an `auth` row too, and the list is newest first: pick the rows by step
+    [new] = authed.get("/api/activity?step=search_run").json()["items"]
+    [old] = authed.get("/api/activity?step=dev_fake").json()["items"]
     assert new["reason_code"] == "activity.search_done" and new["reason_params"] == {"found": 12, "kept": 5}
     assert new["reason"] == "搜尋完成"                                            # the old text is still sent
     assert old["reason_code"] is None and old["reason_params"] is None and old["reason"] == "old style row"
@@ -111,13 +114,13 @@ def test_l07_list_rows_have_reason_code_and_params_as_an_object(authed, app):
 
 def test_l07_a_row_without_params_has_null_not_a_string(authed, app):
     log(app, "dev_fake", reason="x", reason_code="activity.sample")
-    [row] = authed.get("/api/activity").json()["items"]
+    [row] = authed.get("/api/activity?step=dev_fake").json()["items"]
     assert row["reason_code"] == "activity.sample" and row["reason_params"] is None
 
 
 def test_l07_params_come_back_as_json_not_as_text(authed, app):
     log(app, "dev_fake", reason="x", reason_code="activity.sample", reason_params={"minutes": 15, "limit_usd": 10.5, "name": "MT-08"})
-    [row] = authed.get("/api/activity").json()["items"]
+    [row] = authed.get("/api/activity?step=dev_fake").json()["items"]
     assert row["reason_params"] == {"minutes": 15, "limit_usd": 10.5, "name": "MT-08"}
     assert isinstance(row["reason_params"], dict)
 
