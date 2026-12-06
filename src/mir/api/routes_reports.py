@@ -69,13 +69,21 @@ def _preview(text: str | None) -> str | None:
     return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "…"
 
 
+MIN_FILTER_YEAR, MAX_FILTER_YEAR = 1970, 9998
+
+
 def _parse_date(value: str | None, name: str) -> date | None:
     if value is None:
         return None
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise HTTPException(status_code=422, detail=f"參數錯誤：{name} 不是有效日期（要 YYYY-MM-DD）") from None
+    # Years the database could never hold; also keeps the Taipei-day conversion inside datetime's range.
+    if not MIN_FILTER_YEAR <= parsed.year <= MAX_FILTER_YEAR:
+        raise HTTPException(status_code=422,
+                            detail=f"參數錯誤：{name} 的年份要在 {MIN_FILTER_YEAR} 到 {MAX_FILTER_YEAR} 之間")
+    return parsed
 
 
 def list_item(r: Report) -> dict:

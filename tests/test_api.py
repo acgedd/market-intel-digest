@@ -824,6 +824,27 @@ def test_found_date_filter_uses_taipei_days(authed, app, path):
     assert authed.get(f"{path}?date_from=2026-12-07").json()["total"] == 0
 
 
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+@pytest.mark.parametrize("field", ["published", "found"])
+@pytest.mark.parametrize("param, value", [
+    ("date_from", "0001-01-01"), ("date_from", "1969-12-31"), ("date_to", "0001-01-01"),
+    ("date_to", "9999-12-31"), ("date_from", "9999-12-31"), ("date_to", "9999-01-01"),
+])
+def test_date_filter_out_of_range_is_422(authed, path, field, param, value):
+    """A year before 1970 or after 9998 is a plain 422 (it used to be a 500 in the Taipei-day conversion)."""
+    r = authed.get(f"{path}?date_field={field}&{param}={value}")
+    assert r.status_code == 422, r.text
+    assert isinstance(r.json()["detail"], str) and param in r.json()["detail"] and "參數錯誤" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/reports", "/api/curation/reports"])
+@pytest.mark.parametrize("field", ["published", "found"])
+def test_date_filter_range_ends_are_accepted(authed, path, field):
+    """1970-01-01 and 9998-12-31 are the inside ends of the allowed years."""
+    r = authed.get(f"{path}?date_field={field}&date_from=1970-01-01&date_to=9998-12-31")
+    assert r.status_code == 200, r.text
+
+
 def test_report_paging(authed, reports):
     """15."""
     pages = [authed.get(f"/api/reports?page_size=3&page={p}").json() for p in (1, 2, 3)]
