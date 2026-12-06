@@ -18,6 +18,7 @@ const LONG_TITLE_START = "SupercalifragilisticIndustrial";
 const UNDECIDED = 5;
 const THIS_WEEK = 2;
 const LOW_TOTAL = 24;
+const ADOPTED = 2; // tests/e2e_seed.py ADOPTED_IDS (reports 1 and 7)
 
 // rgb of the theme colours (CLAUDE.md: text #EEEDE9, canvas #1C1C1B)
 const FG = "rgb(238, 237, 233)";
@@ -167,6 +168,29 @@ test("UC-06 when the numbers cannot be read the row shows 「—」, logs an err
   await expect(page.getByTestId("curate-total")).toHaveText("共 7 篇，第 1 / 1 頁");
   await expect(cards(page)).toHaveCount(7);
   expect(logged.some((text) => text.includes("curate-counts"))).toBe(true);
+});
+
+test("UC-14 已採用 N: clicking it shows only the adopted reports, every relevance level, and drops the other filters", async ({
+  page,
+}) => {
+  const errors = collectPageErrors(page);
+  await open(page, "/curate?topic=MT-08");
+  const adoptedCount = page.getByTestId("count-adopted");
+  await expect(adoptedCount).toHaveText(new RegExp(`已採用\\s*${ADOPTED}`));
+  await adoptedCount.click();
+
+  await expect(page).toHaveURL(/decision=adopted/);
+  const params = new URL(page.url()).searchParams;
+  expect(params.get("relevance")).toBe("any");
+  expect(params.has("topic")).toBe(false);
+  await expect(filterBar(page).getByLabel("決定")).toHaveValue("adopted");
+  await expect(filterBar(page).getByLabel("主題")).toHaveValue("");
+  await expect(page.getByTestId("curate-total")).toHaveText(`共 ${ADOPTED} 篇，第 1 / 1 頁`);
+  await expect(cards(page)).toHaveCount(ADOPTED);
+  for (const card of await cards(page).all()) {
+    await expect(button(card, "採用")).toHaveAttribute("aria-pressed", "true");
+  }
+  expect(errors).toEqual([]);
 });
 
 test("UC-07 after a save the number follows: adopting an undecided report makes 待挑選 5 into 4", async ({ page }) => {

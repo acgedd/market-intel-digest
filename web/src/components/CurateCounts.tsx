@@ -6,10 +6,10 @@ import type { CurationPage } from "../lib/types";
 import { FOCUS_RING } from "../lib/ui";
 
 /**
- * The count row under the page title: 「待挑選 N　本週新增 N」. Each number is its own small request to the list
+ * The count row under the page title: 「待挑選 N　本週新增 N　已採用 N」. Each number is its own small request to the list
  * endpoint (one report per page, only `total` is read); neither depends on the filters of the list below.
  * A number that cannot be read shows 「—」 (never 0) and is logged; the list is not held back by it.
- * A new `refreshKey` reads both again; the old numbers stay on screen until the new ones arrive.
+ * A new `refreshKey` reads them all again; the old numbers stay on screen until the new ones arrive.
  */
 
 type Counts = Record<CountKind, number | null>;
@@ -17,11 +17,12 @@ type Counts = Record<CountKind, number | null>;
 const ITEMS: { kind: CountKind; label: string; testId: string }[] = [
   { kind: "undecided", label: "待挑選", testId: "count-undecided" },
   { kind: "thisWeek", label: "本週新增", testId: "count-this-week" },
+  { kind: "adopted", label: "已採用", testId: "count-adopted" },
 ];
 
 export function CurateCounts({ refreshKey, onPick }: { refreshKey: number; onPick: (kind: CountKind) => void }) {
   // null = not known (still loading, or it failed): shown as 「—」
-  const [counts, setCounts] = useState<Counts>({ undecided: null, thisWeek: null });
+  const [counts, setCounts] = useState<Counts>({ undecided: null, thisWeek: null, adopted: null });
 
   useEffect(() => {
     let current = true; // a newer refreshKey (or leaving the page) makes this run's answers old
