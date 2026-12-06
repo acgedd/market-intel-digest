@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useT } from "../lib/i18n";
 import { ALERT_DANGER, BTN } from "../lib/ui";
 
 /** True only after `active` has stayed true for `ms`, so quick loads do not flash a placeholder. */
@@ -15,11 +16,12 @@ export function useDelayed(active: boolean, ms = 300): boolean {
   return active && shown;
 }
 
-export function LoadingBlock({ rows = 5, label = "載入中…" }: { rows?: number; label?: string }) {
+export function LoadingBlock({ rows = 5, label }: { rows?: number; label?: string }) {
+  const t = useT();
   const shown = useDelayed(true);
   return (
     <div role="status" aria-live="polite" data-testid="loading" className="space-y-2">
-      <span className="sr-only">{label}</span>
+      <span className="sr-only">{label ?? t("common.loading")}</span>
       {shown &&
         Array.from({ length: rows }, (_, i) => (
           <div key={i} className="h-10 animate-pulse rounded-md bg-chip" />
@@ -42,6 +44,7 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const t = useT();
   return (
     <div role="alert" data-testid="error" className={ALERT_DANGER}>
       <p>{message}</p>
@@ -51,7 +54,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
           onClick={onRetry}
           className={`${BTN} mt-3 px-3 py-1.5 text-sm`}
         >
-          重試
+          {t("common.retry")}
         </button>
       )}
     </div>

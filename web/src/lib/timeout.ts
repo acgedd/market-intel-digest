@@ -1,8 +1,11 @@
-import { ApiError } from "./api";
+import { ApiError, CODE_TIMEOUT } from "./api";
+import { translate } from "./i18n";
+import { zh } from "./i18n/zh";
 
 /** A save (and the check after a lost answer) that has not answered after this long counts as a lost answer. */
 export const SAVE_TIMEOUT_MS = 30_000;
-export const TIMEOUT_MESSAGE = "伺服器太久沒有回應";
+/** The Chinese text of the timeout failure, for tests only. The message of the error is made in the current language: use `isTimeoutError`. */
+export const TIMEOUT_MESSAGE = zh["error.timeout"];
 /** A quiet (background) request that has not answered after this long is given up and shown as a failure. */
 export const QUIET_REFRESH_TIMEOUT_MS = 15_000;
 
@@ -28,7 +31,7 @@ export async function withTimeout<T>(
   } catch (err) {
     if (timedOut) {
       console.error(`[${label}] request timed out`, err);
-      throw new ApiError(0, TIMEOUT_MESSAGE);
+      throw new ApiError(0, translate("error.timeout"), CODE_TIMEOUT);
     }
     throw err;
   } finally {

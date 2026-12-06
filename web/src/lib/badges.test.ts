@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { curation, listItem } from "../test/samples";
+import { zh } from "./i18n/zh";
 import { curationBadges, reportBadges } from "./badges";
 
 const labels = (change: Parameters<typeof listItem>[1]) =>
-  reportBadges(listItem(1, { newsletter_eligible: false, ...change })).map((b) => b.label);
+  reportBadges(listItem(1, { newsletter_eligible: false, ...change })).map((b) => zh[b.labelKey]);
 
 describe("reportBadges", () => {
   it("one label per flag", () => {
@@ -39,9 +40,9 @@ describe("curationBadges", () => {
   });
 
   it("U-03 is the ordinary labels, plus 內部購買，僅限內部使用 (last) only for internal-only reports", () => {
-    expect(curationBadges(item(false)).map((b) => b.label)).toEqual([]);
-    expect(curationBadges(item(true)).map((b) => b.label)).toEqual(["內部購買，僅限內部使用"]);
-    expect(curationBadges(item(true, { status: "excluded", needs_review: true })).map((b) => b.label)).toEqual([
+    expect(curationBadges(item(false)).map((b) => zh[b.labelKey])).toEqual([]);
+    expect(curationBadges(item(true)).map((b) => zh[b.labelKey])).toEqual(["內部購買，僅限內部使用"]);
+    expect(curationBadges(item(true, { status: "excluded", needs_review: true })).map((b) => zh[b.labelKey])).toEqual([
       "需人工確認",
       "已排除",
       "內部購買，僅限內部使用",

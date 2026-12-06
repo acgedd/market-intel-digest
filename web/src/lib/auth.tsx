@@ -1,11 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ApiError, apiFetch, setUnauthorizedHandler } from "./api";
+import { translate } from "./i18n";
 import { loginPath } from "./nextPath";
 import type { Me } from "./types";
-
-export const EXPIRED_NOTICE = "登入已過期，請重新登入";
-export const LOGOUT_FAILED_NOTICE = "伺服器可能沒收到登出，請確認";
 
 export type AuthStatus = "checking" | "in" | "out" | "error";
 
@@ -15,7 +13,7 @@ interface AuthState {
   error: string | null;
   /** Shown on the login page: expired session, or a logout the server may not have received. */
   notice: string | null;
-  /** True right after the person pressed 登出: go to plain /login, not /login?next=. */
+  /** True right after the person pressed sign-out: go to plain /login, not /login?next=. */
   loggedOut?: boolean;
 }
 
@@ -30,7 +28,7 @@ export interface AuthApi extends AuthState {
 const AuthContext = createContext<AuthApi | null>(null);
 
 function messageOf(err: unknown): string {
-  return err instanceof ApiError ? err.message : "發生未預期的錯誤，請重新整理";
+  return err instanceof ApiError ? err.message : translate("common.unexpected_error");
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -59,7 +57,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const expire = useCallback(() => {
     const loc = where.current;
     if (loc.pathname === "/login") return;
-    setState({ status: "out", me: null, error: null, notice: EXPIRED_NOTICE });
+    setState({ status: "out", me: null, error: null, notice: translate("auth.expired") });
     navigate(loginPath(loc.pathname + loc.search), { replace: true });
   }, [navigate]);
 
@@ -80,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await apiFetch<void>("/api/auth/logout", { json: {}, skipAuthRedirect: true });
     } catch (err) {
       console.error("[auth] logout failed", err);
-      notice = LOGOUT_FAILED_NOTICE;
+      notice = translate("auth.logout_failed");
     }
     // RequireAuth sends a logged-out person to plain /login (no ?next=), see `loggedOut`.
     setState({ status: "out", me: null, error: null, notice, loggedOut: true });

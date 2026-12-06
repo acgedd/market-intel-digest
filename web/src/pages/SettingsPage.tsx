@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { BudgetBanner, formatUsd } from "../components/BudgetBanner";
+import LanguageSwitch from "../components/LanguageSwitch";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, INPUT, LINK, PAGE_TITLE } from "../lib/ui";
 import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import type {
@@ -118,6 +120,7 @@ const NUM_INPUT = `${INPUT} w-24 px-2 py-1.5 text-sm`;
 const BUTTON = `${BTN} px-3 py-1.5 text-sm`;
 
 export default function SettingsPage() {
+  const t = useT();
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   /** null = nothing edited: the form shows what the server has. */
   const [draft, setDraft] = useState<Form | null>(null);
@@ -180,7 +183,8 @@ export default function SettingsPage() {
   if (load.status === "loading") {
     return (
       <section>
-        <h1 className="mb-4 text-xl font-semibold">設定</h1>
+        <h1 className="mb-4 text-xl font-semibold">{t("nav.settings")}</h1>
+        <LanguageSwitch />
         <LoadingBlock rows={4} />
       </section>
     );
@@ -188,7 +192,8 @@ export default function SettingsPage() {
   if (load.status === "error" || data === null || form === null) {
     return (
       <section>
-        <h1 className="mb-4 text-xl font-semibold">設定</h1>
+        <h1 className="mb-4 text-xl font-semibold">{t("nav.settings")}</h1>
+        <LanguageSwitch />
         <ErrorState message={load.status === "error" ? load.message : "載入失敗"} onRetry={() => fetchState()} />
       </section>
     );
@@ -307,7 +312,9 @@ export default function SettingsPage() {
 
   return (
     <section className="max-w-4xl">
-      <h1 className={PAGE_TITLE}>設定</h1>
+      <h1 className={PAGE_TITLE}>{t("nav.settings")}</h1>
+
+      <LanguageSwitch />
 
       <div className="mt-3 space-y-2">
         <BudgetBanner budget={data.budget} />

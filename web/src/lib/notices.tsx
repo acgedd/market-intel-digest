@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useT, type TFunction } from "./i18n";
 import { ALERT_DANGER, BTN } from "./ui";
 
 /**
@@ -76,10 +77,8 @@ export function useNotices(): NoticeApi {
   return useContext(NoticeContext) ?? NO_NOTICES;
 }
 
-function noticeText(n: Notice): string {
-  return n.kind === "unconfirmed"
-    ? `報告 #${n.reportId} 無法確認是否已儲存：${n.message}`
-    : `報告 #${n.reportId} 儲存失敗：${n.message}`;
+function noticeText(n: Notice, t: TFunction): string {
+  return t(n.kind === "unconfirmed" ? "notice.unconfirmed" : "notice.failed", { id: n.reportId, message: n.message });
 }
 
 /**
@@ -89,19 +88,20 @@ function noticeText(n: Notice): string {
  */
 export function NoticeList() {
   const { notices, dismiss } = useNotices();
+  const t = useT();
   const shown = notices.slice(-MAX_NOTICES);
   const older = notices.length - shown.length;
   return (
     <div
       role="region"
-      aria-label="儲存失敗通知"
+      aria-label={t("notice.region")}
       data-testid="notice-list"
       className={`sticky top-14 z-10 bg-canvas ${notices.length > 0 ? "mb-3" : ""}`}
     >
       <div aria-live="polite" className="space-y-2">
         {older > 0 && (
           <p data-testid="notice-older" className={ALERT_DANGER}>
-            另有 {older} 則較早的失敗訊息
+            {t("notice.older", { n: older })}
           </p>
         )}
         {shown.map((n) => (
@@ -110,14 +110,14 @@ export function NoticeList() {
             data-testid="app-notice"
             className={`flex items-start justify-between gap-3 ${ALERT_DANGER}`}
           >
-            <p>{noticeText(n)}</p>
+            <p>{noticeText(n, t)}</p>
             <button
               type="button"
               onClick={() => dismiss(n.key)}
-              aria-label={`關閉報告 #${n.reportId} 的通知`}
+              aria-label={t("notice.dismiss", { id: n.reportId })}
               className={`${BTN} shrink-0 px-2 py-0.5`}
             >
-              關閉
+              {t("common.close")}
             </button>
           </div>
         ))}

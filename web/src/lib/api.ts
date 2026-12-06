@@ -1,19 +1,39 @@
 /**
  * The one place that calls the backend. Same origin only (/api/...), cookie sent automatically.
- * Every failure becomes an ApiError with a Traditional Chinese message; nothing fails silently.
+ * Every failure becomes an ApiError with a message in the language chosen now; nothing fails silently.
+ * The message comes from the answer's `code` (and `params`) when the catalog knows it, else from the backend's own
+ * `detail` text, else from a generic text (docs/planning/i18n_plan.md 3.4).
  */
+import { translate, translateCode } from "./i18n";
+import { zh } from "./i18n/zh";
 
-export const NETWORK_ERROR = "連不到後端，請確認後端已啟動";
-export const BUSY = "系統忙碌，請稍後再試";
+/**
+ * The Chinese texts of these generic failures, for tests and old comparisons only. The message an ApiError really
+ * carries is made in the current language: compare with `error.code` (below), not with these texts.
+ */
+export const NETWORK_ERROR = zh["error.network"];
+export const BUSY = zh["error.busy"];
+
+/** Catalog keys the browser side uses as `ApiError.code` for failures it makes itself. */
+export const CODE_NETWORK = "error.network";
+export const CODE_TIMEOUT = "error.timeout";
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The code of the failure, when there is one: from the backend's answer, or one of CODE_* above. */
+  readonly code: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
+}
+
+/** True for the failure `withTimeout` makes when a request has not answered in time. */
+export function isTimeoutError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 0 && err.code === CODE_TIMEOUT;
 }
 
 export interface ApiOptions {
@@ -36,16 +56,28 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   unauthorizedHandler = handler;
 }
 
-/** Message for a failed response. Prefer the backend's own `detail` (already Chinese, no paths or SQL). */
+/**
+ * Message for a failed response, in the current language. 503 is the busy text. Else the answer's `code` (with its
+ * `params`) when the catalog has it; else the backend's own `detail` (Chinese, no paths or SQL); else a generic text.
+ */
 export function errorMessage(status: number, data: unknown): string {
-  if (status === 503) return BUSY;
-  if (data && typeof data === "object" && typeof (data as { detail?: unknown }).detail === "string") {
-    return (data as { detail: string }).detail;
+  if (status === 503) return translate("error.busy");
+  if (data && typeof data === "object") {
+    const body = data as { code?: unknown; params?: unknown; detail?: unknown };
+    const known = translateCode(body.code, body.params);
+    if (known !== null) return known;
+    if (typeof body.detail === "string") return body.detail;
   }
-  if (status === 401) return "請先登入";
-  if (status === 404) return "找不到資料";
-  if (status === 413) return "檔案太大，上限 75 MB";
-  return `伺服器暫時沒有回應（HTTP ${status}），請確認後端已啟動`;
+  if (status === 401) return translate("auth.not_logged_in");
+  if (status === 404) return translate("error.not_found");
+  if (status === 413) return translate("error.file_too_large");
+  return translate("error.server_unavailable", { status });
+}
+
+/** The `code` an answer carries, if it is a plain string (kept on the ApiError). */
+function codeOf(data: unknown): string | null {
+  const code = data && typeof data === "object" ? (data as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : null;
 }
 
 export function isAbort(err: unknown): boolean {
@@ -82,7 +114,7 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
   }
   if (!isJson || data === undefined) {
     console.error("[api]", path, "response is not JSON", response.status);
-    throw new ApiError(response.status, `伺服器回應格式不對（HTTP ${response.status}）`);
+    throw new ApiError(response.status, translate("error.bad_response", { status: response.status }), "error.bad_response");
   }
   return data as T;
 }
@@ -93,7 +125,7 @@ async function sendRequest(path: string, init: RequestInit): Promise<Response> {
   } catch (err) {
     if (isAbort(err)) throw err;
     console.error("[api]", path, "network error", err);
-    throw new ApiError(0, NETWORK_ERROR);
+    throw new ApiError(0, translate("error.network"), CODE_NETWORK);
   }
 }
 
@@ -108,7 +140,8 @@ async function failWith(path: string, response: Response, options: Pick<ApiOptio
       data = undefined;
     }
   }
-  const error = new ApiError(response.status, errorMessage(response.status, isJson ? data : undefined));
+  const body = isJson ? data : undefined;
+  const error = new ApiError(response.status, errorMessage(response.status, body), codeOf(body));
   if (response.status === 401 && !options.skipAuthRedirect) {
     unauthorizedHandler?.();
   }
@@ -164,7 +197,7 @@ export async function apiDownload(
   const type = response.headers.get("content-type") ?? "";
   if (!/application\/(zip|octet-stream)/i.test(type)) {
     console.error("[api]", path, "response is not a zip", response.status, type);
-    throw new ApiError(response.status, `伺服器回應格式不對（HTTP ${response.status}）`);
+    throw new ApiError(response.status, translate("error.bad_response", { status: response.status }), "error.bad_response");
   }
   let blob: Blob;
   try {
@@ -172,7 +205,7 @@ export async function apiDownload(
   } catch (err) {
     if (isAbort(err)) throw err;
     console.error("[api]", path, "download interrupted", err);
-    throw new ApiError(0, NETWORK_ERROR);
+    throw new ApiError(0, translate("error.network"), CODE_NETWORK);
   }
   const countText = (response.headers.get("X-MIR-Export-Count") ?? "").trim();
   return {

@@ -9,6 +9,7 @@
  * - `logout` event -> login page. `error` event (backend stream failed, already logged) -> stop,
  *   show it, no automatic retry.
  */
+import { translate } from "./i18n";
 import type { ActivityRow } from "./types";
 
 export interface EventSourceLike {
@@ -83,7 +84,7 @@ export class ActivityStream {
     this.open();
   }
 
-  /** The 「重新連線」 button. */
+  /** The reconnect button. */
   reconnectNow(): void {
     this.cancelTimer();
     this.closeSource();
@@ -135,7 +136,7 @@ export class ActivityStream {
       const data = (event as MessageEvent).data;
       if (typeof data === "string") {
         // `event: error` sent by the backend: the stream failed on the server.
-        let detail = "即時動態發生錯誤，已記錄。請重新連線";
+        let detail = translate("stream.error");
         try {
           const parsed = JSON.parse(data) as { detail?: unknown };
           if (typeof parsed.detail === "string") detail = parsed.detail;
@@ -151,13 +152,13 @@ export class ActivityStream {
         this.closeSource();
         void this.recover();
       } else {
-        this.o.onStatus("reconnecting", "連線中斷，瀏覽器正在自動重新連線…");
+        this.o.onStatus("reconnecting", translate("stream.dropped_auto"));
       }
     });
   }
 
   private async recover(): Promise<void> {
-    this.o.onStatus("reconnecting", "連線中斷，正在確認登入狀態…");
+    this.o.onStatus("reconnecting", translate("stream.dropped_checking"));
     const auth = await this.o.checkAuth();
     if (this.stopped) return;
     if (auth === "unauthorized") {
@@ -167,11 +168,11 @@ export class ActivityStream {
     }
     const delay = RETRY_DELAYS_MS[Math.min(this.attempt, RETRY_DELAYS_MS.length - 1)];
     this.attempt += 1;
-    let detail = `第 ${this.attempt} 次重新連線，${delay / 1000} 秒後`;
+    let detail = translate("stream.retry_in", { attempt: this.attempt, seconds: delay / 1000 });
     if (this.attempt >= TOO_MANY_HINT_AFTER && auth === "ok") {
-      detail += "。如果一直連不上，可能是即時動態連線太多（最多 5 條），請關掉其他分頁";
+      detail += translate("stream.hint_too_many");
     } else if (auth === "unknown") {
-      detail += "。後端可能沒有啟動";
+      detail += translate("stream.hint_backend_down");
     }
     this.o.onStatus("reconnecting", detail);
     this.timer = this.setTimer(() => {
