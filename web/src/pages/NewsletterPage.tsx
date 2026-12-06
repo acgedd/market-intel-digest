@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { NewsletterPreview } from "../components/NewsletterPreview";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort, saveBlob } from "../lib/api";
-import { excludedReasonText, newsletterTabTitle } from "../lib/backendLabels";
+import { codedText, excludedReasonText, newsletterTabTitle, warningTexts } from "../lib/backendLabels";
 import { copyRich } from "../lib/clipboard";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import { htmlDocumentTitle } from "../lib/newsletterExport";
@@ -30,7 +30,7 @@ type LoadState =
   | { status: "ok"; data: NewsletterState }
   | { status: "error"; message: string };
 
-type GenState = { status: "idle" } | { status: "working" } | { status: "ok"; warnings: string[] } | { status: "error"; message: string };
+type GenState = { status: "idle" } | { status: "working" } | { status: "ok"; warnings: string[]; codes: NewsletterGenerateResult["warning_codes"] } | { status: "error"; message: string };
 type SaveStatus = { status: "idle" } | { status: "saving" } | { status: "saved" } | { status: "error"; message: string };
 /** The notice is kept as a catalog key, so it follows the language when it is switched while the notice is on screen. */
 type CopyNotice = { kind: "ok" | "error"; key: MessageKey } | null;
@@ -140,7 +140,7 @@ export default function NewsletterPage() {
             setEdits(({ [key]: _dropped, ...rest }) => rest);
             setSaves((s) => ({ ...s, [key]: { status: "idle" } }));
             setCopies((c) => ({ ...c, [key]: null }));
-            setGen((g) => ({ ...g, [key]: { status: "ok", warnings } }));
+            setGen((g) => ({ ...g, [key]: { status: "ok", warnings, codes: res.warning_codes } }));
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
             const message = messageOf(err);
@@ -293,7 +293,7 @@ export default function NewsletterPage() {
                 {t("newsletter.reader_colon", { reader: labels.reader(r.reader) })}
                 <span>{g.status === "working" ? t("newsletter.gen_working") : t("newsletter.gen_done")}</span>
                 {g.status === "ok" &&
-                  g.warnings.map((w, i) => (
+                  warningTexts(g.warnings, g.codes).map((w, i) => (
                     <p key={i} data-testid="gen-warning" className="ml-4 text-xs text-warn">
                       {t("newsletter.gen_warning", { text: w })}
                     </p>
@@ -464,7 +464,7 @@ function ReaderPanel(p: PanelProps) {
       {r.draft?.check === "needs_review" && (
         <div data-testid="check-note" className={`${ALERT_DANGER} mt-3`}>
           <p className="font-medium">{t("badge.needs_review")}</p>
-          {r.draft.check_note && <p className="mt-1">{r.draft.check_note}</p>}
+          {r.draft.check_note && <p className="mt-1">{codedText(r.draft.check_note_code, r.draft.check_note_params, r.draft.check_note)}</p>}
         </div>
       )}
       {r.draft?.stale && (
