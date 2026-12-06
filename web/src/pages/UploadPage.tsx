@@ -182,7 +182,7 @@ export default function UploadPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (submitting || !fields.confirmed) return;
+    if (submitting) return;
     setStarted(false);
     setLostHint(false);
     const missing = missingFields(file, fields);
@@ -190,6 +190,7 @@ export default function UploadPage() {
       setFormError({ missing });
       return;
     }
+    if (!fields.confirmed) return; // the button is disabled then; this guards Enter in a field
     const problem = fileProblemMsg(file);
     if (problem) {
       setFileError(problem);

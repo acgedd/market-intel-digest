@@ -29,5 +29,10 @@ export function activityReason(row: Pick<ActivityRow, "reason" | "reason_code" |
   const params = cleanParams(row.reason_params);
   const shown: Params = Object.fromEntries(Object.entries(params).map(([name, value]) => [name, displayValue(name, value, lang)]));
   const code = typeof row.reason_code === "string" ? codeOf(row.reason_code, row.reason_params) : row.reason_code;
+  const own = typeof row.reason === "string" && row.reason.trim() !== "";
+  if (typeof code === "string" && has(code) && !(lang === "zh-Hant" && own)) {
+    // a known code whose numbers did not arrive: the sentence is still shown, a dash stands for each missing number
+    return translate(code, shown, lang).replace(/\{\w+\}/g, "—");
+  }
   return backendText(code, shown, row.reason, lang);
 }

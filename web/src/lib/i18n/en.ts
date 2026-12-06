@@ -548,6 +548,7 @@ export const en: Record<keyof typeof zh, string> = {
   "settings.not_bool": "{field} must be true or false",
   "settings.bad_topics": "topic_enabled must map topic IDs to true/false",
   "run.start_failed": "Couldn't start the collection run",
+  "warning.log_failed": "Saved, but the activity log could not be written.",
 
   // ----- upload page -----
   "upload.submit": "Upload",

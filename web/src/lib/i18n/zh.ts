@@ -557,6 +557,7 @@ export const zh = {
   "settings.not_bool": "{field} 必須是 true 或 false",
   "settings.bad_topics": "topic_enabled 必須是 主題 ID → true/false",
   "run.start_failed": "無法啟動蒐集程序",
+  "warning.log_failed": "已儲存，但動態紀錄寫入失敗",
 
   // ----- upload page -----
   "upload.submit": "上傳",
