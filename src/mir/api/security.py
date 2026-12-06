@@ -6,11 +6,12 @@ import ipaddress
 import sys
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
 from mir.api.auth_store import SessionInfo
 from mir.api.config import DEFAULT_PORTS, IpNetwork, host_port
+from mir.api.errors import ApiError
 
 COOKIE_NAME = "mir_session"
 NOT_LOGGED_IN = "請先登入"
@@ -69,10 +70,10 @@ async def require_session(request: Request) -> SessionInfo:
     """Dependency for every protected route: 401 unless the cookie is a live session."""
     token = request.cookies.get(COOKIE_NAME)
     if not token:
-        raise HTTPException(status_code=401, detail=NOT_LOGGED_IN)
+        raise ApiError(401, NOT_LOGGED_IN, code="auth.not_logged_in")
     session = await run_in_threadpool(request.app.state.auth.get_session, token)
     if session is None:
-        raise HTTPException(status_code=401, detail=NOT_LOGGED_IN)
+        raise ApiError(401, NOT_LOGGED_IN, code="auth.not_logged_in")
     request.state.session = session
     return session
 
@@ -84,12 +85,12 @@ def requested_host(request: Request) -> str:
     return request.headers.get("host", "")
 
 
-def _reject(request: Request, message: str) -> None:
+def _reject(request: Request, message: str, code: str) -> None:
     """403 for a request that fails the cross-site checks. Never silent; no cookie in the log."""
     print(f"[api] 拒絕寫入請求 {request.method} {request.url.path}：{message}"
           f"（Origin={request.headers.get('origin', '')[:200]!r}，比對的主機={requested_host(request)[:200]!r}）",
           file=sys.stderr)
-    raise HTTPException(status_code=403, detail=message)
+    raise ApiError(403, message, code=code)
 
 
 def _check_source(request: Request, source: str) -> None:
@@ -100,13 +101,13 @@ def _check_source(request: Request, source: str) -> None:
     except ValueError:
         u = None
     if u is None or u.scheme not in DEFAULT_PORTS or not u.netloc:     # includes "null" and ""
-        _reject(request, BAD_ORIGIN)
+        _reject(request, BAD_ORIGIN, "request.bad_origin")
     netloc = host_port(u.netloc, u.scheme)
     if netloc == host_port(requested_host(request), u.scheme):
         return
     if f"{u.scheme}://{netloc}" in request.app.state.settings.allowed_origins:
         return
-    _reject(request, BAD_ORIGIN)
+    _reject(request, BAD_ORIGIN, "request.bad_origin")
 
 
 def require_login_origin(request: Request) -> None:
@@ -126,7 +127,7 @@ def require_same_origin(request: Request) -> None:
        this API allows no CORS.
     2. Origin (else Referer), when present, must pass _check_source."""
     if request.headers.get(CSRF_HEADER) != "1":
-        _reject(request, MISSING_CSRF_HEADER)
+        _reject(request, MISSING_CSRF_HEADER, "request.missing_csrf")
     source = request.headers.get("origin")
     if source is None:
         source = request.headers.get("referer")
@@ -139,4 +140,4 @@ def require_json(request: Request) -> None:
     cross-site form posts)."""
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type != "application/json":
-        raise HTTPException(status_code=415, detail="只接受 Content-Type: application/json")
+        raise ApiError(415, "只接受 Content-Type: application/json", code="request.json_only")

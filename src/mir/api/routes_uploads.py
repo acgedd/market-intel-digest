@@ -27,7 +27,7 @@ from mir import llm, upload
 from mir.api.database import write_session
 from mir.api.security import require_same_origin, require_session
 from mir.api.timefmt import iso_utc
-from mir.budget import budget_status, exceeded_message
+from mir.budget import budget_status, exceeded_message, exceeded_params
 from mir.db import PROJECT_ROOT, Report, log_activity, redact
 from mir.upload import UploadError
 
@@ -91,7 +91,8 @@ def _counting_receive(receive, limit: int):
 
 
 def _error(exc: UploadError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "code": exc.code, **exc.extra})
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "code": exc.code, **exc.extra,
+                                                         **({"params": exc.params} if exc.params else {})})
 
 
 def _log(app: FastAPI, reason: str, *, error: str | None = None) -> None:
@@ -122,7 +123,7 @@ def _precheck(app: FastAPI, settings: upload.UploadSettings) -> None:
         raise UploadError(501, "no_ai_key", "伺服器沒有設定 AI key（ANTHROPIC_API_KEY），無法處理上傳")
     status = budget_status(app.state.engine)
     if status["exceeded"]:
-        raise UploadError(429, "monthly_budget", exceeded_message(status))
+        raise UploadError(429, "monthly_budget", exceeded_message(status), params=exceeded_params(status))
     _reap_stale(app, settings)
     with Session(app.state.engine) as session:
         if upload.processing_upload_id(session) is not None:
@@ -137,9 +138,11 @@ def _fields(form, settings: upload.UploadSettings) -> dict:
     if form.get("confirm_not_confidential") != "true":
         raise UploadError(422, "not_confirmed", "請勾選「確認這份文件不是 Confidential」")
     if len(values["license_scope"]) > settings.max_license_chars:
-        raise UploadError(422, "invalid_field", f"授權範圍最多 {settings.max_license_chars} 字")
+        raise UploadError(422, "invalid_field", f"授權範圍最多 {settings.max_license_chars} 字",
+                          params={"field": "license_scope", "problem": "too_long", "max": settings.max_license_chars})
     if len(values["title"]) > settings.max_title_chars or len(values["publisher"]) > settings.max_publisher_chars:
-        raise UploadError(422, "invalid_field", "標題或發布單位太長")
+        raise UploadError(422, "invalid_field", "標題或發布單位太長",
+                          params={"field": "title_or_publisher", "problem": "too_long"})
     published = upload.parse_published_at(values["published_at"])
     link = upload.check_sharepoint_url(upload.clean_text(form.get("sharepoint_url")))
     return {**values, "published_at": published, "sharepoint_url": link, "file": file}
@@ -148,7 +151,8 @@ def _fields(form, settings: upload.UploadSettings) -> dict:
 def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
                          settings: upload.UploadSettings) -> int:
     if len(data) > settings.max_file_bytes:
-        raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
+        raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限",
+                          params={"max_mb": settings.max_file_mb})
     if not data:
         raise UploadError(422, "empty", "檔案是空的")
     ext = upload.file_extension(filename)
@@ -186,7 +190,8 @@ async def create_upload(request: Request):
     try:
         await run_in_threadpool(_precheck, app, settings)
         declared = request.headers.get("content-length", "")
-        too_large = UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限")
+        too_large = UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限",
+                                params={"max_mb": settings.max_file_mb})
         if declared.isdigit() and int(declared) > settings.max_body_bytes:
             raise too_large
         # a second Request over the same scope, whose receive counts bytes while the form is parsed

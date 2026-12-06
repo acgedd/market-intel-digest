@@ -392,6 +392,14 @@ def run_search(topics: list[Topic], config: KeywordConfig, *, client=None, engin
         error=("; ".join(x for x in (
             f"{summary.failed_queries} queries failed" if summary.failed_queries else "",
             f"query limit {max_queries} reached" if summary.stopped_at_query_limit else "") if x) or None),
+        reason_code="activity.search_run",
+        reason_params={"topics": ",".join(t.id for t in topics), "queries": summary.queries,
+                       "failed": summary.failed_queries, "excluded_domain": summary.excluded_domain,
+                       "too_old": summary.too_old, "dup_in_run": summary.duplicate_in_run,
+                       "already_in_db": summary.already_in_db, "invalid_url": summary.invalid_url,
+                       "fallback_topics": ",".join(summary.fallback_topics),
+                       **({"query_limit": max_queries, "skipped_topics": ",".join(summary.skipped_topics)}
+                          if summary.stopped_at_query_limit else {})},
         engine=engine,
     )
     return summary

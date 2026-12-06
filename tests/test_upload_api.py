@@ -108,7 +108,7 @@ def test_u05_upload_cannot_move_to_public_source(client):
     rid = post(client, ok_pdf()).json()["id"]
     r = client.put(f"/api/reports/{rid}/classification", json={"library": "Public source", "category": "Technology"},
                    headers=CSRF)
-    assert r.status_code == 409 and r.json() == {"detail": "這是僅限內部使用的文件，不能移到 Public source"}
+    assert r.status_code == 409 and r.json() == {"detail": "這是僅限內部使用的文件，不能移到 Public source", "code": "curate.internal_only"}
 
 
 # ---------- U-09 / U-10 / U-11 / U-13 Confidential ----------

@@ -445,7 +445,7 @@ def test_api_trailing_slash_is_the_normal_404(web_mode, logged_in, mir_db_path, 
         if logged_in:
             assert login(c).status_code == 204
         normal = c.get("/api/nothing")
-        assert (normal.status_code, normal.json()) == (404, {"detail": "Not Found"})
+        assert (normal.status_code, normal.json()) == (404, {"detail": "Not Found", "code": "request.not_found"})
         for path in api_slash_paths(app):
             for method in ALL_METHODS:
                 r = c.request(method, path)
@@ -483,7 +483,7 @@ def test_api_trailing_slash_behind_a_tls_proxy_on_a_real_server(web_mode, mir_db
     with running(app) as port:
         for path in api_slash_paths(app):
             status, body, got = raw_request(port, path, headers)
-            assert (status, body) == (404, '{"detail":"Not Found"}'), path
+            assert (status, body) == (404, '{"detail":"Not Found","code":"request.not_found"}'), path
             assert "location" not in got, f"{path} -> {got.get('location')}"
         status, _body, got = raw_request(port, "/api/reports", headers)      # without the slash: as before
         assert status == 200 and "location" not in got

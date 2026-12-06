@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from mir.api.timefmt import iso_date, iso_utc
+from mir.coded import CodedError
 from mir.curation import FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, effective_value
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
@@ -96,7 +97,7 @@ CSV_COLUMNS = ("編號", "檔案路徑", "標題", "原文連結", "來源網域
                "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)", "來源類型", "授權範圍")
 
 
-class ExportError(RuntimeError):
+class ExportError(CodedError, RuntimeError):
     """The export cannot be made. No partial file is returned."""
 
 
@@ -605,7 +606,8 @@ def build_zip(rows: Sequence[tuple[Report, ReportCuration]], *, created_at: date
     """`rows` are the adopted reports with their curation rows. Raises ExportTooLarge over a
     limit and ExportError for an unsafe path; either way no partial zip is returned."""
     if len(rows) > max_reports:
-        raise ExportTooLarge(f"超過匯出上限：目前採用 {len(rows)} 篇，一次最多 {max_reports} 篇")
+        raise ExportTooLarge(f"超過匯出上限：目前採用 {len(rows)} 篇，一次最多 {max_reports} 篇",
+                             code="export.too_many", params={"count": len(rows), "max": max_reports})
     entries, files, total = [], [], 0
 
     def add(path: str, content: bytes) -> None:
@@ -613,7 +615,9 @@ def build_zip(rows: Sequence[tuple[Report, ReportCuration]], *, created_at: date
         total += len(content)
         if total > max_bytes:
             raise ExportTooLarge(f"超過匯出上限：壓縮前內容超過 {max_bytes / 1024 / 1024:.1f} MB"
-                                 f"（目前採用 {len(rows)} 篇）")
+                                 f"（目前採用 {len(rows)} 篇）",
+                                 code="export.too_large",
+                                 params={"max_mb": round(max_bytes / 1024 / 1024, 1), "count": len(rows)})
         files.append((path, content))
 
     for report, row in sorted(rows, key=lambda pair: pair[0].id):

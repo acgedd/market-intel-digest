@@ -84,9 +84,11 @@ class UploadError(Exception):
     """A rejected upload: HTTP status, code (API 合約) and a plain Chinese message. `log` is what the activity
     row says; it never holds the file name, a property value or any text from the file."""
 
-    def __init__(self, status: int, code: str, detail: str, *, log: str | None = None, extra: dict | None = None):
+    def __init__(self, status: int, code: str, detail: str, *, log: str | None = None, extra: dict | None = None,
+                 params: dict | None = None):
         super().__init__(detail)
         self.status, self.code, self.detail, self.extra = status, code, detail, extra or {}
+        self.params = params or None      # i18n: display values only (limits, counts); never the file name
         self.log = log or f"拒絕：{code}"
 
 
@@ -98,11 +100,13 @@ def clean_text(value: object) -> str:
 
 def parse_published_at(raw: str) -> date:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
-        raise UploadError(422, "invalid_field", "發布日期格式要是 YYYY-MM-DD")
+        raise UploadError(422, "invalid_field", "發布日期格式要是 YYYY-MM-DD",
+                          params={"field": "published_at", "problem": "format"})
     try:
         day = date.fromisoformat(raw)
     except ValueError:
-        raise UploadError(422, "invalid_field", "發布日期不是正確的日期") from None
+        raise UploadError(422, "invalid_field", "發布日期不是正確的日期",
+                          params={"field": "published_at", "problem": "invalid"}) from None
     if day.toordinal() > datetime.now(UTC).date().toordinal() + 1:       # a day of slack for time zones
         raise UploadError(422, "future_date", "發布日期不能晚於今天")
     return day
@@ -135,7 +139,8 @@ def file_extension(filename: str) -> str:
 
 def check_extension(ext: str) -> None:
     if ext in OLD_FORMATS:
-        raise UploadError(415, "old_format", f"舊格式 {ext} 不收，請另存成 {OLD_FORMATS[ext]} 再上傳")
+        raise UploadError(415, "old_format", f"舊格式 {ext} 不收，請另存成 {OLD_FORMATS[ext]} 再上傳",
+                          params={"ext": ext, "to": OLD_FORMATS[ext]})
     if ext in MACRO_FORMATS:
         raise UploadError(415, "macro", "含巨集的檔案不收，請另存成不含巨集的格式")
     if ext not in NEW_FORMATS and ext != ".pdf":
@@ -454,7 +459,8 @@ def _extract_error(exc: ExtractFailed) -> UploadError:
         return _encrypted()
     if kind == "pages":
         from mir.settings import load_extract_settings
-        return UploadError(422, "too_many_pages", f"PDF 超過 {load_extract_settings().max_pdf_pages} 頁，已拒絕")
+        pages = load_extract_settings().max_pdf_pages
+        return UploadError(422, "too_many_pages", f"PDF 超過 {pages} 頁，已拒絕", params={"max": pages})
     if kind == "spawn":
         return _worker_unavailable()
     if kind == "limit":
@@ -483,7 +489,8 @@ def check_structure_and_text(data: bytes, ext: str, kind: str, settings: UploadS
     from mir.settings import load_extract_settings
     minimum = load_extract_settings().min_text_chars
     if len(text.strip()) < minimum:
-        raise UploadError(422, "no_text", f"抽不到足夠的文字（少於 {minimum} 字）。目前不支援掃描檔（沒有 OCR）")
+        raise UploadError(422, "no_text", f"抽不到足夠的文字（少於 {minimum} 字）。目前不支援掃描檔（沒有 OCR）",
+                          params={"min": minimum})
     return text
 
 

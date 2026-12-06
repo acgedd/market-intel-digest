@@ -23,17 +23,18 @@ import sys
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, StringConstraints, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mir.api.database import write_session
+from mir.api.errors import ApiError
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
 from mir.app_settings import (RunSettings, defaults_as_settings, load_run_settings, save_run_settings,
                               topic_is_enabled)
-from mir.budget import budget_status, exceeded_message
+from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
 from mir.db import ActivityLog, ScheduledRun, log_activity, redact
 from mir.keywords import KeywordConfig
 from mir.scheduler import RUNNING, RunBusy, key_present, next_slot, start_run
@@ -114,7 +115,7 @@ def _keywords(app: FastAPI) -> tuple[KeywordConfig | None, str | None]:
                       "請檢查 MIR_KEYWORDS 指的檔案，或重新打包部署")
 
 
-def _damaged(app: FastAPI, exc: BaseException) -> HTTPException:
+def _damaged(app: FastAPI, exc: BaseException) -> ApiError:
     """The saved settings cannot be read: 500 with a plain message (never the content); the cause is logged."""
     message = redact(f"{type(exc).__name__}: {exc}")
     print(f"[api] 設定資料損壞：{message}", file=sys.stderr)
@@ -126,7 +127,7 @@ def _damaged(app: FastAPI, exc: BaseException) -> HTTPException:
             app.state.damaged_logged = message
         except Exception:                  # log_activity already printed why; try again on the next request
             pass
-    return HTTPException(status_code=500, detail=DAMAGED)
+    return ApiError(500, DAMAGED, code="settings.damaged")
 
 
 def _load_or_damaged(app: FastAPI, session: Session, defaults: ScheduleSettings) -> RunSettings:
@@ -200,7 +201,7 @@ def _parse_updated_at(raw: str | None) -> datetime | None:
     try:
         return _naive_ms(datetime.fromisoformat(raw))
     except ValueError:
-        raise HTTPException(status_code=422, detail="updated_at：格式錯誤（要用 GET 給的時間）") from None
+        raise ApiError(422, "updated_at：格式錯誤（要用 GET 給的時間）", code="settings.bad_updated_at") from None
 
 
 def _changed_fields(before: RunSettings, after: RunSettings, topics_changed: int) -> list[str]:
@@ -222,12 +223,13 @@ def save_settings(body: SaveBody, request: Request) -> dict:
     known = {t.id: t for t in config.topics} if config is not None else {}
     if body.topics:
         if config is None:
-            raise HTTPException(status_code=422, detail=TOPICS_UNREADABLE)
+            raise ApiError(422, TOPICS_UNREADABLE, code="settings.topics_unreadable")
         unknown = [topic_id for topic_id in body.topics if topic_id not in known]
         if unknown:
             shown = ("、".join(i[:MAX_TOPIC_ID_CHARS] for i in unknown[:MAX_LISTED_IDS])
                      + ("…" if len(unknown) > MAX_LISTED_IDS else ""))
-            raise HTTPException(status_code=422, detail=f"topics：不認得的主題 ID：{shown}")
+            raise ApiError(422, f"topics：不認得的主題 ID：{shown}", code="settings.unknown_topics",
+                           params={"ids": shown, "count": len(unknown)})
     submitted = _parse_updated_at(body.updated_at)
     by = request.state.session.username
     now = _now(app)
@@ -239,7 +241,7 @@ def save_settings(body: SaveBody, request: Request) -> dict:
             damaged, before = True, defaults_as_settings(defaults)
             print(f"[api] 設定資料損壞，這次儲存會取代它：{redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
         if not damaged and before.updated_at != submitted:
-            raise HTTPException(status_code=409, detail=STALE)
+            raise ApiError(409, STALE, code="settings.stale")
         merged = {**before.topic_enabled, **body.topics}
         for topic_id in [t for t in merged if t in known]:          # a switch equal to the default is not stored
             if merged[topic_id] == (known[topic_id].priority in defaults.default_enabled_priorities):
@@ -253,7 +255,8 @@ def save_settings(body: SaveBody, request: Request) -> dict:
         try:
             saved = save_run_settings(session, new, by=by, now=now, defaults=defaults, damaged_ok=damaged)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
+            raise ApiError(422, str(exc), code=getattr(exc, "code", "") or "request.invalid",
+                           params=getattr(exc, "params", None)) from None
         topics_changed = sum(topic_is_enabled(t, before, defaults) != topic_is_enabled(t, saved, defaults)
                              for t in known.values())
         changed = _changed_fields(before, saved, topics_changed)
@@ -268,23 +271,23 @@ def run_now(body: RunNowBody, request: Request) -> dict:
     """Start one collection now (the child process runs it; this answers at once with the new row)."""
     app = request.app
     if app.state.scheduler is None:
-        raise HTTPException(status_code=501, detail=NO_SCHEDULER)
+        raise ApiError(501, NO_SCHEDULER, code="settings.no_scheduler")
     if not key_present("TAVILY_API_KEY"):
-        raise HTTPException(status_code=501, detail=NO_SEARCH_KEY)
+        raise ApiError(501, NO_SEARCH_KEY, code="settings.no_search_key")
     if not key_present("ANTHROPIC_API_KEY"):
-        raise HTTPException(status_code=501, detail=NO_AI_KEY)
+        raise ApiError(501, NO_AI_KEY, code="settings.no_ai_key")
     now = _now(app)
     with Session(app.state.engine) as session:
         _load_or_damaged(app, session, _defaults(app))      # a run would fail on a settings row it cannot read
     status = _budget(app, now)
     if status["exceeded"]:
-        raise HTTPException(status_code=429, detail=exceeded_message(status))
+        raise ApiError(429, exceeded_message(status), code=BUDGET_CODE, params=exceeded_params(status))
     by = request.state.session.username
     try:
         row = start_run(app.state.write_engine, trigger="manual", slot=None, by=by, now=now,
                         spawn=lambda row_id: app.state.spawn(row_id))
     except RunBusy:
-        raise HTTPException(status_code=409, detail=ALREADY_RUNNING) from None
+        raise ApiError(409, ALREADY_RUNNING, code="settings.run_already_running") from None
     return {"run": _run_item(row)}
 
 

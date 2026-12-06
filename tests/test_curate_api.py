@@ -331,7 +331,7 @@ def test_write_needs_login(make_client, mir_db, url, body):
     add_report(client, 1)
     before = snapshot(mir_db)
     r = client.put(url, json=body, headers=CSRF)
-    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
     assert snapshot(mir_db) == before
 
 
@@ -348,7 +348,7 @@ def test_write_login_is_checked_before_cross_site_checks(make_client, mir_db, ur
     add_report(client, 1)
     before = snapshot(mir_db)
     r = client.put(url, json=body, headers=headers)
-    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
     assert snapshot(mir_db) == before
 
 
@@ -359,7 +359,7 @@ def test_write_without_custom_header_rejected(client, mir_db, url, body, headers
     add_report(client, 1)
     before = snapshot(mir_db)
     r = client.put(url, json=body, headers=headers)
-    assert r.status_code == 403 and r.json() == {"detail": "缺少安全標頭，請從儀表板操作"}
+    assert r.status_code == 403 and r.json() == {"detail": "缺少安全標頭，請從儀表板操作", "code": "request.missing_csrf"}
     assert snapshot(mir_db) == before
     assert url in capsys.readouterr().err                 # never silent
 
@@ -380,7 +380,7 @@ def test_write_wrong_origin_rejected(client, mir_db, url, body, headers):
     add_report(client, 1)
     before = snapshot(mir_db)
     r = client.put(url, json=body, headers={**CSRF, **headers})
-    assert r.status_code == 403 and r.json() == {"detail": "請求來源不符，已拒絕"}
+    assert r.status_code == 403 and r.json() == {"detail": "請求來源不符，已拒絕", "code": "request.bad_origin"}
     assert snapshot(mir_db) == before
 
 
@@ -576,7 +576,7 @@ def test_id_above_the_sqlite_maximum_is_422(client, mir_db, method, path, rid):
 @pytest.mark.parametrize("rid", [999, MAX_ID])
 def test_id_in_range_but_missing_is_404(client, method, path, rid):
     r = call_with_id(client, method, path, rid)
-    assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告"}
+    assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告", "code": "report.not_found"}
 
 
 @pytest.mark.parametrize("method, path", ID_ROUTES)
@@ -610,7 +610,7 @@ def test_unknown_report_404(client, mir_db):
     for r in (decide(client, "adopted", 999), decide(client, "undecided", 999),
               classify(client, {"category": "Competitors"}, 999), classify(client, {"library": None}, 999),
               client.get(HISTORY_URL.format(999))):
-        assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告"}
+        assert r.status_code == 404 and r.json() == {"detail": "找不到這篇報告", "code": "report.not_found"}
     assert snapshot(mir_db) == before
 
 
@@ -619,7 +619,7 @@ def test_adopt_excluded_report_409(client, mir_db):
     add_report(client, 1, status="excluded", summary=None)
     before = snapshot(mir_db)
     r = decide(client, "adopted")
-    assert r.status_code == 409 and r.json() == {"detail": "這篇已被系統排除，不能採用"}
+    assert r.status_code == 409 and r.json() == {"detail": "這篇已被系統排除，不能採用", "code": "curate.excluded_cannot_adopt"}
     assert snapshot(mir_db) == before
     assert decide(client, "rejected").status_code == 200
     assert decide(client, "undecided").status_code == 200
@@ -732,7 +732,7 @@ def test_internal_only_cannot_move_to_public(client, mir_db):
     add_report(client, 1, internal_only=True, library="Internal Insight")
     before = snapshot(mir_db)
     r = classify(client, {"library": "Public source", "category": "Technology"})
-    assert r.status_code == 409 and r.json() == {"detail": "這是僅限內部使用的文件，不能移到 Public source"}
+    assert r.status_code == 409 and r.json() == {"detail": "這是僅限內部使用的文件，不能移到 Public source", "code": "curate.internal_only"}
     assert snapshot(mir_db) == before                             # nothing half saved
     r = classify(client, {"category": "Technology"})
     assert r.status_code == 200 and r.json()["curation"]["internal_only"] is True
@@ -1302,7 +1302,7 @@ def test_export_needs_login(make_client):
     """32."""
     client = make_client(log_in=False)
     r = client.get(EXPORT_URL)
-    assert r.status_code == 401 and r.json() == {"detail": "請先登入"}
+    assert r.status_code == 401 and r.json() == {"detail": "請先登入", "code": "auth.not_logged_in"}
 
 
 def test_export_nothing_adopted_409(client):
@@ -1310,7 +1310,7 @@ def test_export_nothing_adopted_409(client):
     add_report(client, 1)
     decide(client, "rejected")
     r = client.get(EXPORT_URL)
-    assert r.status_code == 409 and r.json() == {"detail": "還沒有採用任何報告，沒有東西可以匯出"}
+    assert r.status_code == 409 and r.json() == {"detail": "還沒有採用任何報告，沒有東西可以匯出", "code": "export.nothing"}
     assert [row.status for row in activity(client, "export")] == ["error"]
 
 
@@ -1658,7 +1658,7 @@ def test_export_failure_is_logged(client, monkeypatch):
     adopt(client, 1)
     monkeypatch.setattr(export, "safe_filename", lambda *_: "..")
     r = client.get(EXPORT_URL)
-    assert r.status_code == 500 and r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試"}
+    assert r.status_code == 500 and r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試", "code": "server.internal_error"}
     row = activity(client, "export")[-1]
     assert row.status == "error" and "不安全" in row.error
 
@@ -1791,7 +1791,7 @@ def test_busy_database_gives_503(make_client, mir_db, url, body, capsys):
         lock.execute("ROLLBACK")
         lock.close()
     assert r.status_code == 503 and r.headers["retry-after"] == "60"
-    assert r.json() == {"detail": "系統忙碌（資料正在更新，可能正在跑品質檢查），這次沒有儲存，請稍後再試"}
+    assert r.json() == {"detail": "系統忙碌（資料正在更新，可能正在跑品質檢查），這次沒有儲存，請稍後再試", "code": "server.busy_not_saved"}
     assert snapshot(mir_db) == before
     assert "ReportDbBusy" in capsys.readouterr().err
     assert client.put(url, json=body, headers=CSRF).status_code == 200
@@ -1875,7 +1875,7 @@ def test_history_and_change_are_atomic(client, mir_db):
     con.close()
     before = snapshot(mir_db)
     r = decide(client, "adopted")
-    assert r.status_code == 500 and r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試"}
+    assert r.status_code == 500 and r.json() == {"detail": "伺服器內部錯誤，已記錄。請稍後再試", "code": "server.internal_error"}
     assert snapshot(mir_db) == before
     assert activity(client, "api_error")
 
