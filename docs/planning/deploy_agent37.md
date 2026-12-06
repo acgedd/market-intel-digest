@@ -683,6 +683,9 @@ MIR_ALLOWED_ORIGINS=https://xxx.agent37.example
 
 ## 10. 驗收清單
 
+公開網址的 CSP（2026-12-06 加）：Agent37 代理會把網頁的 CSP 標頭換成 `frame-ancestors *`，所以程式把同一份 CSP（不含 frame-ancestors）也寫進網頁的 `<meta>`。驗收時在伺服器執行
+`curl -s https://<公開網址>/login | grep -c 'http-equiv="Content-Security-Policy"'`，要印出 `1`。被別的網站用 iframe 嵌入時，頁面只顯示「這個頁面不能嵌入其他網站。」（見 `docs/features/csp_proxy.feature`）。
+
 用 Mac 的 Safari，打開公開的 `https://` 網址。登入用第 5.1 節建立的同一個帳號
 （就是之後給 client 用的那一個）。瀏覽器問要不要儲存密碼時，選不要。
 
