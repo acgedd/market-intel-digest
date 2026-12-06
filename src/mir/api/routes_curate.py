@@ -30,9 +30,9 @@ from mir.api.timefmt import iso_utc
 from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, Report, ReportCuration, log_activity,
                     redact)
 from mir.settings import LIBRARIES
+from mir.warning_list import WarningList
 
 NOT_FOUND = "找不到這篇報告"
-LOG_FAILED = "已儲存，但動態紀錄寫入失敗"
 STEP_DECISION = "curate_decision"
 STEP_CLASSIFY = "curate_classify"
 STEP_EXPORT = "export"
@@ -79,7 +79,7 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
     }
 
 
-def _log_change(request: Request, step: str, report: Report, detail: str) -> list[str]:
+def _log_change(request: Request, step: str, report: Report, detail: str) -> WarningList:
     """activity_log row for a saved change. The change is already committed, so a failure here
     is a warning in the answer and in the server log, not an error."""
     try:
@@ -89,8 +89,10 @@ def _log_change(request: Request, step: str, report: Report, detail: str) -> lis
     except Exception as exc:
         print(f"[api] report_id={report.id} 的變更已儲存，但動態紀錄寫入失敗："
               f"{redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
-        return [LOG_FAILED]
-    return []
+        failed = WarningList()
+        failed.add("warning.log_failed")
+        return failed
+    return WarningList()
 
 
 def _describe_decision(result: curation.Result) -> str:
@@ -118,25 +120,26 @@ def _save(request: Request, step: str, change, describe) -> dict:
         raise ApiError(404, NOT_FOUND, code="report.not_found") from None
     except curation.NotAllowed as exc:
         raise ApiError(409, str(exc), code=exc.code, params=exc.params) from None
-    warnings = _log_change(request, step, result.report, describe(result)) if result.changes else []
-    return {"curation": state, "changed": bool(result.changes), "warnings": warnings}
+    warnings = _log_change(request, step, result.report, describe(result)) if result.changes else WarningList()
+    return {"curation": state, "changed": bool(result.changes), "warnings": list(warnings),
+            "warning_codes": warnings.codes}
 
 
-def reader_scores(report: Report, warnings: list[str]) -> list[dict]:
+def reader_scores(report: Report, warnings: WarningList) -> list[dict]:
     """Reader, score and reason for each reader. Broken data gives an empty list and a warning."""
     entries = json_list(report.readers, "readers", warnings)
     if not all(isinstance(e, dict) for e in entries):
-        warnings.append("readers 格式錯誤，無法讀取")
+        warnings.add("warning.field_unreadable", field="readers")
         return []
     return [{"reader": e.get("reader"), "score": e.get("score"), "reason": e.get("reason")} for e in entries]
 
 
 def curation_item(report: Report, row: ReportCuration | None) -> dict:
     """The old list item (library and category stay automatic) plus what the curation page needs."""
-    warnings: list[str] = []
+    warnings = WarningList()
     item = list_item(report)
     item.update({"readers": reader_scores(report, warnings), "curation": curation_state(report, row),
-                 "warnings": warnings})
+                 "warnings": list(warnings), "warning_codes": warnings.codes})
     return item
 
 

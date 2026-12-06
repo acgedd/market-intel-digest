@@ -321,7 +321,7 @@ def test_reader_state_draft_edited_and_stale(engine):
     add(engine, 2, scores={"研發": 2})
     save_draft(engine, "研發", [1, 2])
     d = state(engine)["draft"]
-    assert d == {"markdown": "# edited", "edited": True, "check": "ok", "check_note": None,
+    assert d == {"markdown": "# edited", "edited": True, "check": "ok", "check_note": None, "check_note_code": None, "check_note_params": None,
                  "generated_at": "2026-12-01T03:04:05Z", "updated_at": "2026-12-01T03:04:05.123Z",
                  "stale": False}
     with Session(engine) as session, session.begin():
