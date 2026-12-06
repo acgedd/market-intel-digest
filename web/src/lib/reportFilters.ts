@@ -6,7 +6,7 @@
 
 import type { MessageKey } from "./i18n";
 
-export const RELEVANCE_LEVELS =["高", "中", "低", "無關"] as const;
+export const RELEVANCE_LEVELS = ["高", "中", "低", "無關"] as const;
 export type RelevanceLevel = (typeof RELEVANCE_LEVELS)[number];
 /** Decision 1 (2026-11-26): no relevance in the URL means 高 and 中. */
 export const DEFAULT_RELEVANCE: RelevanceLevel[] = ["高", "中"];

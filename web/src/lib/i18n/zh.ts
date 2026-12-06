@@ -112,7 +112,7 @@ export const zh = {
   "request.json_only": "只接受 Content-Type: application/json",
   "request.invalid": "參數錯誤",
   "report.not_found": "找不到這篇報告",
-  "budget.monthly_exceeded": "本月 AI 花費已達上限 US${limit_usd}，停止呼叫 AI",
+  "budget.monthly_exceeded": "本月 AI 花費 US${spent_usd} 已達上限 US${limit_usd}，停止呼叫 AI",
   "settings.run_already_running": "已經有一次蒐集在執行",
 
   // ---------- round 2, page curate / detail / newsletter (worker B): add below this line ----------

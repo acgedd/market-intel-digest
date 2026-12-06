@@ -4,7 +4,7 @@
  * The message comes from the answer's `code` (and `params`) when the catalog knows it, else from the backend's own
  * `detail` text, else from a generic text (docs/planning/i18n_plan.md 3.4).
  */
-import { translate, translateCode } from "./i18n";
+import { backendText, translate } from "./i18n";
 import { zh } from "./i18n/zh";
 
 /**
@@ -57,16 +57,16 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 }
 
 /**
- * Message for a failed response, in the current language. 503 is the busy text. Else the answer's `code` (with its
- * `params`) when the catalog has it; else the backend's own `detail` (Chinese, no paths or SQL); else a generic text.
+ * Message for a failed response, in the current language. 503 is the busy text. Else `backendText`: in Chinese the
+ * backend's own `detail` (no paths or SQL), in English the catalog entry of the answer's `code` + `params`, falling
+ * back to `detail`. Without any of them a generic text.
  */
 export function errorMessage(status: number, data: unknown): string {
   if (status === 503) return translate("error.busy");
   if (data && typeof data === "object") {
     const body = data as { code?: unknown; params?: unknown; detail?: unknown };
-    const known = translateCode(body.code, body.params);
+    const known = backendText(body.code, body.params, body.detail);
     if (known !== null) return known;
-    if (typeof body.detail === "string") return body.detail;
   }
   if (status === 401) return translate("auth.not_logged_in");
   if (status === 404) return translate("error.not_found");

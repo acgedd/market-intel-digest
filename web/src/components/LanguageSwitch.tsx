@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useLang, useT, type Lang } from "../lib/i18n";
-import { CARD, FOCUS_RING, SEG_ON } from "../lib/ui";
+import { BTN, CARD, SEG_ON } from "../lib/ui";
 
 const OPTIONS: { lang: Lang; labelKey: "lang.zh" | "lang.en" }[] = [
   { lang: "zh-Hant", labelKey: "lang.zh" },
@@ -48,7 +48,9 @@ export default function LanguageSwitch() {
               lang={option.lang}
               onClick={() => setLang(option.lang)}
               onKeyDown={(e) => onKeyDown(e, i)}
-              className={`rounded-md border border-line-strong px-3 py-1.5 text-sm transition-[background-color] duration-200 ${FOCUS_RING} ${checked ? SEG_ON : "text-fg hover:bg-fg/5"}`}
+              // BTN gives border, hover, press and focus styles. The chosen one adds SEG_ON; the important text-canvas!
+              // and hover override keep BTN's text-fg and its hover tint from clashing with SEG_ON.
+              className={`${BTN} px-3 py-1.5 text-sm ${checked ? `${SEG_ON} text-canvas! enabled:hover:bg-fg!` : ""}`}
             >
               {t(option.labelKey)}
             </button>
