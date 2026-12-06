@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from mir.budget import BUDGET_CODE, budget_status, exceeded_message, exceeded_params
+from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED, ActivityLog, Report,
                     log_activity)
@@ -120,7 +120,7 @@ class Busy(EnglishError):
 
 class OverBudget(EnglishError):
     status = 429
-    code = "english.daily_cap"
+    code = BUDGET_CODE
 
 
 class NoApiKey(EnglishError):
@@ -254,9 +254,8 @@ def over_budget(engine, settings: EnglishSettings, now: datetime) -> OverBudget 
     if spent < settings.max_cost_usd_per_day:
         return None
     return OverBudget(f"過去 24 小時英文版已花 US${spent:.2f}，達到上限 US${settings.max_cost_usd_per_day:g}，"
-                      "請明天再試（上限在 config/summarize.toml 的 [english]）", code=BUDGET_CODE,
-                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}",
-                              "period": "day"})
+                      "請明天再試（上限在 config/summarize.toml 的 [english]）", code=DAILY_CODE,
+                      params={"spent_usd": f"{spent:.2f}", "limit_usd": f"{settings.max_cost_usd_per_day:g}"})
 
 
 def monthly_over_budget(engine, now: datetime) -> EnglishError | None:

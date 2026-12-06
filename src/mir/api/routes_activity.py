@@ -24,7 +24,7 @@ from mir.api.errors import ApiError
 from mir.api.ids import MAX_ID, header_id
 from mir.api.security import COOKIE_NAME, require_session
 from mir.api.timefmt import iso_utc
-from mir.db import ActivityLog, redact
+from mir.db import ActivityLog, mask_json_values, redact
 
 RUN_ID_PATTERN = r"^[0-9a-fA-F]{1,32}$"
 NAME_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
@@ -37,10 +37,10 @@ def _params_object(text: str | None) -> dict | None:
     if not text:
         return None
     try:
-        value = json.loads(redact(text))
+        value = json.loads(text)
     except ValueError:
         return None
-    return value if isinstance(value, dict) else None
+    return mask_json_values(value) if isinstance(value, dict) else None
 
 
 def activity_item(row: ActivityLog) -> dict:
