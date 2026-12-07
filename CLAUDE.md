@@ -194,12 +194,12 @@ web/                      階段 2 前端（React、TypeScript、Vite、Tailwind
   vite.config.ts          開發伺服器 127.0.0.1:5173，/api 轉給 MIR_API_TARGET（預設 127.0.0.1:8000）
   fontWoff2Only.ts        Vite 外掛：思源黑體只打包 woff2、字型不內嵌
   playwright.config.ts    端到端測試：建暫存資料庫 → 後端 8010 → vite preview 5174
-  src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）、ui.ts（共用 class）、contrast.ts（對比計算）、week.ts（taipeiMonday）、curateCounts.ts（數字列查詢）、timeout.ts（QUIET_REFRESH_TIMEOUT_MS）等
+  src/lib/                api.ts（唯一呼叫後端的地方）、auth.tsx、reportFilters.ts、activityStream.ts（SSE 重連）、ui.ts（共用 class）、contrast.ts（對比計算）、week.ts（taipeiMonday）、curateCounts.ts（數字列查詢）、timeout.ts（QUIET_REFRESH_TIMEOUT_MS）、motion.ts（動態時間、曲線、useStart）、toasts.tsx（成功通知 ToastProvider、useToasts）等
   src/pages/              LoginPage、ActivityPage、ReportDetailPage、CuratePage（挑選與歸類：報告清單、採用與分類、匯出；舊的 /reports 清單頁已併入，網址會轉到 /curate 並保留篩選）、NewsletterPage（s22 電子報）、SettingsPage（s23 設定：排程、上限、主題、立即執行一次、最近執行）、UploadPage（s20 上傳：表單與最近上傳）、BudgetBanner（超過每月上限的紅字，設定頁與即時動態頁共用）、NotOpenPage
-  src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurateCard（挑選頁卡片：上段內容、下段讀者與決定）、CurateCounts（「待挑選／本週新增」數字列）、CurationPanel、ReportFilterBar、ExportButton 等
+  src/components/         CurationControls（採用與分類，挑選頁和詳細頁共用）、CurateCard（挑選頁卡片：上段內容、下段讀者與決定）、CurateCounts（「待挑選／本週新增」數字列）、CurationPanel、ReportFilterBar、ExportButton、SavedTick（成功時的勾）、PageTitle（各頁標題，從遮罩滑上來）等
   src/lib/notices.tsx     全站的存檔失敗提示（離開頁面後才回來的失敗也看得到）
   src/**/*.test.ts(x)     單元測試（Vitest、假 fetch、假 EventSource）
-  e2e/                    Playwright 端到端測試（Chromium、WebKit）
+  e2e/                    Playwright 端到端測試（Chromium、WebKit）；在 worktree 跑要設 `MIR_PYTHON` 指向主目錄的 `.venv\Scripts\python.exe`（worktree 沒有 .venv）
 output/                   產生的檢查檔（含報告內容，不進 Git）
 mir.db                    SQLite 資料庫（不進 Git）
 .venv/                    虛擬環境（Python 3.14，不進 Git）
@@ -306,6 +306,7 @@ cd web; npm run e2e                                    # 端到端測試（Chrom
 - 即時動態（SSE）連線中每 20 秒打一次公開的 `/api/health`（不用 `/api/auth/me`，避免開著頁面就讓登入不過期）：中間有代理（Vite）時，後端停掉瀏覽器不會收到錯誤，要靠這個檢查才會重連。
 - 前端請求要有逾時，逾時當成連線失敗（`ApiError(0)`）顯示在畫面上：挑選頁背景重抓 15 秒（`QUIET_REFRESH_TIMEOUT_MS`）、存檔與確認 30 秒（`SAVE_TIMEOUT_MS`）。用自己的 `timedOut` 旗標判斷逾時，不要只靠 `abort(reason)`：舊版 Safari 一律丟 `AbortError`。
 - 挑選頁有存檔還沒結束時，「下一頁」先重抓同一頁（和有淡化的列一樣），避免存檔後清單位移漏掉一篇。
+- 用 TaskStop 停掉背景的 `npx vite` 只會停掉外層 shell，node 行程還在，會鎖住 worktree 的 node_modules（刪不掉）。停完要用 PowerShell 找 `node.exe` 命令列含該路徑的行程再停。
 - 前端測試不連網：單元測試用 `web/src/test/fakeFetch.ts`、`fakeEventSource.ts`；端到端測試用 `tests/e2e_seed.py` 建的暫存資料庫，帳密在執行時隨機產生、只存在環境變數。
 
 ## 每次工作結束前
