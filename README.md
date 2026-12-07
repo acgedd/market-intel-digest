@@ -1,11 +1,11 @@
 # Market Intelligence Digest
 
-An automated market-intelligence system for the industrial networking and industrial computing market.
-On a weekly schedule, AI searches for industry reports, filters them for relevance, and writes summaries.
-In a web dashboard, a person chooses the reports to adopt and files them. The system then drafts four
-newsletters, one for each audience: sales, R&D, product management and executives.
+Market intelligence for the industrial networking and industrial computing market, mostly automated.
+Once a week, AI searches for industry reports, keeps the relevant ones and summarizes them. A person
+picks the reports worth keeping in a web dashboard and files them. From those, the system drafts four
+newsletters: one each for sales, R&D, product management and executives.
 
-The system never sends email. It only writes the content; a person reviews it and sends it.
+It never sends email. It writes the drafts; a person reviews them and sends them.
 
 ## How it works
 
@@ -15,33 +15,33 @@ keywords ──► search (Tavily, RSS) ──► extract text ──► date ch
 newsletters (Claude Sonnet) ◄── adopt and file (dashboard) ◄── quality checks ◄── summary (Claude Sonnet)
 ```
 
-1. **Collect.** For each enabled topic in the keyword list, search the web (Tavily) and RSS feeds. URLs are
-   normalized so that each report is stored once. Excluded domains are skipped.
-2. **Extract.** Download web pages and PDFs and turn them into plain text. The system follows `robots.txt`,
-   waits between requests to the same site, and never connects to paywalled sites.
-3. **Filter.** The program checks the publication date. Claude Haiku rates relevance (high, medium, low or
-   unrelated), and its output is validated with Pydantic.
-4. **Summarize.** Claude Sonnet writes a summary, the key points, the numbers it cites, and the readers each
-   report is for. A program then checks that every cited number really appears in the source text.
-5. **Quality checks.** The program finds near-duplicates, reports with too little content, and resold or
-   reposted copies. It decides which reports may be used in a newsletter.
+1. **Collect.** Each enabled topic in the keyword list is searched on the web (Tavily) and in RSS feeds.
+   URLs are normalized, so a report is stored only once. Excluded domains are skipped.
+2. **Extract.** Web pages and PDFs are downloaded and turned into plain text. The system follows
+   `robots.txt`, waits between requests to the same site, and never connects to paywalled sites.
+3. **Filter.** A date check runs first. Claude Haiku then rates relevance (high, medium, low or
+   unrelated), and Pydantic validates its answer.
+4. **Summarize.** Claude Sonnet writes a summary, the key points, the numbers it cites, and which readers
+   the report is for. The program then checks that every cited number really appears in the source text.
+5. **Quality checks.** The program flags near-duplicates, reports with too little content, and resold or
+   reposted copies, and decides which reports can go into a newsletter.
 6. **Curate.** In the dashboard, a person adopts or rejects each report and can change its library and
    folder. Adopted reports can be exported as a zip (one Markdown file per report plus `metadata.csv`).
-7. **Newsletters.** The program chooses the reports for each audience (at most 8 each). Claude writes only
-   the highlights, the "why read this" lines and the short summaries. Titles, dates, links and labels come
-   from the program. A number the AI writes must be one of that report's checked numbers. If it is not, the
-   AI writes it again once; if it still fails, the newsletter is marked for human review.
+7. **Newsletters.** The program picks the reports for each audience (at most 8 each). Claude writes only
+   the highlights, the "why read this" lines and the short summaries; titles, dates, links and labels come
+   from the program. Any number Claude writes must be one of that report's checked numbers. If it isn't,
+   Claude gets one more try, and if that fails too, the newsletter is marked for human review.
 
-Purchased reports can also be uploaded (PDF, PowerPoint, Word, Excel). The system keeps only the extracted
-text, never the original file, and marks the report as internal only.
+Purchased reports can be uploaded as well (PDF, PowerPoint, Word, Excel). Only the extracted text is kept,
+never the original file, and the report is marked internal only.
 
 ## Ground rules
 
 - Summaries and newsletters must not contain numbers that are not in the source. Every report keeps a
   link to its source.
 - Paid or restricted content: the system keeps only the link and the summary, never the file.
-- Files marked Confidential are refused. Only the program checks this, from the file name and the document
-  properties; the content is never read or sent to an AI for this check.
+- Files marked Confidential are refused. The program decides this from the file name and the document
+  properties alone; it never reads the content or sends it to an AI for this check.
 - The system never sends email and never writes to a mailbox.
 - No AI models from China.
 - API keys live only in `.env` and are never committed or printed. Log lines that look like keys are masked.
@@ -53,7 +53,7 @@ text, never the original file, and marks the report as internal only.
 - **Curate:** report cards with relevance, status labels, readers and warnings; filters by topic, source,
   relevance, reader, date, decision and library; a count row (to review, new this week, adopted).
 - **Report detail:** summary, key points, and every cited number next to the source sentence it came from.
-  An English summary is written on request.
+  An English summary can be generated on request.
 - **Newsletters:** four audience drafts, a Markdown preview and editing, and a list of the adopted reports
   that were left out, each with the reason.
 - **Upload:** purchased reports, with checks for size, format, Confidential marks, zip bombs, encryption and
@@ -88,14 +88,14 @@ Copy-Item .env.example .env                                     # then fill in t
 $env:PYTHONPATH = "src"
 ```
 
-Create the login. This prints three lines for `.env`; the password is never shown on screen:
+Create the login. This prints three lines to paste into `.env`; the password itself is never shown:
 
 ```powershell
 .\.venv\Scripts\python.exe -m mir.api hash-password
 ```
 
-For local development, also set `COOKIE_SECURE=false` in `.env` (it must be `true` behind https).
-Work on a copy of the database, never on the real one:
+For local development, also set `COOKIE_SECURE=false` in `.env` (behind https it must be `true`).
+Work on a copy of the database, not the real one:
 
 ```powershell
 $env:MIR_DB_PATH = "$env:TEMP\mir-dev.db"
@@ -128,7 +128,7 @@ Per-run cost limits are in `config/filter.toml` and `config/summarize.toml`.
 
 ## Tests
 
-Run one suite at a time. Running them together makes them interfere and fail for the wrong reason.
+Run one suite at a time. Run together, they get in each other's way and fail for the wrong reasons.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q   # backend; fake data and fake clients, no network, no cost
@@ -139,8 +139,8 @@ npx playwright install chromium webkit    # once, before the first end-to-end ru
 npm run e2e                               # end-to-end (Chromium, WebKit): temporary database, random login
 ```
 
-Behaviour with clear rules is specified as Gherkin examples in `docs/features/`. Each scenario has an id
-(for example `UC-03`), and a test checks that every id has a test whose name starts with it.
+Features with clear-cut rules are specified as Gherkin examples in `docs/features/`. Each scenario has an id
+(for example `UC-03`), and one test makes sure every id has a test whose name starts with it.
 
 ## Configuration
 
@@ -160,7 +160,7 @@ settings are in `.env` (see `.env.example`).
 
 ## Security
 
-- Login with a scrypt password hash and a server-side session. After repeated failed logins, further
+- Login uses a scrypt password hash and a server-side session. After repeated failed logins, further
   attempts are locked out for a while.
 - Every write request needs a session, a same-origin check (`Origin` or `Referer` must match the host) and
   a custom header against CSRF. `X-Forwarded-For` and `X-Forwarded-Host` are never trusted.
@@ -176,7 +176,7 @@ src/mir/api/        FastAPI routes, login, security checks
 web/                React dashboard (web/src), end-to-end tests (web/e2e)
 tests/              pytest
 config/             TOML settings
-docs/               plans, decisions and acceptance examples (in Traditional Chinese)
+docs/               plans and acceptance examples (in Traditional Chinese)
 scripts/            deployment bundle build and verification
 deploy/             server start scripts and .env template
 ```
@@ -186,8 +186,8 @@ Not in Git: `.env`, databases (`*.db`), the keyword workbook and other files in 
 
 ## Deployment
 
-Production runs as one FastAPI process that also serves the built frontend. The deployment bundle has no
-tests, no docs and no secrets. An update bundle contains code only and never overwrites the server database.
+In production, a single FastAPI process also serves the built frontend. The deployment bundle has no
+tests, no docs and no secrets. An update bundle carries code only and never overwrites the server database.
 
 ```powershell
 .\scripts\make_deploy_bundle.ps1 -CodeOnly -KeywordsPath <keyword workbook>
