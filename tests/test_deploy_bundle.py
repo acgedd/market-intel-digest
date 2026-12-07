@@ -1061,9 +1061,16 @@ SERVER_DATA = {".env": b"server settings", "data/mir.db": b"server database", "d
                "data/auth.db": b"server logins"}
 
 
+def deploy_doc_text() -> str:
+    """The deployment document is kept on the developer's machine only (not in Git): skip where it is missing."""
+    if not DEPLOY_DOC.exists():
+        pytest.skip("deploy_agent37.md is a local-only document")
+    return DEPLOY_DOC.read_text(encoding="utf-8")
+
+
 def doc_block(marker: str) -> str:
     """The one sh block of the document that contains `marker`."""
-    blocks = re.findall(r"^```sh\n(.*?)^```", DEPLOY_DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    blocks = re.findall(r"^```sh\n(.*?)^```", deploy_doc_text(), re.MULTILINE | re.DOTALL)
     found = [block for block in blocks if marker in block]
     assert len(found) == 1, f"{len(found)} blocks contain {marker!r}"
     return found[0]
@@ -1335,7 +1342,7 @@ def test_doc_stop_never_kills_a_process_that_is_not_the_server(words, fake_home)
 
 
 def test_the_document_kills_only_inside_the_checked_stop_block():
-    blocks = re.findall(r"^```sh\n(.*?)^```", DEPLOY_DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    blocks = re.findall(r"^```sh\n(.*?)^```", deploy_doc_text(), re.MULTILINE | re.DOTALL)
     killing = [block for block in blocks if re.search(r"\bkill (?!-0)", block)]
     assert killing == [doc_block(STOP)]
     assert '*"-m mir api"*)' in doc_block(STOP)
@@ -1410,7 +1417,7 @@ def test_doc_update_does_not_start_after_a_failure(failure, called, marker, fake
 
 def test_the_document_explains_the_migrate_messages():
     from mir.api import cli
-    text, source = DEPLOY_DOC.read_text(encoding="utf-8"), Path(cli.__file__).read_text(encoding="utf-8")
+    text, source = deploy_doc_text(), Path(cli.__file__).read_text(encoding="utf-8")
     for message in ("資料庫已經是最新，不需要升級", "升級前的備份", "已新增：", "沒有升級：", "升級失敗",
                     "資料庫沒有被改"):
         assert message in source and message in text, message
@@ -1418,6 +1425,8 @@ def test_the_document_explains_the_migrate_messages():
 
 def test_the_document_and_env_example_use_the_new_origins_name_only():
     for path in (DEPLOY_DOC, DEPLOY / ".env.server.example"):
+        if path == DEPLOY_DOC and not path.exists():
+            continue                                    # local-only document; the env example is always checked
         text = path.read_text(encoding="utf-8")
         assert "MIR_ALLOWED_ORIGINS" in text, path.name
         assert not re.search(r"(?<!MIR_)ALLOWED_ORIGINS", text), path.name
@@ -1425,7 +1434,7 @@ def test_the_document_and_env_example_use_the_new_origins_name_only():
 
 
 def test_the_acceptance_list_checks_the_https_login_and_says_what_to_do_on_403():
-    text = DEPLOY_DOC.read_text(encoding="utf-8")
+    text = deploy_doc_text()
     checklist = text.split("## 10. 驗收清單", 1)[1].split("### 10.1", 1)[0]
     [step] = [line for line in checklist.splitlines() if line.startswith("- [ ]") and "403" in line]
     assert "Safari" in step and "https://" in step and "10.2" in step

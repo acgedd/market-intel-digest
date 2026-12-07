@@ -289,10 +289,11 @@ def check_plain_archive() -> None:
         complete = {m.name for m in tar if not m.isdir()}
     in_head = set(git_items("ls-tree", "-r", "-z", "--name-only", "HEAD"))
     ok(complete == in_head, f"git archive HEAD 少了檔案：{sorted(in_head - complete)[:10]}")
-    kept = {k: sum(n == k or n.startswith(k + "/") for n in complete) for k in LEFT_OUT}
-    ok(all(kept.values()), f"git archive HEAD 裡缺 tests/、docs/ 或 CLAUDE.md：{kept}")
+    # CLAUDE.md is a local-only file (not in Git); tests/ and docs/ must be in the plain archive.
+    kept = {k: sum(n == k or n.startswith(k + "/") for n in complete) for k in ("tests", "docs")}
+    ok(all(kept.values()), f"git archive HEAD 裡缺 tests/ 或 docs/：{kept}")
     say(f"  不加排除清單的 git archive HEAD：{len(complete)} 個檔案，和 HEAD 一樣多；"
-        f"tests/ {kept['tests']} 個、docs/ {kept['docs']} 個、CLAUDE.md 都在")
+        f"tests/ {kept['tests']} 個、docs/ {kept['docs']} 個")
 
 
 def check_topic_names(unpacked: Path, names: list[str], seed: dict) -> None:

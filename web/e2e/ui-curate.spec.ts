@@ -20,7 +20,7 @@ const THIS_WEEK = 2;
 const LOW_TOTAL = 24;
 const ADOPTED = 2; // tests/e2e_seed.py ADOPTED_IDS (reports 1 and 7)
 
-// rgb of the theme colours (CLAUDE.md: text #EEEDE9, canvas #1C1C1B)
+// rgb of the theme colours (theme: text #EEEDE9, canvas #1C1C1B)
 const FG = "rgb(238, 237, 233)";
 const CANVAS = "rgb(28, 28, 27)";
 

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 /**
  * Every scenario of docs/features/motion.feature (M-01 ... M-16) must have at least one test whose NAME starts
  * with its id, in a Vitest file (web/src) or a Playwright spec (web/e2e). The feature file is the spec for people;
- * this test is what keeps the tests in step with it (no pytest-bdd / playwright-bdd package, see CLAUDE.md).
+ * this test is what keeps the tests in step with it (no pytest-bdd / playwright-bdd package).
  */
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");

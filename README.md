@@ -194,4 +194,4 @@ tests, no docs and no secrets. An update bundle contains code only and never ove
 .\.venv\Scripts\python.exe scripts\verify_deploy_bundle.py --browser   # checks the bundle with fake data
 ```
 
-Step-by-step server instructions (in Chinese) are in `docs/planning/deploy_agent37.md`.
+Step-by-step server instructions are kept outside this repository.

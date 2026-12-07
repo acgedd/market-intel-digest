@@ -69,7 +69,7 @@ def test_key_with_quotes_cannot_break_out_of_the_program():
 
 def local_env(tmp_path) -> Path:
     env = tmp_path / ".env"
-    env.write_text("AGENT37_API_KEY=tunnel-value\n", encoding="utf-8")
+    env.write_text("AGENT37_API_KEY=tunnel-value\nMIR_SSH_HOST=root@server.invalid\n", encoding="utf-8")
     return env
 
 
@@ -84,6 +84,7 @@ def test_main_sends_a_valid_key_and_never_prints_it(tmp_path, capsys):
     assert FAKE_KEY not in " ".join(cmd)                        # not on the command line
     assert repr(FAKE_KEY) in kw["input"]                        # only in the program sent over stdin
     assert kw["env"]["AGENT37_API_KEY"] == "tunnel-value"
+    assert "root@server.invalid" in cmd                         # host from MIR_SSH_HOST, not in the code
     out = capsys.readouterr()
     assert FAKE_KEY not in out.out + out.err
 
@@ -110,6 +111,14 @@ def test_main_needs_the_tunnel_key(tmp_path):
     env = tmp_path / ".env"
     env.write_text("OTHER=1\n", encoding="utf-8")
     assert tool.main([], ask=lambda _p: FAKE_KEY, run=lambda *a, **k: pytest.fail("sent"), env_file=env) == 1
+
+
+def test_main_needs_the_ssh_host(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("AGENT37_API_KEY=tunnel-value\n", encoding="utf-8")
+    assert tool.main([], ask=lambda _p: pytest.fail("no key is asked for"),
+                     run=lambda *a, **k: pytest.fail("sent"), env_file=env) == 1
+    assert "MIR_SSH_HOST" in capsys.readouterr().err
 
 
 def test_export_and_spaced_lines_are_replaced_too(home):

@@ -1,5 +1,5 @@
 /**
- * Motion values of the whole site (docs/superpowers/specs/2026-12-06-motion-design.md). Components take their
+ * Motion values of the whole site. Components take their
  * timings and curve from here: short (0.15-0.25 s) and one decelerating curve, so the site moves as one system.
  * Simple one-off fade-ins are CSS (`animate-fade-in` in index.css), which the reduced-motion rule turns off;
  * toasts, the check mark, staggered cards and number changes use the `motion` package (m.* inside LazyMotion).

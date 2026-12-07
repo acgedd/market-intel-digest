@@ -1,7 +1,6 @@
 # language: zh-TW
-# 動態設計（motion design）的驗收例子。設計文件：docs/superpowers/specs/2026-12-06-motion-design.md
+# 動態設計（motion design）的驗收例子。
 # 測試名稱以情境編號開頭（例如 it("M-02 ...")）；web/src/test/motionScenarios.test.ts 檢查每個編號都有測試。
-# 使用者 2026-12-06 把計畫、實作、部署交給 Claude，這份例子由 Claude 寫好後直接往下做（沒有等使用者確認）。
 
 功能: 成功回饋與平常的動態
   為了讓 client 每天用起來有質感，並且明顯知道自己做的動作成功了，

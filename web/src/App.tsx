@@ -25,7 +25,7 @@ function ReportsRedirect() {
 export default function App() {
   return (
     <LanguageProvider>
-      {/* Motion (docs/superpowers/specs/2026-12-06-motion-design.md): reduced motion from the system drops movement and
+      {/* Motion: reduced motion from the system drops movement and
           keeps fades; `strict` makes a stray full `motion.*` component an error (only the small `m.*` is used). The
           features load with the page, not later: content that starts at opacity 0 must never wait on a second file.
           Toasts sit outside the routes, so the login page shows the signed-in / signed-out toasts too. */}
