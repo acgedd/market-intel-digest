@@ -1,6 +1,6 @@
 """Put an API key (Anthropic by default, or Tavily for the scheduled search) into the Agent37 server's .env.
 
-Run it yourself, in your own PowerShell, from the project root (never inside Claude Code):
+Run it yourself, in your own PowerShell, from the project root (never inside an AI assistant session):
 
     .\\.venv\\Scripts\\python.exe scripts\\set_server_ai_key.py
     .\\.venv\\Scripts\\python.exe scripts\\set_server_ai_key.py --name TAVILY_API_KEY
@@ -11,7 +11,8 @@ Run it yourself, in your own PowerShell, from the project root (never inside Cla
 - On the server it replaces the line of ~/mir/.env that has the key's name (or adds one), keeps the file
   readable by its owner only (600) and prints only the line's name, never the value.
 - Use a key made only for the server (for Anthropic, in a workspace with a monthly spend limit).
-- Afterwards restart the server program (deploy_agent37.md 1.4) so a changed key is used.
+- Afterwards restart the server program (see the deployment notes) so a changed key is used.
+- The SSH target comes from MIR_SSH_HOST in the local .env (for example root@your-server.example).
 
     --name N   which key: ANTHROPIC_API_KEY (default) or TAVILY_API_KEY.
     --remove   take the key off the server (the English button then says the key is missing).
@@ -27,7 +28,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOST = "root@8i5z93vsk3.agent37.app"
 SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
 KEY_PREFIX = "sk-" + "ant-"                  # built at run time: no key-like text in this file
 TAVILY_PREFIX = "tv" + "ly-"                 # also built at run time (the bundle key scan reads this file)
@@ -89,16 +89,21 @@ def valid_key(key: str, name: str = DEFAULT_NAME) -> bool:
     return KEY_SHAPES[name].fullmatch(key) is not None
 
 
-def agent37_key(env_file: Path) -> str:
-    """The local AGENT37_API_KEY (for the SSH tunnel). Read into memory only."""
+def env_value(env_file: Path, name: str) -> str:
+    """One value of the local .env. Read into memory only."""
     for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("AGENT37_API_KEY="):
+        if line.startswith(name + "="):
             return line.split("=", 1)[1].strip().strip("'\"")
     return ""
 
 
-def send(program: str, tunnel_key: str, *, run=subprocess.run) -> subprocess.CompletedProcess:
-    return run([SSH, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", HOST,
+def agent37_key(env_file: Path) -> str:
+    """The local AGENT37_API_KEY (for the SSH tunnel)."""
+    return env_value(env_file, "AGENT37_API_KEY")
+
+
+def send(program: str, tunnel_key: str, host: str, *, run=subprocess.run) -> subprocess.CompletedProcess:
+    return run([SSH, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", host,
                 "su - node -s /bin/sh -c 'python3 -'"],
                input=program, capture_output=True, text=True, encoding="utf-8", errors="replace",
                env={**os.environ, "AGENT37_API_KEY": tunnel_key}, timeout=120)
@@ -120,6 +125,10 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
     if not tunnel_key:
         print(".env 裡沒有 AGENT37_API_KEY（連伺服器要用）。", file=sys.stderr)
         return 1
+    host = env_value(env_file, "MIR_SSH_HOST")
+    if not host:
+        print(".env 裡沒有 MIR_SSH_HOST（伺服器的 SSH 位址，例如 root@主機名）。沒有送出任何東西。", file=sys.stderr)
+        return 1
     key = None
     if not args.remove:
         kind = "Tavily" if args.name == "TAVILY_API_KEY" else "Anthropic"
@@ -130,7 +139,7 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
             return 1
     print("送到伺服器中……")
     try:
-        result = send(remote_program(key, args.name), tunnel_key, run=run)
+        result = send(remote_program(key, args.name), tunnel_key, host, run=run)
     except subprocess.TimeoutExpired:
         print("等伺服器超過 120 秒，沒有回應。伺服器可能在睡覺或連線中斷：等一下再跑一次"
               "（再跑一次是安全的，舊的那行會被取代）。", file=sys.stderr)
@@ -142,9 +151,9 @@ def main(argv: list[str] | None = None, *, ask=getpass.getpass, run=subprocess.r
         print("失敗：" + masked(result.stderr or "").strip()[-500:], file=sys.stderr)
         return 1
     if args.name == "TAVILY_API_KEY":
-        print("完成。請照 deploy_agent37.md 14.3 重新啟動伺服器程式，讓排程與設定頁讀到新的 Tavily key。")
+        print("完成。請照部署說明重新啟動伺服器程式，讓排程與設定頁讀到新的 Tavily key。")
     else:
-        print("完成。第一次放 key 不用重新啟動；換 key 或拿掉 key 時，照 deploy_agent37.md 14.3 重新啟動伺服器程式。")
+        print("完成。第一次放 key 不用重新啟動；換 key 或拿掉 key 時，照部署說明重新啟動伺服器程式。")
     return 0
 
 

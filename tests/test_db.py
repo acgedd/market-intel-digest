@@ -29,7 +29,7 @@ def test_db_file_created_at_given_path(tmp_path):
 
 
 def test_activity_log_has_required_columns(engine):
-    # CLAUDE.md: 時間、步驟、關鍵字 ID、來源、結果數量、原因、tokens、錯誤
+    # 動態紀錄欄位：時間、步驟、關鍵字 ID、來源、結果數量、原因、tokens、錯誤
     cols = {c["name"] for c in inspect(engine).get_columns("activity_log")}
     required = {"created_at", "step", "keyword_id", "source", "result_count",
                 "reason", "input_tokens", "output_tokens", "error"}

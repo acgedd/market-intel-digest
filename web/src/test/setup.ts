@@ -3,7 +3,7 @@ import { cleanup } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
 import { afterEach, beforeEach } from "vitest";
 
-// Motion (docs/superpowers/specs/2026-12-06-motion-design.md): in unit tests every animation jumps to its end at
+// Motion: in unit tests every animation jumps to its end at
 // once, so text is never caught half-faded and exit animations do not keep removed elements around.
 MotionGlobalConfig.skipAnimations = true;
 

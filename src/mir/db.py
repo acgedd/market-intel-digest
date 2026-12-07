@@ -1,6 +1,6 @@
 """SQLite storage: reports and activity_log.
 
-activity_log follows the CLAUDE.md rule: every pipeline step writes one row
+activity_log follows the project rule: every pipeline step writes one row
 with time, step, keyword ID, source, result count, reason, tokens, error.
 It also stores kept_count and cost_usd because the dashboard (roadmap
 section 7) shows "found vs kept" and spending.

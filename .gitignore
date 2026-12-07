@@ -50,3 +50,15 @@ data/backups/
 
 # brainstorming mockups (visual companion)
 .superpowers/
+
+# Notes for the coding assistant and private working docs: kept on the local machine only
+CLAUDE.md
+.claude/
+docs/memory/
+docs/superpowers/
+docs/evidence/
+docs/planning/ROADMAP.md
+docs/planning/PROMPTS_ClaudeCode.html
+docs/planning/PROMPT_*.md
+docs/planning/deploy_agent37.md
+docs/planning/deploy_walkthrough_beginner.md
