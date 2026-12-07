@@ -10,7 +10,7 @@
 - 測試：Vitest 830 過 1 跳過；build；e2e 155 過（Chromium、WebKit，新增 `e2e/motion.spec.ts`）；pytest 2496 過 2 跳過；`verify_deploy_bundle.py --browser` 624 項全過（瀏覽器檢查加了 M-15：在真的 CSP 下按採用）。JS gzip 115 kB → 172 kB（motion 套件）。
 - 部署（00:45–01:00 台灣時間，Claude 經 SSH，使用者在計畫裡授權）：main `f04d6ef` 已 push；`-CodeOnly` 包 5.24 MB，md5 `80a348b6…2d13` 上傳後一致；舊包改名 `~/mir-update-65776f3.tar.gz`；沒有蒐集在跑；備份 `~/mir-db-backups/mir-20261206-164842.db`（integrity ok，reports 1051、activity_log 5378）；舊版 `~/mir-old` = `65776f3`；migrate 已是最新；啟動 PID 1978。
 - 檢查：本機 200/200/404/404/404/401；公開網址各頁 200、`/api/reports`、`/api/auth/me` 401、`/.env`、`/docs`、`/data/mir.db` 404；CSP meta 1；新 JS 200 且含 `toast.adopt_n`；只有 1 個伺服器；server.log 沒錯誤、沒 key；`MIR_SCHEDULER=true`、`MIR_KEYWORDS` 還在。
-- 下一步：請使用者在 Mac 的 Safari 看一次（挑選頁按採用、設定頁存檔）；週一 03:00 排程照常（看設定頁「最近執行」）。worktree `.claude/worktrees/motion` 與分支 `feat/motion` 已合進 main，刪前先問。
+- 下一步：請使用者在 Mac 的 Safari 看一次（挑選頁按採用、設定頁存檔）；週一 03:00 排程照常（看設定頁「最近執行」）。worktree `.claude/worktrees/motion` 與分支 `feat/motion` 已刪（使用者 2026-12-07 同意；先停掉本機檢查留下的 Vite 行程）。
 
 ## 2026-12-06 介面中英切換部署（完成）
 
