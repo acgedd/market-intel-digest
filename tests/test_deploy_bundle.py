@@ -323,7 +323,7 @@ def test_a_plain_git_archive_stays_complete(tmp_path):
     names = head_archive(tmp_path)                    # no pathspec, so only .gitattributes could drop files
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "-z", "--name-only", "HEAD"],
                              capture_output=True, check=True).stdout.decode("utf-8").split("\0")
-    assert "CLAUDE.md" in names and "tests/test_api.py" in names
+    assert "tests/test_api.py" in names and "CLAUDE.md" not in names     # CLAUDE.md is local-only
     assert any(name.startswith("docs/") for name in names)
     assert set(names) == {name for name in tracked if name}
 
