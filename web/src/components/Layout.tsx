@@ -27,9 +27,15 @@ export default function Layout() {
             onClick={() => setMenuOpen((v) => !v)}
             aria-expanded={menuOpen}
             aria-controls="side-menu"
-            className={`rounded-md px-2 py-1 text-sm text-fg-sub transition-[background-color] duration-200 hover:bg-fg/5 ${FOCUS_RING}`}
+            aria-label={menuOpen ? t("layout.menu_collapse") : t("layout.menu_expand")}
+            title={menuOpen ? t("layout.menu_collapse") : t("layout.menu_expand")}
+            className={`flex h-8 w-8 items-center justify-center rounded-md text-fg-sub transition-[background-color,color] duration-200 hover:bg-fg/5 hover:text-fg ${FOCUS_RING}`}
           >
-            {menuOpen ? t("layout.menu_collapse") : t("layout.menu_expand")}
+            {/* Sidebar icon: a rounded panel with a line marking the menu column */}
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" />
+              <path d="M9.5 4.5v15" />
+            </svg>
           </button>
           <span className="font-semibold">{t("app.title")}</span>
           <div className="ml-auto flex items-center gap-3 text-sm">
