@@ -1,9 +1,10 @@
+import { AnimatePresence, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
 import { useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { useAuth } from "../lib/auth";
 import { formatDateTime } from "../lib/format";
-import { PAGE_ENTER, useStart } from "../lib/motion";
+import { PAGE_ENTER, SIDEBAR_MOTION, SIDEBAR_STILL, useStart } from "../lib/motion";
 import { useT } from "../lib/i18n";
 import { NoticeList, NoticeProvider } from "../lib/notices";
 import { BTN, FOCUS_RING } from "../lib/ui";
@@ -14,6 +15,7 @@ export default function Layout() {
   const t = useT();
   const { pathname } = useLocation();
   const pageStart = useStart(PAGE_ENTER.initial);
+  const reduce = useReducedMotion();
   // On a phone the 13rem menu would leave about 120px for the page: start closed below 768px wide
   // (where matchMedia does not exist, for example in unit tests, it starts open).
   const [menuOpen, setMenuOpen] = useState(() => !window.matchMedia || window.matchMedia("(min-width: 768px)").matches);
@@ -58,14 +60,22 @@ export default function Layout() {
           </div>
         </header>
         <div className="flex">
-          {menuOpen && (
-            <aside
-              id="side-menu"
-              className="sticky top-14 h-[calc(100vh-3.5rem)] w-52 shrink-0 border-r border-line bg-canvas"
-            >
-              <Sidebar />
-            </aside>
-          )}
+          {/* Opens and closes by width (SIDEBAR_MOTION); no motion on the first screen (initial={false}). */}
+          <AnimatePresence initial={false}>
+            {menuOpen && (
+              <m.aside
+                key="side-menu"
+                id="side-menu"
+                {...SIDEBAR_MOTION}
+                transition={reduce ? SIDEBAR_STILL : SIDEBAR_MOTION.transition}
+                className="sticky top-14 h-[calc(100vh-3.5rem)] shrink-0 overflow-hidden border-r border-line bg-canvas"
+              >
+                <div className="h-full w-52">
+                  <Sidebar />
+                </div>
+              </m.aside>
+            )}
+          </AnimatePresence>
           <main className="min-w-0 flex-1 p-6">
             <NoticeList />
             {/* A new address fades the page in and lifts it 4px (motion.feature M-16). Enter only, no exit: the

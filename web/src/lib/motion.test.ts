@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DUR, EASE_OUT, NUMBER_ENTER, PAGE_ENTER, STAGGER_CARDS, STAGGER_STEP, TICK_MS, TOAST_MOTION, TOAST_MS } from "./motion";
+import { DUR, EASE_OUT, NUMBER_ENTER, PAGE_ENTER, SIDEBAR_MOTION, STAGGER_CARDS, STAGGER_STEP, TICK_MS, TOAST_MOTION, TOAST_MS } from "./motion";
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const css = readFileSync(path.join(SRC, "index.css"), "utf8");
@@ -14,7 +14,7 @@ describe("motion values", () => {
       expect(d).toBeLessThanOrEqual(0.25);
     }
     expect(EASE_OUT).toEqual([0.16, 1, 0.3, 1]);
-    for (const preset of [PAGE_ENTER, TOAST_MOTION, NUMBER_ENTER]) {
+    for (const preset of [PAGE_ENTER, TOAST_MOTION, NUMBER_ENTER, SIDEBAR_MOTION]) {
       expect(Object.values(DUR)).toContain(preset.transition.duration);
       expect(preset.transition.ease).toEqual(EASE_OUT);
     }

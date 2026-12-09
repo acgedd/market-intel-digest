@@ -54,6 +54,19 @@ export const TOAST_MOTION = {
   transition: ease(DUR.base),
 } as const;
 
+/**
+ * The side menu opening and closing: its width grows from 0 to 13rem (the page beside it follows) and it fades in;
+ * closing is the same backwards. The menu's content keeps its full width and is clipped, so the text never wraps.
+ * Width is not a transform, so MotionConfig reducedMotion="user" would still animate it: SIDEBAR_STILL is used then.
+ */
+export const SIDEBAR_MOTION = {
+  initial: { width: "0rem", opacity: 0 },
+  animate: { width: "13rem", opacity: 1 },
+  exit: { width: "0rem", opacity: 0 },
+  transition: ease(DUR.slow),
+} as const;
+export const SIDEBAR_STILL: Transition = { duration: 0 };
+
 /** A number that changed: the new value fades in from 3px below. */
 export const NUMBER_ENTER = {
   initial: { opacity: 0, y: 3 },
