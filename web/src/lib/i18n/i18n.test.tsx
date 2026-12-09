@@ -4,6 +4,8 @@
  *   zh.ts / en.ts export the catalogs (`zh`, `en`; a default export is accepted too),
  *   index.tsx exports LanguageProvider, useT() -> t(key, params?) and useLang() -> [lang, setLang].
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -232,7 +234,46 @@ describe("act helper sanity", () => {
 });
 
 describe("font (L-14)", () => {
-  // Deferred: the user has not chosen the English font yet (i18n_plan.md D4). When the font is chosen, replace this
-  // with: index.css has an @font-face for it served from 'self' and :lang(en) uses it; Chinese still Noto Sans TC.
-  it.skip("L-14 English mode uses the font the user chose, served from our own server (waiting for user's English font choice)", () => {});
+  // The user chose Montserrat (Light for text, SemiBold for titles), self-hosted, English mode only.
+  const css = readFileSync(path.resolve(__dirname, "../../index.css"), "utf8");
+  const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  const montserrat = faces.filter((f) => /font-family:\s*"Montserrat"/.test(f));
+  const enRule = /html:lang\(en\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+
+  it("L-14 English mode uses the font the user chose, served from our own server", () => {
+    expect(montserrat).toHaveLength(2);
+    for (const face of montserrat) {
+      const src = /src:\s*([^;]*);/.exec(face)?.[1] ?? "";
+      // Self-hosted woff2 only: a relative file, no other origin, no data: URI (CSP font-src 'self').
+      expect(src).toMatch(/^url\("\.\/assets\/fonts\/montserrat-(light|semibold)\.woff2"\) format\("woff2"\)$/);
+      expect(face).toMatch(/font-style:\s*normal/);
+      expect(face).toMatch(/font-display:\s*swap/);
+    }
+    // Text up to 500 uses Light, 600 and up SemiBold: the weight ranges meet with no gap.
+    expect(montserrat.some((f) => /font-weight:\s*100 549/.test(f) && f.includes("montserrat-light"))).toBe(true);
+    expect(montserrat.some((f) => /font-weight:\s*550 900/.test(f) && f.includes("montserrat-semibold"))).toBe(true);
+    // Titles (page and report titles share font-title) are SemiBold in English only.
+    expect(css).toMatch(/html:lang\(en\) \.font-title\s*\{\s*font-weight:\s*600;\s*\}/);
+    expect(enRule).toMatch(/--font-sans:\s*"Montserrat",/);
+    expect(enRule).toMatch(/--font-title:\s*"Montserrat",/);
+  });
+
+  it("L-14 Chinese text still falls back to Noto Sans TC or the system Chinese fonts", () => {
+    expect(enRule).toMatch(/--font-sans:[^;]*"PingFang TC"[^;]*"Noto Sans TC"/);
+    expect(enRule).toMatch(/--font-title:[^;]*"Noto Sans TC"/);
+    // Chinese mode is unchanged: the base theme does not mention Montserrat.
+    const theme = /@theme\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(theme).not.toContain("Montserrat");
+    expect(theme).toMatch(/--font-title:\s*"Noto Sans TC"/);
+  });
+
+  it("L-14 the font files are the committed woff2 subsets with their license", () => {
+    const dir = path.resolve(__dirname, "../../assets/fonts");
+    for (const name of ["montserrat-light.woff2", "montserrat-semibold.woff2"]) {
+      const bytes = readFileSync(path.join(dir, name));
+      expect(bytes.subarray(0, 4).toString("latin1")).toBe("wOF2");
+      expect(bytes.length).toBeLessThan(60_000);
+    }
+    expect(readFileSync(path.join(dir, "Montserrat-OFL.txt"), "utf8")).toContain("SIL Open Font License");
+  });
 });

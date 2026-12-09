@@ -1,5 +1,5 @@
 /**
- * Interface language (docs/features/i18n.feature L-01 to L-13, L-15), in a real browser against the real backend and
+ * Interface language (docs/features/i18n.feature L-01 to L-15), in a real browser against the real backend and
  * the test database (tests/e2e_seed.py).
  *
  * Each test starts with an empty browser (no localStorage), so the first screen is what a new visitor sees: English
@@ -280,4 +280,46 @@ test("L-15 embedded by another site, a browser that chose English sees the Engli
   expect(body).not.toMatch(CJK);
   expect(body.length).toBeGreaterThan(10);
   expect(apiCalls).toEqual([]);
+});
+
+// ---------- L-14: English font ----------
+
+test("L-14 English uses the self-hosted Montserrat (Light text, SemiBold titles); Chinese does not", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await openEnglish(page, "/curate", () => expect(page.getByRole("heading", { level: 1 })).toContainText("Review & Classify"));
+  await expect(page.locator("main .font-title.font-medium").first()).toBeVisible(); // the cards have loaded
+  const english = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const faces = Array.from(document.fonts).filter((f) => f.family.replace(/"/g, "") === "Montserrat");
+    return {
+      body: getComputedStyle(document.body).fontFamily,
+      title: getComputedStyle(document.querySelector("main h1")!).fontFamily,
+      titleWeight: getComputedStyle(document.querySelector("main h1")!).fontWeight,
+      reportTitleWeight: getComputedStyle(document.querySelector("main .font-title.font-medium")!).fontWeight,
+      menuWeight: getComputedStyle(document.querySelector("nav a")!).fontWeight,
+      loaded: faces.filter((f) => f.status === "loaded").map((f) => f.weight).sort(),
+      fontUrls: performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\.woff2(\?|$)/.test(n) && /montserrat/i.test(n)),
+    };
+  });
+  expect(english.body).toMatch(/^"?Montserrat"?,/);
+  expect(english.title).toMatch(/^"?Montserrat"?,/);
+  expect([english.titleWeight, english.reportTitleWeight, english.menuWeight]).toEqual(["600", "600", "500"]);
+  // both faces were really downloaded and used (the CSP did not block them): body text pulls Light, the title SemiBold
+  expect(english.loaded).toEqual(["100 549", "550 900"]);
+  expect(english.fontUrls.length).toBe(2);
+  for (const url of english.fontUrls) expect(new URL(url).origin).toBe(new URL(page.url()).origin);
+
+  await page.goto("/settings");
+  await page.getByRole("radio", { name: "中文" }).click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hant");
+  await page.goto("/curate");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("挑選");
+  await expect(page.locator("main .font-title.font-medium").first()).toBeVisible();
+  const chinese = await page.evaluate(() => ({
+    body: getComputedStyle(document.body).fontFamily,
+    reportTitleWeight: getComputedStyle(document.querySelector("main .font-title.font-medium")!).fontWeight,
+  }));
+  expect(chinese.body).not.toContain("Montserrat");
+  expect(chinese.reportTitleWeight).toBe("500"); // Chinese report titles keep Noto Sans TC 500
+  expect(errors).toEqual([]);
 });
