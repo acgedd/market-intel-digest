@@ -15,7 +15,7 @@
 | SharePoint | 系統用 Graph API 自動歸檔 | 系統只分類並打包下載，client 自己貼上 SharePoint |
 | 寄信 | 系統依核准自動寄出 | 系統只產生電子報內容，不碰任何信箱 |
 | 主管核准流程 | 有 | 移除，client 自己把關 |
-| 執行位置 | 未定 | Agent37 沙盒蒐集與摘要；client 在 Mac 用瀏覽器（PWA）操作；開發先在 Windows 本機 |
+| 執行位置 | 未定 | Agent37 沙盒蒐集與摘要；client 在 Mac 用瀏覽器操作；開發先在 Windows 本機 |
 | 電子報 | 四類讀者 | 四類讀者，讀者重點依 client 重新定義（見第 5 節） |
 | 新增 | — | 上傳別人做好的簡報當作素材；儀表板即時顯示 AI 動態 |
 
@@ -27,7 +27,7 @@
 Tavily+RSS   Haiku        Sonnet
               每一步即時回報到儀表板
 
-【client 的 Mac，瀏覽器 / PWA】
+【client 的 Mac，瀏覽器】
 4 看即時動態 → 5 瀏覽最近報告、上傳別人的簡報 → 6 挑選與歸類
 → 7 下載歸類好的檔案，自己貼到 SharePoint
 → 8 AI 產生四份電子報建議 → 9 client 修改後複製，自己寄出
@@ -134,7 +134,6 @@ Tavily+RSS   Haiku        Sonnet
 | 後端 API | FastAPI | 儀表板資料 | 2 |
 | 即時更新 | Server-Sent Events | 即時動態頁 | 2 |
 | 前端 | React、TypeScript、Vite、Tailwind CSS | 儀表板 | 2 |
-| PWA | Web App Manifest、Service Worker | 在 Mac 上像 app 一樣開啟 | 2 |
 | 上傳擷取 | python-pptx、python-docx | 讀上傳的簡報與文件 | 2 |
 | 排程 | cron | 定時執行 | 2 |
 | 登入 | 帳號密碼 | 保護儀表板 | 2 |
@@ -154,7 +153,7 @@ Tavily+RSS   Haiku        Sonnet
 
 ### 階段 2：MVP（完整流程可展示，第一次投稿）
 
-**範圍**：儀表板全部頁面（第 7 節）、四份電子報（第 5 節）、上傳、歸類與匯出、登入、PWA、部署到 Agent37、排程。
+**範圍**：儀表板全部頁面（第 7 節）、四份電子報（第 5 節）、上傳、歸類與匯出、登入、部署到 Agent37、排程。
 
 **完成標準**
 
@@ -184,7 +183,7 @@ Tavily+RSS   Haiku        Sonnet
 |---|---|---|
 | 價值與效益 | ×2 | 每年省下的工作天，數字需 client 實測並由背書主管確認 |
 | Prompt 設計 | ×1 | 四類讀者各自的電子報指令；Skill.md 公開主要 prompt |
-| 整合複雜度 | ×1 | Tavily、RSS、Claude 兩種模型、檔案擷取、沙盒排程、PWA |
+| 整合複雜度 | ×1 | Tavily、RSS、Claude 兩種模型、檔案擷取、沙盒排程 |
 | 問題域新穎度 | ×1 | 市場情資依讀者角色分流 |
 | 解決方案創意 | ×1 | 即時動態、證據對照、同一批報告四種角度 |
 | UX 體驗設計 | ×1 | client 不需技術背景即可操作 |
