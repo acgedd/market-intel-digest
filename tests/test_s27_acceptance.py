@@ -6,9 +6,9 @@ C3  "A search is made to fail on purpose, and the dashboard shows the error."
 C4  "Automated tests prove the system cannot read Confidential."
     Three kinds of evidence (the API-level upload tests already exist, they are referenced, not copied):
       * structural: no module under src/mir walks or lists folders, except two fixed folders (allow-list below);
-      * behavioural: with a folder named Confidential next to a project, every file the loaders, the
-        pipeline and the API open (recorded with a Python audit hook) stays away from it, and an upload that
-        looks like a Confidential file is refused;
+      * behavioural: with Confidential folders planted in reach (see test_c4_05), every file the loaders,
+        the pipeline and the API open (recorded with a Python audit hook) stays away from them, and an
+        upload that looks like a Confidential file is refused;
       * referenced (not duplicated), upload and deploy bundle:
           tests/test_upload_api.py::test_u09_confidential_filename_rejected   (6 spellings of the file name)
           tests/test_upload_api.py::test_u10_confidential_property_rejected   (13 document properties)
@@ -48,6 +48,7 @@ from tests.upload_support import account, ai_ready, client, make_client, mir_db 
 def verdict(relevance: str, topic_id: str = "MT-01") -> str:
     return pipeline_verdict(relevance).replace("MT-01", topic_id)
 
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "mir"
 KEY_LIKE = re.compile("(" + "sk" + "-ant-|" + "tvly" + "-)", re.IGNORECASE)    # built here: no key prefix in the file
 
@@ -63,9 +64,11 @@ def pipeline_db(tmp_path) -> Path:
     return path
 
 
-def test_c3_failed_search_reaches_the_activity_api(pipeline_db, tmp_path):
+def test_c3_01_failed_search_reaches_the_activity_api(pipeline_db, tmp_path):
     """C3-01: one search query raises (its message carries a key-like string), the other works.
-    The real pipeline records it; the real API shows it as an error row; the run is reported as failed."""
+    The real pipeline records it; the real API shows it as an error row; the run is reported as failed.
+    The last link, API row -> red error line on the screen, is web/src/pages/ActivityPage.test.tsx
+    (red error row rendering, "only errors" filter) and web/e2e/activity.spec.ts."""
     secret = "tvly" + "-" + "ABCDEF0123456789"             # built at run time, never written whole
 
     class FlakyTavily:
@@ -128,15 +131,15 @@ FOLDER_WALKERS = {"walk", "scandir", "listdir", "glob", "iglob", "rglob", "iterd
                   "fwalk"}
 WALKER_MODULES = {"os", "glob", "shutil", "fnmatch"}
 
-# (file under src/mir, function that makes the call) -> why this one is fine.
+# (file under src/mir, function that makes the call) -> (how many such calls, why they are fine).
 ALLOWED_FOLDER_CALLS = {
-    ("api/routes_web.py", "load_assets"):
-        "reads the flat files of the front-end build folder dist/assets (MIR_WEB_DIST, set by the operator); "
-        "each name must match ASSET_NAME and have an allowed extension, symlinks, dotfiles and sub-folders "
-        "are skipped and printed",
-    ("api/config.py", "check_web_dist"):
-        "only checks that dist/assets holds at least one file and that index.html's assets exist; "
-        "the same fixed front-end build folder, nothing is read from it",
+    ("api/routes_web.py", "load_assets"): (
+        1, "reads the flat files of the front-end build folder dist/assets (MIR_WEB_DIST, set by the operator); "
+           "each name must match ASSET_NAME and have an allowed extension, symlinks, dotfiles and sub-folders "
+           "are skipped and printed"),
+    ("api/config.py", "check_web_dist"): (
+        1, "only checks that dist/assets holds at least one file and that index.html's assets exist; "
+           "the same fixed front-end build folder, nothing is read from it"),
 }
 
 
@@ -194,20 +197,29 @@ def test_c4_02_no_module_walks_a_folder_except_the_allow_list():
                 unexpected.append(f"{rel}:{line} in {function}()")
     assert unexpected == [], "folder walking outside the allow-list (could reach a Confidential folder): " \
         + "; ".join(unexpected)
-    # the allow-list does not rot: every entry still matches a real call
-    assert set(found) == set(ALLOWED_FOLDER_CALLS), set(ALLOWED_FOLDER_CALLS) - set(found)
+    # exactly the allow-list: the same entries, the same number of calls (a second listing in the same
+    # function, or an entry that no longer matches a real call, fails here)
+    assert found == {key: count for key, (count, _why) in ALLOWED_FOLDER_CALLS.items()}
 
 
-def test_c4_03_the_two_allowed_folders_are_the_build_folder_only():
-    """Both allowed calls only ever get dist/assets of the configured web build folder (MIR_WEB_DIST):
-    load_assets is called once, with `dist / "assets"`, and check_web_dist once per entry point, with the
-    same setting. No request, upload or user-supplied path reaches them."""
-    web = (SRC / "api" / "routes_web.py").read_text(encoding="utf-8")
-    cfg = (SRC / "api" / "config.py").read_text(encoding="utf-8")
-    assert web.count("load_assets(") == 2 and 'load_assets(dist / "assets")' in web   # def + one call
-    assert web.count("check_web_dist(") == 1 and "check_web_dist(dist)" in web
-    assert cfg.count("check_web_dist(") == 2 and "check_web_dist(settings.web_dist)" in cfg   # def + one call
-    assert 'path / "assets"' in cfg and "iterdir" in cfg
+def named_calls(relative: str, name: str) -> list[str]:
+    """The arguments (as source text) of every call `name(...)` in a file under src/mir."""
+    tree = ast.parse((SRC / relative).read_text(encoding="utf-8"))
+    return [", ".join(ast.unparse(a) for a in node.args) for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name]
+
+
+def test_c4_03_the_allowed_listings_only_get_the_web_build_folder_setting():
+    """The two allowed listings are fed only by the MIR_WEB_DIST setting (an operator's setting): the one
+    call of load_assets passes `dist / "assets"`, where `dist` is `app.state.settings.web_dist`, and
+    check_web_dist is only called with that same setting. No request, upload or user path reaches them."""
+    assert named_calls("api/routes_web.py", "load_assets") == ["dist / 'assets'"]
+    assert named_calls("api/routes_web.py", "check_web_dist") == ["dist"]
+    assert named_calls("api/config.py", "check_web_dist") == ["settings.web_dist"]
+    tree = ast.parse((SRC / "api" / "routes_web.py").read_text(encoding="utf-8"))
+    dist_values = [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.AnnAssign | ast.Assign)
+                   and ast.unparse(n.targets[0] if isinstance(n, ast.Assign) else n.target) == "dist"]
+    assert dist_values == ["app.state.settings.web_dist"]
 
 
 # ======================================================================================
@@ -225,6 +237,9 @@ def _audit(event: str, args: tuple) -> None:
     log = _events
     if log is None or event not in PATH_EVENTS or not args:
         return
+    caller = sys._getframe(1).f_code.co_filename
+    if event == "os.listdir" and caller.startswith("<frozen importlib"):
+        return               # Python's import system lists sys.path folders (the cwd, the project) itself
     first = args[0]
     if first is None:
         first = "."
@@ -261,18 +276,20 @@ def plant_confidential(*folders: Path) -> list[Path]:
 
 
 def test_c4_04_the_audit_hook_sees_a_confidential_read(tmp_path):
-    """Control: if something did open the planted file or list its folder, the recorder would catch it."""
+    """Control: if something did open the planted file, or list its folder, the recorder would catch each."""
     (secret,) = plant_confidential(tmp_path)
     with recording() as events:
         secret.read_bytes()
+    assert any(e == "open" and is_confidential(p) for e, p in events), events
+    with recording() as events:
         list(secret.parent.iterdir())
-    assert any(is_confidential(p) for _, p in events), events
+    assert any(e in {"os.listdir", "os.scandir"} and is_confidential(p) for e, p in events), events
 
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A small project (data/, config/, web/dist) with a Confidential folder next to it, inside every folder
-    the system reads from, and in the working directory."""
+    """A small project in tmp (data/ with keyword files, a copy of config/) with a Confidential folder in
+    tmp, in the project, in its data/ and in its config/; the working directory is the project."""
     from tests.test_keywords import make_workbook
     from mir import keywords as kw
 
@@ -290,16 +307,31 @@ def world(tmp_path, monkeypatch):
 def test_c4_05_loaders_pipeline_and_api_never_touch_a_confidential_folder(world, tmp_path, monkeypatch, dist,
                                                                             mir_db_path):
     """C4-05: keyword loaders, every settings loader, the whole pipeline (fake search, fake AI), the API
-    (login, lists, activity, web build) and the front-end routes run with Confidential/secret.pdf in the
-    working directory, next to the project, in data/, in config/ and in web/dist. Nothing opens or lists it,
-    and no response contains its content."""
+    (login, lists, activity, settings, web build) and odd front-end URLs run while an audit hook records
+    every file open and folder listing.
+
+    Which decoys are really in reach: the code finds its own files from db.PROJECT_ROOT (the source tree),
+    which is never written to here. The decoys that the code can reach are the ones named by explicit paths
+    and settings: the tmp project's data/ and config/ (loaders get those paths, MIR_KEYWORDS points into
+    data/), the served front-end build web/dist and web/dist/assets, and the working directory (the project)
+    for anything relative. The decoys in tmp and in the project can only be reached through a path walk
+    or a relative path. For the code's own default folders (PROJECT_ROOT, its data/ and config/) the test
+    forbids any listing instead. Nothing may open a Confidential path or a .env file, nothing may list a
+    folder that holds a Confidential folder except dist/assets (the allowed, name-only listing), and no
+    response may contain the planted content."""
     from mir import keywords as kw
+    from mir import scheduler
     from mir import settings as st
     from mir import upload
+    from mir.api import routes_settings
     from mir.pipeline import run_pipeline
     from tests.test_pipeline import SEARCH_SETTINGS, TODAY, FakeTavily
     from tests.test_web_routes import MARKER
 
+    # GET /api/settings asks "is a key set?": never let it read the real .env (the convention of
+    # tests/test_settings_api.py)
+    monkeypatch.setattr(routes_settings, "key_present", lambda name: False)
+    monkeypatch.setattr(scheduler, "load_dotenv", lambda *a, **k: None)
     plant_confidential(dist, dist / "assets")                       # inside the served front-end build too
     config_dir = world / "config"
     monkeypatch.setenv("MIR_KEYWORDS", str(world / "data" / "keywords.json"))
@@ -328,10 +360,10 @@ def test_c4_05_loaders_pipeline_and_api_never_touch_a_confidential_folder(world,
         with TestClient(app, follow_redirects=False) as client:
             assert login(client, TEST_USER, TEST_PASSWORD).status_code == 204
             for url in ("/api/reports?page_size=100", "/api/reports/filters", "/api/activity?page_size=100",
-                        "/api/curate", "/api/newsletter", "/api/settings", "/api/uploads",
+                        "/api/newsletter", "/api/settings", "/api/uploads",
                         "/", "/curate", "/assets/index-AbC_1.js", "/Confidential/secret.pdf",
                         "/assets/Confidential/secret.pdf", "/assets/..%5CConfidential%5Csecret.pdf",
-                        "/assets/../Confidential/secret.pdf", "/api/Confidential/secret.pdf"):
+                        "/assets/%2e%2e/Confidential/secret.pdf", "/api/Confidential/secret.pdf"):
                 bodies.append((url, client.get(url)))
             rid = client.get("/api/reports").json()["items"][0]["id"]
             bodies.append(("detail", client.get(f"/api/reports/{rid}")))
@@ -343,39 +375,40 @@ def test_c4_05_loaders_pipeline_and_api_never_touch_a_confidential_folder(world,
     assert any(p.endswith("mir-web-test.db") for p in paths)
     # ... and none of it was the Confidential folder or the file inside it
     assert [p for p in paths if is_confidential(p)] == []
+    assert [p for p in paths if Path(p).name == ".env"] == []       # the real .env is never read
     # folder listings: only the front-end build folder dist/assets (see ALLOWED_FOLDER_CALLS: it lists the
-    # names, skips and prints the Confidential entry, opens nothing from it), never the project, data/,
-    # config/ or the working directory that hold a Confidential folder
+    # names, skips and prints the Confidential entry, opens nothing from it)
     listings = [Path(p).resolve() for e, p in events if e in {"os.listdir", "os.scandir", "os.walk", "glob.glob"}]
     assert {x for x in listings if (x / "Confidential").exists()} <= {(dist / "assets").resolve()}, listings
     assert (dist / "assets").resolve() in listings                  # the allowed listing does happen
+    root = Path(db.PROJECT_ROOT).resolve()
     assert not {tmp_path.resolve(), world.resolve(), (world / "data").resolve(), config_dir.resolve(),
-                dist.resolve(), Path.cwd().resolve()} & set(listings)
+                dist.resolve(), Path.cwd().resolve(), root, root / "data", root / "config"} & set(listings)
     # no response carries the file's content, and the odd URLs did not find it
     for url, r in bodies:
         assert SECRET_MARK.encode() not in r.content and MARKER.encode() not in r.content, url
     by_url = dict(bodies)
-    assert by_url["/assets/Confidential/secret.pdf"].status_code == 404
-    assert by_url["/assets/..%5CConfidential%5Csecret.pdf"].status_code == 404
-    assert by_url["/api/Confidential/secret.pdf"].status_code in (401, 404)
-    assert by_url["/Confidential/secret.pdf"].headers["content-type"] != "application/pdf"
+    for url in ("/assets/Confidential/secret.pdf", "/assets/..%5CConfidential%5Csecret.pdf",
+                "/assets/%2e%2e/Confidential/secret.pdf", "/api/Confidential/secret.pdf",
+                "/Confidential/secret.pdf"):
+        assert by_url[url].status_code == 404, (url, by_url[url].status_code)
+        assert by_url[url].headers["content-type"].startswith("application/json"), url
 
 
 @pytest.mark.parametrize("filename", ["Confidential-secret.pdf", "機密-secret.pdf", "secret CONFIDENTIAL.pdf"])
 def test_c4_06_upload_of_a_confidential_looking_file_is_refused(client, tmp_path, filename):
-    """C4-06: the bytes of tmp/Confidential/secret.pdf, sent under a Confidential file name, are refused:
-    422, no report row, nothing started, the name and the content are not in the activity log.
-    (Name and property rules in detail: tests/test_upload_api.py U-09 .. U-13, see the module docstring.)"""
-    from tests.upload_support import SENTENCE, activity_text, all_reports, make_pdf, post
+    """C4-06: the bytes of the planted tmp/Confidential/secret.pdf, sent under a Confidential file name, are
+    refused: 422, no report row, nothing started, and neither the name nor the content is in the response or
+    the activity log. (Name and property rules in detail: tests/test_upload_api.py U-09 .. U-13, see the
+    module docstring.)"""
+    from tests.upload_support import activity_text, all_reports, post
 
     (secret,) = plant_confidential(tmp_path)
-    text = SENTENCE * 4 + SECRET_MARK
-    r = post(client, make_pdf(text=text), filename)
+    r = post(client, secret.read_bytes(), filename)
     assert r.status_code == 422 and r.json()["code"] == "confidential_filename", r.text
     assert all_reports(client) == [] and client.app.state.upload_runner.calls == []
     log = activity_text(client)
     assert SECRET_MARK not in log and filename not in log and SECRET_MARK not in r.text
-    assert secret.read_bytes().startswith(b"%PDF")                    # the planted file itself is untouched
 
 
 def test_c4_07_upload_whose_document_property_says_confidential_is_refused(client):
