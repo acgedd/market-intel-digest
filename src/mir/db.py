@@ -304,6 +304,20 @@ class NewsletterDraft(Base):
     updated_by: Mapped[str | None] = mapped_column(String(200))
 
 
+class NewsletterUse(Base):
+    """One row per report that went into a saved newsletter ("已用於電子報"). docs/planning/newsletter_used_plan.md.
+    used_on / week_start are Taiwan dates (week_start = the Monday of that week); used_at and returned_at are UTC.
+    returned_at set = the client added the report back; a later generate clears it again."""
+    __tablename__ = "newsletter_use"
+
+    report_id: Mapped[int] = mapped_column(Integer, ForeignKey("reports.id"), primary_key=True)
+    used_on: Mapped[date] = mapped_column(Date)
+    week_start: Mapped[date] = mapped_column(Date)
+    used_at: Mapped[datetime] = mapped_column(DateTime)
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime)
+    returned_by: Mapped[str | None] = mapped_column(String(200))
+
+
 # ---------- settings and schedule (s23) ----------
 
 RUN_SETTINGS_KEY = "run"      # the one app_settings row today
