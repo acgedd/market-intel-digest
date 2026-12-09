@@ -71,4 +71,18 @@ QA 寫測試時每個測試名稱帶 NU 編號；另加一個測試檢查 NU-01�
 
 ## 7. 完成紀錄
 
-（完成後填）
+- 2026-12-09：例子與計畫 `996aecb`；測試鎖定 `1aa37a5`；程式 `c741b98`（後端）、`a2656c1`（前端）、`881bad0`（審查的 low：補標遇到壞資料略過並寫出注意事項、`init_db` 先建表時也會補標、加回後重新讀取有逾時）；鎖定測試經核准修正 `0adac2d`（NU-16、NU-18 假 AI 回答全部預計的報告；`test_newsletter.py` 固定時鐘；挑選 API 清單加新路由與欄位）。
+- 審查：一般審查 PASS（2 個 low 已修）；資安審查 PASS（補標的 low 已修；「本週用過的報告也能用 API 加回」不修：不會遺失或外洩資料，下次產生會重新標記）。
+- 測試（一次跑一個）：pytest 2542 過 44 跳過（分 4 批）；Vitest 876；build；e2e 165 過 1 跳過（Chromium、WebKit）。
+- 部署：伺服器要先 `python -m mir.api migrate`（新增 `newsletter_use`，同時從已存的四份電子報補標，NU-20）。
+
+情境對照：
+
+| 情境 | 測試 |
+|---|---|
+| NU-01–NU-05、NU-07–NU-10、NU-12、NU-13、NU-15、NU-17、NU-19、NU-20 | `tests/test_newsletter_used.py`（名稱帶 nuXX） |
+| NU-06、NU-11、NU-16、NU-18 | 同上，加 `web/e2e/newsletter-used.spec.ts`（Chromium、WebKit） |
+| NU-11、NU-14 | `web/src/pages/NewsletterPage.used.test.tsx` |
+| NU-16 | `web/src/components/CurateCard.used.test.tsx` |
+| NU-18 | `web/src/lib/i18n/newsletterUsed.test.ts` |
+| 每個編號都有測試 | `tests/test_newsletter_used_coverage.py` |
