@@ -52,9 +52,9 @@ function idsInTestNames(): Map<string, string[]> {
 const VERIFY_SCRIPT = path.resolve(WEB, "..", "scripts", "verify_csp_browser.mjs");
 
 describe("motion.feature has a test for every scenario", () => {
-  it("M-16 the feature file lists the scenarios M-01 to M-16", () => {
+  it("M-16 the feature file lists the scenarios M-01 to M-17 (M-17, the side menu, added 2026-12-09)", () => {
     const ids = [...featureIds()].sort();
-    expect(ids).toEqual(Array.from({ length: 16 }, (_, i) => `M-${String(i + 1).padStart(2, "0")}`));
+    expect(ids).toEqual(Array.from({ length: 17 }, (_, i) => `M-${String(i + 1).padStart(2, "0")}`));
   });
 
   it("M-16 every scenario id has at least one test whose name starts with it", () => {

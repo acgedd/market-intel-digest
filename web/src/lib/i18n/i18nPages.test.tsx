@@ -111,8 +111,9 @@ describe("language switch (L-01, L-02)", () => {
     cleanupRender();
     installFetch(allRoutes());
     renderApp("/settings"); // nothing but localStorage carries over
-    expect(await screen.findByRole("heading", { name: "設定", level: 1 })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "中文" })).toBeChecked();
+    // waitFor, not findBy + expect: the page re-renders when its data arrives and can replace the heading in between
+    await waitFor(() => expect(screen.getByRole("heading", { name: "設定", level: 1 })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("radio", { name: "中文" })).toBeChecked());
   });
 });
 

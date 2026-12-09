@@ -118,3 +118,59 @@ test("M-09 saving settings shows 已儲存 in place and the toast 設定已儲�
   await expect(page.locator('[data-testid="toast"][data-kind="settings_saved"]')).toHaveText("設定已儲存（2 次）");
   expect(errors).toEqual([]);
 });
+
+// ---------- M-17: the side menu opens and closes by width ----------
+
+/** Click the menu button and record the menu's width on every frame for 500 ms (0 once it is gone). */
+async function toggleAndTrace(page: Page): Promise<number[]> {
+  return page.evaluate(async () => {
+    const widths: number[] = [];
+    (document.querySelector('[aria-controls="side-menu"]') as HTMLButtonElement).click();
+    const end = performance.now() + 500;
+    await new Promise<void>((done) => {
+      const frame = () => {
+        const menu = document.getElementById("side-menu");
+        widths.push(menu ? menu.getBoundingClientRect().width : 0);
+        if (performance.now() < end) requestAnimationFrame(frame);
+        else done();
+      };
+      requestAnimationFrame(frame);
+    });
+    return widths;
+  });
+}
+
+const between = (widths: number[]) => widths.filter((w) => w > 1 && w < 207);
+
+test("M-17 the side menu closes and opens with a width animation", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openCurate(page);
+  const menu = page.locator("#side-menu");
+  await expect(menu).toBeVisible();
+  expect(Math.round((await menu.boundingBox())!.width)).toBe(208);   // no motion on the first screen: full width
+
+  const closing = await toggleAndTrace(page);
+  expect(between(closing).length).toBeGreaterThan(0);                 // there were frames in between
+  expect(closing.at(-1)).toBe(0);
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('[aria-controls="side-menu"]')).toHaveAttribute("aria-expanded", "false");
+
+  const opening = await toggleAndTrace(page);
+  expect(between(opening).length).toBeGreaterThan(0);
+  expect(Math.round(opening.at(-1)!)).toBe(208);
+  await expect(menu.getByRole("link", { name: "挑選與歸類" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("M-17 with reduced motion the side menu appears and disappears at once", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openCurate(page);
+  const closing = await toggleAndTrace(page);
+  expect(between(closing)).toEqual([]);
+  expect(closing.at(-1)).toBe(0);
+  const opening = await toggleAndTrace(page);
+  expect(between(opening)).toEqual([]);
+  expect(Math.round(opening.at(-1)!)).toBe(208);
+});
