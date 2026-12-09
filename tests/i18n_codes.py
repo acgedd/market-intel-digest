@@ -32,6 +32,7 @@ EXCLUDED_CASES = {
     "newsletter.excluded.no_reader": "沒有讀者給 2 分以上",
     "newsletter.excluded.duplicate": "近似重複（和 #7 重複）",
     "newsletter.excluded.over_cap": "超過每份 8 篇上限",
+    "newsletter.excluded.used": "已用於 12/08 電子報",      # params {date: "2026-12-08"}; reader null (newsletter_used.feature)
 }
 
 # Texts the backend computes and the page shows (docs/features/i18n.feature L-08). Chinese = the current backend text.

@@ -9,6 +9,9 @@
                                                   s20: write four small upload files (pdf, pptx, docx, xlsx; each
                                                   with >= 200 characters of unique text) into D/fixtures; prints JSON
   python tests/e2e_seed.py max-activity-id --db P print the highest activity_log id (s20 clean-up marker)
+  python tests/e2e_seed.py reset-newsletter-use --db P
+                                                  「已用於電子報」: put the seeded newsletter_use row of report 2 back (used in
+                                                  an earlier week, not added back); web/e2e/newsletter-used.spec.ts calls it
   python tests/e2e_seed.py purge-uploads --db P --after-activity N
                                                   s20: remove the uploaded reports (source_type = 'upload') and every
                                                   row that points at them, and activity rows newer than N
@@ -252,6 +255,45 @@ def _seed_newsletter(session: Session) -> None:
     session.commit()
 
 
+# For web/e2e/newsletter-used.spec.ts (docs/features/newsletter_used.feature NU-06, NU-11, NU-16, NU-18).
+# Report 2 (E2E 02, snippet-only, 高, PM 3 and 主管 2: it can go into two newsletters) is left undecided in the seed. The
+# seed says it was used in a newsletter written on the Wednesday of last week (Taiwan time) and not added back, so it is
+# "used in an earlier week" whenever the tests run. The spec adopts it through the API, looks at the newsletter page and
+# curate page, adds it back, and puts everything back (reset-newsletter-use). Nothing else in the seed changes: report 2 is
+# not adopted, so no newsletter or count looks at it, and the curate list only shows one more label on its card.
+USED_REPORT_ID = 2
+
+
+def _used_values(now: datetime | None = None) -> dict:
+    """used_on = Wednesday of last week in Taiwan; week_start = that Monday; used_at = 10:00 Taiwan that day (UTC, naive)."""
+    today = (now or datetime.now(TAIPEI)).astimezone(TAIPEI).date()
+    last_monday = today - timedelta(days=today.weekday() + 7)
+    used_on = last_monday + timedelta(days=2)
+    used_at = datetime(used_on.year, used_on.month, used_on.day, 10, 0, tzinfo=TAIPEI).astimezone(timezone.utc)
+    return {"report_id": USED_REPORT_ID, "used_on": used_on.isoformat(), "week_start": last_monday.isoformat(),
+            "used_at": used_at.replace(tzinfo=None).isoformat(sep=" ")}
+
+
+def _write_used_row(con: sqlite3.Connection) -> None:
+    """Insert or restore report 2's row. A database without the table (the code before this feature) is left alone."""
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'newsletter_use'").fetchone() is None:
+        return
+    con.execute("DELETE FROM newsletter_use WHERE report_id = ?", (USED_REPORT_ID,))
+    con.execute("INSERT INTO newsletter_use (report_id, used_on, week_start, used_at, returned_at, returned_by) "
+                "VALUES (:report_id, :used_on, :week_start, :used_at, NULL, NULL)", _used_values())
+
+
+def reset_newsletter_use(path: str) -> None:
+    target = Path(path)
+    _refuse_if_protected(target)
+    con = sqlite3.connect(target, timeout=30)
+    try:
+        _write_used_row(con)
+        con.commit()
+    finally:
+        con.close()
+
+
 # For web/e2e/settings.spec.ts: the keyword file of the server (data/keywords.json) with three made-up topics. Two P1
 # are on by default, the P2 is off. Written with the same function the deploy bundle uses (no workbook, no note).
 KEYWORD_TOPICS = (("E2E-01", "P1", "測試主題一"), ("E2E-02", "P1", "測試主題二"), ("E2E-03", "P2", "測試主題三"))
@@ -282,6 +324,7 @@ def create() -> dict:
             session.add(db.Report(**row))
         session.commit()
         _seed_newsletter(session)
+    reset_newsletter_use(str(report_db))
     run_id = db.new_run_id()
     db.log_activity("search_query", run_id=run_id, keyword_id="MT-08", source="tavily", result_count=5,
                     kept_count=3, reason="E2E 測試資料", engine=engine)
@@ -467,6 +510,8 @@ def main() -> int:
     fix.add_argument("--nonce", required=True)
     top = sub.add_parser("max-activity-id")
     top.add_argument("--db", required=True)
+    reuse = sub.add_parser("reset-newsletter-use")
+    reuse.add_argument("--db", required=True)
     purge = sub.add_parser("purge-uploads")
     purge.add_argument("--db", required=True)
     purge.add_argument("--after-activity", type=int, required=True)
@@ -479,6 +524,8 @@ def main() -> int:
         print(json.dumps(make_upload_fixtures(args.dir, args.nonce)))
     elif args.command == "max-activity-id":
         print(max_activity_id(args.db))
+    elif args.command == "reset-newsletter-use":
+        reset_newsletter_use(args.db)
     elif args.command == "purge-uploads":
         print(purge_uploads(args.db, args.after_activity))
     else:
