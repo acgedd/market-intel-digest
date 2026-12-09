@@ -4,6 +4,7 @@ GET /api/newsletter                      the four readers (planned reports, save
                                          reports that are in none of them
 PUT /api/newsletter/{key}/generate       Sonnet writes (or rewrites) one newsletter; body {}
 PUT /api/newsletter/{key}                save the client's edit; body {markdown, updated_at}
+PUT /api/reports/{id}/newsletter-use     加回: a report used in an earlier issue counts as unused again; body {"returned": true}
 
 key is sales, rd, pm or ceo; anything else is 404. Write rules as for the curation routes: login, then the
 cross-site checks, then a JSON body. The AI call runs outside any database lock (only the save takes the
@@ -13,6 +14,7 @@ write lock). The system never sends mail; it only keeps text for the client to c
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ConfigDict
@@ -21,6 +23,7 @@ from sqlalchemy.orm import Session
 from mir import newsletter
 from mir.api.database import write_session
 from mir.api.errors import ApiError
+from mir.api.ids import ReportId
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.curation import adopted_report_ids
 from mir.settings import load_newsletter_settings, load_summarize_settings
@@ -37,6 +40,12 @@ class EditBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     markdown: str            # the length limit is newsletter.save_edit's (TooLong, with a readable message)
     updated_at: str
+
+
+class ReturnBody(BaseModel):
+    """{"returned": true} is the only thing that can be sent (the route only adds a report back)."""
+    model_config = ConfigDict(extra="forbid")
+    returned: Literal[True]
 
 
 def _settings(app: FastAPI) -> tuple:
@@ -65,7 +74,7 @@ def get_newsletter(request: Request) -> dict:
     app = request.app
     settings, _ = _settings(app)
     with Session(app.state.engine) as session:
-        plan = newsletter.plan_newsletters(session, settings)
+        plan = newsletter.plan_newsletters(session, settings, _now(app))
         readers = [newsletter.reader_state(session, name, plan)
                    for name in newsletter.READER_KEYS.values()]          # sales, rd, pm, ceo
         adopted_total = len(adopted_report_ids(session))
@@ -106,6 +115,19 @@ def save_newsletter(reader_key: str, body: EditBody, request: Request) -> dict:
         raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
 
 
+def return_report(report_id: ReportId, body: ReturnBody, request: Request) -> dict:
+    """加回: a report used in an earlier issue counts as unused again. Not marked (or already added back) is
+    not an error: 200, nothing changes, nothing is logged."""
+    app = request.app
+    try:
+        with write_session(app.state.write_engine) as session:
+            session.connection()     # takes the write lock (BEGIN IMMEDIATE) before the clock is read
+            newsletter.return_to_newsletter(session, report_id, request.state.session.username, _now(app))
+    except newsletter.NewsletterError as exc:
+        raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
+    return {"report_id": report_id, "newsletter_used": None}
+
+
 def register(app: FastAPI) -> None:
     app.state.newsletter_settings = None       # read on first use (tests may set their own)
     app.state.newsletter_banned = ()
@@ -119,3 +141,5 @@ def register(app: FastAPI) -> None:
                       tags=["newsletter"], dependencies=write)
     app.add_api_route("/api/newsletter/{reader_key}", save_newsletter, methods=["PUT"], tags=["newsletter"],
                       dependencies=write)
+    app.add_api_route("/api/reports/{report_id}/newsletter-use", return_report, methods=["PUT"],
+                      tags=["newsletter"], dependencies=write)

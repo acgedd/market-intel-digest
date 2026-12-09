@@ -10,7 +10,7 @@ The export is a GET that changes nothing; it only adds an activity_log row.
 from __future__ import annotations
 
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -27,7 +27,7 @@ from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN,
                                     visible_condition)
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
-from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, Report, ReportCuration, log_activity,
+from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, NewsletterUse, Report, ReportCuration, log_activity,
                     redact)
 from mir.settings import LIBRARIES
 from mir.warning_list import WarningList
@@ -134,11 +134,13 @@ def reader_scores(report: Report, warnings: WarningList) -> list[dict]:
     return [{"reader": e.get("reader"), "score": e.get("score"), "reason": e.get("reason")} for e in entries]
 
 
-def curation_item(report: Report, row: ReportCuration | None) -> dict:
-    """The old list item (library and category stay automatic) plus what the curation page needs."""
+def curation_item(report: Report, row: ReportCuration | None, used_on: date | None = None) -> dict:
+    """The old list item (library and category stay automatic) plus what the curation page needs.
+    newsletter_used: {"date": "YYYY-MM-DD"} while the report counts as used in a newsletter (whatever week), else null."""
     warnings = WarningList()
     item = list_item(report)
     item.update({"readers": reader_scores(report, warnings), "curation": curation_state(report, row),
+                 "newsletter_used": None if used_on is None else {"date": used_on.isoformat()},
                  "warnings": list(warnings), "warning_codes": warnings.codes})
     return item
 
@@ -189,7 +191,10 @@ def curation_reports(
             .options(defer(Report.extracted_text)).where(where)
             .order_by(Report.created_at.desc(), Report.id.desc())
             .offset((page - 1) * page_size).limit(page_size)).all()
-        items = [curation_item(report, row) for report, row in rows]
+        used = dict(session.execute(select(NewsletterUse.report_id, NewsletterUse.used_on)
+                                    .where(NewsletterUse.report_id.in_([r.id for r, _ in rows]),
+                                           NewsletterUse.returned_at.is_(None))).all()) if rows else {}
+        items = [curation_item(report, row, used.get(report.id)) for report, row in rows]
     return {"items": items, "page": page, "page_size": page_size, "total": total,
             "adopted_total": adopted_total}
 

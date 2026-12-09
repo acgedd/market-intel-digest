@@ -38,7 +38,7 @@ from mir.curation import adopted_report_ids
 from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
-                    ActivityLog, NewsletterDraft, Report, log_activity, redact)
+                    ActivityLog, NewsletterDraft, NewsletterUse, Report, log_activity, redact)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
@@ -50,6 +50,7 @@ from mir.warning_list import WarningList
 STEP_CALL = "newsletter"             # one row per AI call (written by llm.py)
 STEP_RESULT = "newsletter_result"    # one row per generate request, refusals too
 STEP_EDIT = "newsletter_edit"        # one row per saved edit
+STEP_RETURN = "newsletter_return"    # one row per 加回 (a used report counted as unused again)
 
 READER_KEYS = {"sales": "業務", "rd": "研發", "pm": "PM", "ceo": "主管"}
 READER_TITLES = {"業務": "業務", "研發": "研發（R&D）", "PM": "產品經理（PM）", "主管": "高階主管"}
@@ -67,6 +68,7 @@ LOW_RELEVANCE = "相關度不是高或中"
 INSUFFICIENT = "內容不足"
 NEEDS_REVIEW = "摘要需人工確認"
 NO_READER = "沒有讀者給 2 分以上"
+USED_CODE = "newsletter.excluded.used"      # used in an earlier issue (reason text: used_reason)
 
 
 def duplicate_reason(kept_id: int) -> str:
@@ -156,12 +158,49 @@ def _title(report: Report) -> str:
     return report.title or report.url
 
 
-def plan_newsletters(session: Session, settings: NewsletterSettings) -> Plan:
+def week_start_of(day: date) -> date:
+    """The Monday of the week `day` is in (an issue is one Taiwan week, Monday 00:00 on)."""
+    return day - timedelta(days=day.weekday())
+
+
+def used_reason(used_on: date) -> str:
+    return f"已用於 {used_on:%m/%d} 電子報"
+
+
+def _used_before_this_week(session: Session, ids: list[int], monday: date) -> dict[int, date]:
+    """report id -> used_on, for the reports used in an earlier week and not added back since (這期不放)."""
+    if not ids:
+        return {}
+    rows = session.execute(select(NewsletterUse.report_id, NewsletterUse.used_on)
+                           .where(NewsletterUse.report_id.in_(ids), NewsletterUse.returned_at.is_(None),
+                                  NewsletterUse.week_start < monday))
+    return {rid: used_on for rid, used_on in rows}
+
+
+def mark_used(session: Session, ids: list[int], moment: datetime) -> None:
+    """These reports went into a newsletter that was just saved: used on today's (Taiwan) date, not returned.
+    Part of the save transaction of generate (_save); editing a saved newsletter never calls this."""
+    used_on = moment.astimezone(TAIWAN).date()
+    used_at = moment.astimezone(UTC).replace(tzinfo=None)
+    for rid in ids:
+        row = session.get(NewsletterUse, rid)
+        if row is None:
+            row = NewsletterUse(report_id=rid)
+            session.add(row)
+        row.used_on, row.week_start, row.used_at = used_on, week_start_of(used_on), used_at
+        row.returned_at = row.returned_by = None
+
+
+def plan_newsletters(session: Session, settings: NewsletterSettings, now: datetime | None = None) -> Plan:
+    """`now` (default: the current UTC time) decides which Taiwan week this issue is: a report used in an
+    earlier week (and not added back) is left out, with the reason 已用於 MM/DD 電子報."""
     ids = adopted_report_ids(session)
     reports = {}
     if ids:
         rows = session.scalars(select(Report).where(Report.id.in_(ids)).options(defer(Report.extracted_text)))
         reports = {r.id: r for r in rows}
+    moment = now if now is not None else datetime.now(UTC)
+    used = _used_before_this_week(session, ids, week_start_of(moment.astimezone(TAIWAN).date()))
     excluded: list[Excluded] = []
     candidates: dict[str, list[tuple[tuple, Report, int]]] = {name: [] for name in READER_TITLES}
     for rid in ids:
@@ -169,6 +208,8 @@ def plan_newsletters(session: Session, settings: NewsletterSettings) -> Plan:
         if report is None:
             continue
         left = _left_out(report)
+        if left is None and rid in used:      # could be planned, but went into an earlier issue
+            left = (used_reason(used[rid]), USED_CODE, {"date": used[rid].isoformat()})
         if left is not None:
             excluded.append(Excluded(rid, _title(report), left[0], None, left[1], left[2]))
             continue
@@ -393,6 +434,11 @@ class NoDraft(NewsletterError):
     code = "newsletter.no_draft"
 
 
+class ReportMissing(NewsletterError):
+    status = 404
+    code = "report.not_found"
+
+
 _one_at_a_time = threading.Lock()
 
 
@@ -581,9 +627,9 @@ def _load_reports(engine, ids: list[int]) -> list[Report]:
     return [rows[i] for i in ids if i in rows]
 
 
-def _state(engine, settings: NewsletterSettings, reader: str) -> dict:
+def _state(engine, settings: NewsletterSettings, reader: str, now: datetime | None = None) -> dict:
     with Session(engine) as session:
-        return reader_state(session, reader, plan_newsletters(session, settings))
+        return reader_state(session, reader, plan_newsletters(session, settings, now))
 
 
 # ---------- generate ----------
@@ -632,7 +678,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
     if reader is None:
         _refuse(str(reader_key), by, write_engine, UnknownReader("找不到這類讀者的電子報"))
     with Session(engine) as session:
-        plan = plan_newsletters(session, settings)
+        plan = plan_newsletters(session, settings, clock())
         before = session.scalar(select(NewsletterDraft.updated_at).where(NewsletterDraft.reader == reader))
     planned = _load_reports(engine, plan.by_reader[reader])
     issue_date = clock().astimezone(TAIWAN).date()
@@ -640,7 +686,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
     if not planned:       # nothing to write about: no AI call, no key, no cost
         markdown = render_markdown(reader, issue_date, [], [])
         _save(write_session, reader, [], markdown, CHECK_OK, None, settings, 0.0, by, clock(), "no reports", before)
-        return {"reader": _state(engine, settings, reader), "warnings": [], "warning_codes": []}
+        return {"reader": _state(engine, settings, reader, clock()), "warnings": [], "warning_codes": []}
 
     if client is None and not has_api_key():
         _refuse(reader, by, write_engine, NoApiKey("伺服器沒有設定 AI 的 API key，無法產生電子報"))
@@ -656,7 +702,7 @@ def _generate(reader_key, reader, settings, banned, engine, write_engine, write_
               clock(), check, before)
     finally:
         _one_at_a_time.release()
-    return {"reader": _state(engine, settings, reader), "warnings": warnings, "warning_codes": warning_codes}
+    return {"reader": _state(engine, settings, reader, clock()), "warnings": warnings, "warning_codes": warning_codes}
 
 
 def _write(reader, planned, plan, issue_date, settings, banned, engine, write_engine, client, clock, cost,
@@ -734,9 +780,26 @@ def _save(write_session, reader, ids, markdown, check, note, settings, cost, by,
         row.check, row.check_note, row.prompt_version = check, note, settings.prompts[reader]
         row.cost_usd, row.generated_at, row.generated_by = round(cost, 8), stamp, by
         row.updated_at, row.updated_by = stamp, by
+        mark_used(session, list(ids), moment)            # same transaction: all of it or none of it
         session.add(_log_row(STEP_RESULT, cost_usd=cost,
                              reason=f"reader={reader} | reports={len(ids)} | by {by} | {outcome}"
                                     + (f" | problems: {note}" if note else "")))
+
+
+# ---------- add back (加回) ----------
+
+def return_to_newsletter(session: Session, report_id: int, by: str, moment: datetime) -> bool:
+    """「加回」: the report counts as unused again (the row stays, with returned_at and returned_by). Call it
+    inside one write transaction: the activity row is part of it. A report that is not marked (no row, or already
+    returned) changes nothing and writes nothing: False. Raises ReportMissing when there is no such report."""
+    if session.get(Report, report_id, options=[defer(Report.extracted_text)]) is None:
+        raise ReportMissing("找不到這篇報告")
+    row = session.get(NewsletterUse, report_id)
+    if row is None or row.returned_at is not None:
+        return False
+    row.returned_at, row.returned_by = moment.astimezone(UTC).replace(tzinfo=None), by
+    session.add(_log_row(STEP_RETURN, reason=f"report=#{report_id} | by {by}"))
+    return True
 
 
 # ---------- save an edit ----------
@@ -762,4 +825,4 @@ def save_edit(reader_key: str, markdown: str, updated_at: str, *, engine,
         row.markdown = markdown
         row.updated_at, row.updated_by = _next_stamp(moment, row.updated_at), by
         session.add(_log_row(STEP_EDIT, reason=f"reader={reader} | by {by} | {len(markdown)} chars"))
-    return {"reader": _state(engine, settings, reader)}
+    return {"reader": _state(engine, settings, reader, moment)}
