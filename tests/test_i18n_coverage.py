@@ -3,8 +3,7 @@
 A test covers L-04 when its name contains `l04` (pytest: def test_l04_...), its title contains `L-04` (Vitest and
 Playwright: test('L-04 ...') / it('L-04 ...')). Same rules as tests/test_csp_coverage.py.
 
-L-14 (the English font) is waiting for the user to choose a font. Its test must exist but must be SKIPPED; when the font
-is chosen, the skip is removed and this file's SKIPPED set is emptied.
+L-14 (the English font): the user chose Montserrat on 2026-12-09, so no scenario is skipped any more.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURE = ROOT / "docs" / "features" / "i18n.feature"
-SKIPPED = {"L-14"}          # waiting for the user's English font choice
+SKIPPED: set[str] = set()   # L-14 was the last one; the font is chosen
 
 
 def scenario_ids() -> list[str]:
@@ -82,10 +81,9 @@ def test_backend_scenarios_have_a_pytest():
         assert "pytest" in found.get(scenario, set()), scenario
 
 
-def test_l14_exists_and_is_skipped_until_the_user_picks_the_font():
-    found = covered_ids()
-    assert "L-14" in found, "write the L-14 test as a skipped test"
-    assert skipped_in_vitest("L-14"), "L-14 must stay skipped until the English font is chosen (remove the skip then)"
+def test_l14_is_covered_and_no_longer_skipped():
+    assert "L-14" in covered_ids()
+    assert not skipped_in_vitest("L-14")
 
 
 def test_only_l14_may_be_skipped():
