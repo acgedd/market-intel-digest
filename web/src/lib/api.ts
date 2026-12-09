@@ -159,6 +159,11 @@ async function failWith(path: string, response: Response, options: Pick<ApiOptio
   throw error;
 }
 
+/** PUT /api/reports/{id}/newsletter-use: 加回, a report used in an earlier issue counts as unused again. The page adds the 30 s limit (withTimeout). */
+export function returnToNewsletter(reportId: number, signal?: AbortSignal): Promise<{ report_id: number; newsletter_used: null }> {
+  return apiFetch(`/api/reports/${reportId}/newsletter-use`, { method: "PUT", json: { returned: true }, signal });
+}
+
 export const DEFAULT_DOWNLOAD_NAME = "mir-export.zip";
 
 export interface DownloadResult {

@@ -5,6 +5,7 @@
  * catalog entry of the code, and the backend's text when the catalog has no entry. They live here (not in the pages)
  * because they have to look at the Chinese the backend sends, which a page may not contain (L-12).
  */
+import { monthDay } from "./format";
 import { backendText, getLang, translate, translateCode, type Lang, type MessageKey } from "./i18n";
 import { readerKey } from "./reportFilters";
 
@@ -120,9 +121,15 @@ export function qualityNoteText(
   return text !== null && lang === "en" ? text.replace(OMITTED_MARK, translate("quality.content_omitted", undefined, lang)) : text;
 }
 
+/** The code of the reason 「已用於 MM/DD 電子報」: the rows with it get a 加回 button. */
+export const USED_CODE = "newsletter.excluded.used";
+
 /** Why an adopted report is not in any newsletter. Params are the flat object the backend sent. */
 export function excludedReasonText(x: { reason: string; code?: string | null; params?: Record<string, unknown> | null }): string {
-  return backendText(x.code, x.params ?? null, x.reason) ?? "";
+  const params = x.params ?? null;
+  // "used in an earlier issue": the date param is YYYY-MM-DD; the text shows month/day
+  const shown = x.code === USED_CODE && params && typeof params.date === "string" ? { ...params, date: monthDay(params.date) } : params;
+  return backendText(x.code, shown, x.reason) ?? "";
 }
 
 /** A reader's tab title in the newsletter page: the backend's title (「研發（R&D）」) in Chinese; in English the reader's name. */

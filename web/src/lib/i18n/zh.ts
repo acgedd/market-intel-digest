@@ -45,6 +45,8 @@ export const zh = {
   "toast.newsletter_saved_n": "電子報已儲存（{n} 次）",
   "toast.copied": "複製完成",
   "toast.copied_n": "複製完成（{n} 次）",
+  "toast.add_back": "已加回 1 篇",
+  "toast.add_back_n": "已加回 {n} 篇",
   "toast.downloaded": "已下載",
   "toast.downloaded_n": "已下載 {n} 個檔案",
   "toast.settings_saved": "設定已儲存",
@@ -179,6 +181,7 @@ export const zh = {
   "curate.decision_adopt": "採用",
   "curate.decision_reject": "不採用",
   "curate.decision_undecided": "未決定",
+  "curate.newsletter_used": "已用於 {date} 電子報",
   "curate.saving": "儲存中…",
   "curate.save_notes": "儲存提醒",
   "curate.library": "文件庫",
@@ -386,6 +389,8 @@ export const zh = {
   "newsletter.excluded.no_reader": "沒有讀者給 2 分以上",
   "newsletter.excluded.duplicate": "近似重複（和 #{kept_id} 重複）",
   "newsletter.excluded.over_cap": "超過每份 {cap} 篇上限",
+  "newsletter.excluded.used": "已用於 {date} 電子報",
+  "newsletter.add_back": "加回",
 
 
   // ---------- round 2, page upload / settings / activity / steps (worker C): add below this line ----------
@@ -422,6 +427,7 @@ export const zh = {
   "step.curate_decision": "挑選",
   "step.curate_classify": "改分類",
   "step.export": "匯出",
+  "step.newsletter_return": "加回電子報",
   "step.db_migrate": "資料庫升級",
   "step.api_error": "API 錯誤",
   "step.dev_fake": "測試用假紀錄",

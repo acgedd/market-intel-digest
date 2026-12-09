@@ -34,6 +34,7 @@ export const STEP_KEYS: Record<string, MessageKey> = {
   curate_decision: "step.curate_decision",
   curate_classify: "step.curate_classify",
   export: "step.export",
+  newsletter_return: "step.newsletter_return",
   db_migrate: "step.db_migrate",
   api_error: "step.api_error",
   dev_fake: "step.dev_fake",

@@ -36,6 +36,12 @@ export function formatDate(value: string | null | undefined): string {
   return value || "—";
 }
 
+/** "12/08" from a Taiwan date "2026-12-08" (date-only: no time zone change); the raw text when it cannot be read. */
+export function monthDay(value: string | null | undefined): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(value ?? "");
+  return match ? `${match[1]}/${match[2]}` : (value ?? "—");
+}
+
 /** US$ with up to 6 decimals, trailing zeros removed (at least 2 decimals). */
 export function formatCost(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";

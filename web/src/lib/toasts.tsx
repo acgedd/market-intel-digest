@@ -22,6 +22,7 @@ const TEXT = {
   newsletter_generated: ["toast.newsletter_generated", "toast.newsletter_generated_n"],
   newsletter_saved: ["toast.newsletter_saved", "toast.newsletter_saved_n"],
   copied: ["toast.copied", "toast.copied_n"],
+  add_back: ["toast.add_back", "toast.add_back_n"],
   downloaded: ["toast.downloaded", "toast.downloaded_n"],
   settings_saved: ["toast.settings_saved", "toast.settings_saved_n"],
   run_started: ["toast.run_started", "toast.run_started_n"],

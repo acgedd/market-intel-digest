@@ -36,6 +36,8 @@ export const en: Record<keyof typeof zh, string> = {
   "toast.newsletter_saved_n": "Newsletter saved ({n} times)",
   "toast.copied": "Copied",
   "toast.copied_n": "Copied ({n} times)",
+  "toast.add_back": "Added back 1 report",
+  "toast.add_back_n": "Added back {n} reports",
   "toast.downloaded": "Downloaded",
   "toast.downloaded_n": "Files downloaded: {n}",
   "toast.settings_saved": "Settings saved",
@@ -170,6 +172,7 @@ export const en: Record<keyof typeof zh, string> = {
   "curate.decision_adopt": "Adopt",
   "curate.decision_reject": "Reject",
   "curate.decision_undecided": "Undecided",
+  "curate.newsletter_used": "Used in the {date} newsletter",
   "curate.saving": "Saving…",
   "curate.save_notes": "Save notes",
   "curate.library": "Library",
@@ -377,6 +380,8 @@ export const en: Record<keyof typeof zh, string> = {
   "newsletter.excluded.no_reader": "No reader scored it 2 or more",
   "newsletter.excluded.duplicate": "Near-duplicate (same as #{kept_id})",
   "newsletter.excluded.over_cap": "Over the per-newsletter limit ({cap})",
+  "newsletter.excluded.used": "Used in the {date} newsletter",
+  "newsletter.add_back": "Add back",
 
 
   // ---------- round 2, page upload / settings / activity / steps (worker C): add below this line ----------
@@ -413,6 +418,7 @@ export const en: Record<keyof typeof zh, string> = {
   "step.curate_decision": "Review decision",
   "step.curate_classify": "Reclassify",
   "step.export": "Export",
+  "step.newsletter_return": "Added back to newsletter",
   "step.db_migrate": "Database upgrade",
   "step.api_error": "API error",
   "step.dev_fake": "Test dummy row",
