@@ -4,8 +4,8 @@ import { NewsletterPreview } from "../components/NewsletterPreview";
 import PageTitle from "../components/PageTitle";
 import SavedTick from "../components/SavedTick";
 import { ErrorState, LoadingBlock } from "../components/StateViews";
-import { ApiError, apiFetch, isAbort, saveBlob } from "../lib/api";
-import { codedText, excludedReasonText, newsletterTabTitle, warningTexts } from "../lib/backendLabels";
+import { ApiError, apiFetch, isAbort, returnToNewsletter, saveBlob } from "../lib/api";
+import { codedText, excludedReasonText, newsletterTabTitle, USED_CODE, warningTexts } from "../lib/backendLabels";
 import { copyRich } from "../lib/clipboard";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import { htmlDocumentTitle } from "../lib/newsletterExport";
@@ -90,6 +90,10 @@ export default function NewsletterPage() {
   const tabRefs = useRef<Partial<Record<NewsletterReaderKey, HTMLButtonElement | null>>>({});
   const [mobileView, setMobileView] = useState<"edit" | "preview">("edit");
   const generating = useRef(false);
+  /** 加回 in progress / its error, by report id (the row of the left-out list). The ref stops a second press before React redraws. */
+  const [returning, setReturning] = useState<Record<number, true>>({});
+  const [returnErrors, setReturnErrors] = useState<Record<number, string>>({});
+  const returningRef = useRef(new Set<number>());
 
   const fetchState = useCallback((signal?: AbortSignal) => {
     setLoad({ status: "loading" });
@@ -232,6 +236,34 @@ export default function NewsletterPage() {
     } catch (err) {
       console.error("[newsletter] copy failed", err);
       setCopies((c) => ({ ...c, [r.key]: { kind: "error", key: "newsletter.copy_failed" } }));
+    }
+  };
+
+  /** 加回: the report counts as unused again. The row moves away only after the server answered and the page data was read again. */
+  const addBack = async (reportId: number) => {
+    if (returningRef.current.has(reportId)) return;
+    returningRef.current.add(reportId);
+    setReturning((s) => ({ ...s, [reportId]: true }));
+    setReturnErrors(({ [reportId]: _cleared, ...rest }) => rest);
+    try {
+      await withTimeout((signal) => returnToNewsletter(reportId, signal), SAVE_TIMEOUT_MS, "newsletter-add-back");
+      toasts.success("add_back");
+      try {
+        const data = await apiFetch<NewsletterState>("/api/newsletter");
+        setLoad({ status: "ok", data });
+      } catch (err) {
+        // saved, but the list could not be read again: say so on the row (pressing again changes nothing and reads again)
+        if (err instanceof ApiError && err.status === 401) return;
+        console.error("[newsletter] reload after add back failed", reportId, err);
+        setReturnErrors((s) => ({ ...s, [reportId]: messageOf(err) }));
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
+      console.error("[newsletter] add back failed", reportId, err);
+      setReturnErrors((s) => ({ ...s, [reportId]: messageOf(err) }));
+    } finally {
+      returningRef.current.delete(reportId);
+      setReturning(({ [reportId]: _done, ...rest }) => rest);
     }
   };
 
@@ -405,6 +437,21 @@ export default function NewsletterPage() {
                   {excludedReasonText(x)}
                   {x.reader ? t("newsletter.excluded_reader", { reader: labels.reader(x.reader) }) : ""}
                 </span>
+                {x.code === USED_CODE && (
+                  <button
+                    type="button"
+                    onClick={() => void addBack(x.id)}
+                    disabled={returning[x.id] === true}
+                    className={`${BTN} ml-3 px-2.5 py-0.5 text-xs`}
+                  >
+                    {t("newsletter.add_back")}
+                  </button>
+                )}
+                {returnErrors[x.id] && (
+                  <p role="alert" className={`${ALERT_DANGER} mt-2`}>
+                    {returnErrors[x.id]}
+                  </p>
+                )}
               </li>
             ))}
           </ul>

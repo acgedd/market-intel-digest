@@ -213,6 +213,8 @@ export interface CurationReader {
 export interface CurationListItem extends ReportListItem {
   readers: CurationReader[];
   curation: Curation;
+  /** Used in a newsletter (date = the Taiwan date of the last generate, YYYY-MM-DD), whatever the week; null = not used. */
+  newsletter_used?: { date: string } | null;
   warnings: string[];
   /** Parallel to `warnings`. Older backends do not send it. */
   warning_codes?: CodedText[] | null;

@@ -2,7 +2,7 @@ import * as m from "motion/react-m";
 import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
 import { warningTexts } from "../lib/backendLabels";
-import { formatDate } from "../lib/format";
+import { formatDate, monthDay } from "../lib/format";
 import { useT } from "../lib/i18n";
 import { DUR, ease, STAGGER_CARDS, STAGGER_STEP, useStart } from "../lib/motion";
 import type { PushError } from "../lib/notices";
@@ -85,6 +85,11 @@ export function CurateCard({
               pending" (not "HighSummary pending") to copy, search and screen readers. */}
           {" "}
           <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
+          {item.newsletter_used && (
+            <span data-testid="newsletter-used" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+              {t("curate.newsletter_used", { date: monthDay(item.newsletter_used.date) })}
+            </span>
+          )}
           {note !== null && (
             <>
               <span data-testid="off-filter-note" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
