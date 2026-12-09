@@ -134,9 +134,12 @@ def migrate_command(env: Mapping[str, str] | None = None, *, out: Callable[[str]
     changes = "、".join(result.changes)
     out(f"升級前的備份：{result.backup}")
     out(f"已新增：{changes}")
+    notes = "；".join(result.notes)
+    for note in result.notes:
+        out(f"注意：{note}")
     try:
         log_activity("db_migrate", source=path.name, result_count=len(result.changes),
-                     reason=f"{changes} | backup={result.backup.name}",
+                     reason=f"{changes} | backup={result.backup.name}" + (f" | {notes}" if notes else ""),
                      engine=get_engine(f"sqlite:///{path.as_posix()}"))
     except Exception:                           # log_activity already printed why
         out("注意：升級完成，但動態紀錄寫不進去。")

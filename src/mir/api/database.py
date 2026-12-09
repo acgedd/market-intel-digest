@@ -13,10 +13,10 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event, insert, inspect, select
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -29,7 +29,6 @@ CORE_TABLES = (db.Report.__table__, db.ActivityLog.__table__)
 REQUIRED_TABLES = CORE_TABLES + (db.ReportCuration.__table__, db.CurationHistory.__table__,
                                  db.NewsletterDraft.__table__, db.AppSetting.__table__,
                                  db.ScheduledRun.__table__, db.NewsletterUse.__table__)
-TAIWAN = timezone(timedelta(hours=8))      # the Taiwan date of a saved newsletter (no DST)
 MIGRATE_HINT = "請先執行 python -m mir.api migrate（會先自動備份資料庫）"
 
 
@@ -136,6 +135,7 @@ def write_session(writer: Engine) -> Iterator[Session]:
 class Migration:
     changes: tuple[str, ...]       # what was added; empty = already up to date
     backup: Path | None            # copy made before the change
+    notes: tuple[str, ...] = ()    # things the upgrade skipped on purpose (shown and logged, never silent)
 
 
 def pending_changes(path: Path) -> list[str]:
@@ -183,35 +183,11 @@ class UpgradeFailed(RuntimeError):
         self.backup = backup
 
 
-def _backfill_newsletter_use(conn) -> None:
-    """Newsletter-used (NU-20), only on the run that creates the table: every report in a saved newsletter counts as
-    used. used_on is the Taiwan date of that newsletter's generated_at (the newest one wins when a report is in
-    several); a report that no longer exists, and a newsletter never generated, add nothing."""
-    drafts = db.NewsletterDraft.__table__
-    newest: dict[int, datetime] = {}
-    for report_ids, generated_at in conn.execute(select(drafts.c.report_ids, drafts.c.generated_at)):
-        if generated_at is None:
-            continue
-        for rid in report_ids or []:
-            if isinstance(rid, int) and (rid not in newest or generated_at > newest[rid]):
-                newest[rid] = generated_at
-    if not newest:
-        return
-    existing = set(conn.scalars(select(db.Report.__table__.c.id).where(db.Report.__table__.c.id.in_(list(newest)))))
-    rows = []
-    for rid, generated_at in sorted(newest.items()):
-        if rid not in existing:
-            continue
-        used_on = generated_at.replace(tzinfo=UTC).astimezone(TAIWAN).date()
-        rows.append({"report_id": rid, "used_on": used_on, "week_start": used_on - timedelta(days=used_on.weekday()),
-                     "used_at": generated_at, "returned_at": None, "returned_by": None})
-    if rows:
-        conn.execute(insert(db.NewsletterUse.__table__), rows)
-
-
-def upgrade_schema(path: Path, busy_seconds: float) -> None:
+def upgrade_schema(path: Path, busy_seconds: float) -> tuple[str, ...]:
     """Add missing tables and nullable columns in ONE transaction: all of it or none of it.
-    (db.init_db() cannot promise that: sqlite3 commits each CREATE or ALTER by itself.)"""
+    (db.init_db() cannot promise that: sqlite3 commits each CREATE or ALTER by itself.)
+    The run that creates newsletter_use also marks the reports of the saved newsletters as used (NU-20, in the same
+    transaction). Returns notes about anything it had to skip (empty = nothing to say)."""
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     writer = make_write_engine(engine, busy_seconds)
     try:
@@ -219,8 +195,7 @@ def upgrade_schema(path: Path, busy_seconds: float) -> None:
             tables = set(inspect(conn).get_table_names())
             db.Base.metadata.create_all(conn)
             db.add_missing_columns(conn)
-            if db.NewsletterUse.__tablename__ not in tables and db.NewsletterDraft.__tablename__ in tables:
-                _backfill_newsletter_use(conn)
+            return tuple(db.backfill_newsletter_use_if_new(conn, tables))
     finally:
         writer.dispose()
         engine.dispose()
@@ -241,7 +216,7 @@ def migrate_report_db(path: Path, *, backup: Callable[[Path, Path], None] = back
         target.unlink(missing_ok=True)          # a half-written copy is not a backup
         raise ApiConfigError(f"備份失敗，沒有升級：{type(exc).__name__}: {exc}") from exc
     try:
-        upgrade_schema(path, busy_seconds)
+        notes = upgrade_schema(path, busy_seconds)
     except Exception as exc:
         raise UpgradeFailed(target) from exc
-    return Migration(tuple(changes), target)
+    return Migration(tuple(changes), target, tuple(notes or ()))
