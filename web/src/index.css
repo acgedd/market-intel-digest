@@ -28,6 +28,39 @@
   }
 }
 
+/*
+ * English interface font (i18n L-14): Montserrat, Latin subset, self-hosted woff2 (CSP font-src 'self').
+ * Light for text, SemiBold for titles. Each face covers a weight range so the browser never fakes a bold:
+ * up to 500 (text, and the font-medium labels, menu and chips) uses Light; 600 and up uses SemiBold. Titles
+ * (font-title: page titles and report titles, which are 500 in Chinese) are raised to 600 in English only.
+ * License: assets/fonts/Montserrat-OFL.txt.
+ * Montserrat has no Chinese glyphs, so Chinese data falls back to the system font / Noto Sans TC as before.
+ */
+@font-face {
+  font-family: "Montserrat";
+  font-style: normal;
+  font-weight: 100 549;
+  font-display: swap;
+  src: url("./assets/fonts/montserrat-light.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Montserrat";
+  font-style: normal;
+  font-weight: 550 900;
+  font-display: swap;
+  src: url("./assets/fonts/montserrat-semibold.woff2") format("woff2");
+}
+
+html:lang(en) {
+  --font-sans: "Montserrat", -apple-system, BlinkMacSystemFont, "PingFang TC", "Heiti TC", "Microsoft JhengHei", "Noto Sans TC", "Segoe UI", sans-serif;
+  --font-title: "Montserrat", "Noto Sans TC", -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+
+html:lang(en) .font-title {
+  font-weight: 600;
+}
+
 html {
   font-family: var(--font-sans);
   color-scheme: dark;
