@@ -298,7 +298,7 @@ def save_draft(engine, reader: str, report_ids: list[int], *, markdown="# edited
 
 def state(engine, reader="研發"):
     with Session(engine) as session:
-        return reader_state(session, reader, plan_newsletters(session, SETTINGS))
+        return reader_state(session, reader, plan_newsletters(session, SETTINGS, now=NOW))   # fixed clock: used marks depend on the week
 
 
 def test_reader_state_without_draft(engine):

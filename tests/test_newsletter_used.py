@@ -514,7 +514,7 @@ def test_nu16_the_curation_list_has_the_used_date_and_nothing_else_changes(clien
 
 def test_nu16_the_field_is_exactly_date_only(client):
     seed(client)
-    generate_ok(client, "sales", tw(12, 8), (1,))
+    generate_ok(client, "sales", tw(12, 8), (1, 2, 3))
     assert marks(client)[1] == {"date": "2026-12-08"}
 
 
@@ -534,7 +534,7 @@ def test_nu17_unadopting_and_adopting_again_keeps_the_mark(client):
 
 def test_nu18_the_reason_has_chinese_text_a_code_and_an_iso_date_param(client):
     seed(client)
-    generate_ok(client, "sales", tw(12, 8), (1,))
+    generate_ok(client, "sales", tw(12, 8), (1, 2, 3))    # all three planned reports answered, so no rewrite
     at(client, tw(12, 15))
     [entry] = left_out(client)[1]
     assert entry["reason"] == "已用於 12/08 電子報"                  # Chinese mode shows this as it is
