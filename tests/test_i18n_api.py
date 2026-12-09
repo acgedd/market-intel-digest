@@ -357,6 +357,8 @@ def test_l08_each_reason_has_its_own_code_from_the_contract(client):
     for code, reason in EXCLUDED_CASES.items():
         if code.endswith("over_cap"):
             continue                                                                          # needs 9 reports: next test
+        if code.endswith("excluded.used"):
+            continue                                                                          # needs a generated newsletter: tests/test_newsletter_used.py (NU-18)
         assert by_reason[reason]["code"] == code, by_reason[reason]
     assert by_reason["近似重複（和 #7 重複）"]["params"].get("kept_id") == 7
 

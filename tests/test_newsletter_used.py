@@ -700,6 +700,28 @@ def test_nu20_migrate_marks_the_reports_of_the_saved_newsletters_as_used(tmp_pat
     open_report_db(ApiSettings(db_path=path))                         # the API starts now
 
 
+def test_nu20_backfilled_rows_have_used_at_from_the_draft_and_week_start_is_the_taiwan_monday(tmp_path):
+    """used_at = generated_at of the newest draft that holds the report (UTC); week_start = Monday (Taiwan) of used_on;
+    returned_at and returned_by stay empty."""
+    path = tmp_path / "old.db"
+    build_old_db(path, with_use_table=False)
+    assert run_migrate(path)[0] == 0
+    con = sqlite3.connect(path)
+    try:
+        rows = con.execute("SELECT report_id, used_on, week_start, used_at, returned_at, returned_by "
+                           "FROM newsletter_use ORDER BY report_id").fetchall()
+    finally:
+        con.close()
+    assert [r[0] for r in rows] == [1, 2, 3]
+    expected_used_at = {1: datetime(2026, 12, 1, 20, 0), 2: datetime(2026, 12, 1, 20, 0), 3: datetime(2026, 12, 2, 3, 0)}
+    for report_id, used_on, week_start, used_at, returned_at, returned_by in rows:
+        assert datetime.fromisoformat(used_at) == expected_used_at[report_id]      # naive UTC, as the other columns
+        taiwan_day = expected_used_at[report_id].replace(tzinfo=UTC).astimezone(TAIWAN).date()
+        assert used_on == taiwan_day.isoformat()
+        assert week_start == (taiwan_day - timedelta(days=taiwan_day.weekday())).isoformat()
+        assert returned_at is None and returned_by is None
+
+
 def test_nu20_upgrade_schema_alone_does_the_backfill_in_the_same_run(tmp_path):
     path = tmp_path / "old.db"
     build_old_db(path, with_use_table=False)
