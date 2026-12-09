@@ -24,7 +24,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -41,6 +41,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    insert,
     inspect,
     select,
     text,
@@ -389,12 +390,72 @@ def get_engine(url: str | None = None) -> Engine:
 
 
 def init_db(engine: Engine | None = None) -> Engine:
-    """Create tables if they do not exist, and add columns added since. Safe to call many times."""
+    """Create tables if they do not exist, and add columns added since. Safe to call many times.
+    If this run creates newsletter_use (an older database), the reports of the saved newsletters are marked as used
+    in the same transaction, so the table is never left empty for a migrate that would then skip it."""
     engine = engine or get_engine()
-    Base.metadata.create_all(engine)
     with engine.begin() as conn:
+        tables = set(inspect(conn).get_table_names())
+        Base.metadata.create_all(conn)
         add_missing_columns(conn)
+        notes = backfill_newsletter_use_if_new(conn, tables)
+    for note in notes:
+        print(f"[db] {note}", file=sys.stderr)       # never silent (hard rule 8)
     return engine
+
+
+TAIWAN = timezone(timedelta(hours=8))      # Taiwan dates (no DST); stored times stay UTC
+MAX_INT64 = 2**63 - 1
+
+
+def backfill_newsletter_use_if_new(conn: Connection, tables_before: set[str]) -> list[str]:
+    """Run backfill_newsletter_use only when newsletter_use did not exist before this run's create_all.
+    Returns notes about what was skipped (empty = nothing to say)."""
+    if NewsletterUse.__tablename__ in tables_before or NewsletterDraft.__tablename__ not in tables_before:
+        return []
+    return backfill_newsletter_use(conn)
+
+
+def backfill_newsletter_use(conn: Connection) -> list[str]:
+    """Newsletter-used (NU-20): every report in a saved newsletter counts as used. used_on is the Taiwan date of that
+    newsletter's generated_at (the newest one wins when a report is in several); a report that no longer exists and a
+    newsletter never generated add nothing. Reports that already have a row are left alone (safe to run twice).
+    A newsletter whose report_ids is not a list, and an id that is not an integer from 1 to 2**63-1, are skipped
+    and counted in the returned notes: the upgrade does not fail, and says so."""
+    drafts, uses, reports = NewsletterDraft.__table__, NewsletterUse.__table__, Report.__table__
+    newest: dict[int, datetime] = {}
+    bad_drafts = bad_ids = 0
+    for report_ids, generated_at in conn.execute(select(drafts.c.report_ids, drafts.c.generated_at)):
+        if not isinstance(report_ids, list):
+            bad_drafts += 1
+            continue
+        if generated_at is None:
+            continue
+        for rid in report_ids:
+            if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= MAX_INT64:
+                bad_ids += 1
+            elif rid not in newest or generated_at > newest[rid]:
+                newest[rid] = generated_at
+    notes = []
+    if bad_drafts:
+        notes.append(f"已用於電子報的補標記：略過 {bad_drafts} 份格式不對的電子報（report_ids 不是清單）")
+    if bad_ids:
+        notes.append(f"已用於電子報的補標記：略過 {bad_ids} 個不合格的報告編號")
+    if newest:
+        ids = list(newest)
+        existing = set(conn.scalars(select(reports.c.id).where(reports.c.id.in_(ids))))
+        marked = set(conn.scalars(select(uses.c.report_id).where(uses.c.report_id.in_(ids))))
+        rows = []
+        for rid, generated_at in sorted(newest.items()):
+            if rid not in existing or rid in marked:
+                continue
+            used_on = generated_at.replace(tzinfo=UTC).astimezone(TAIWAN).date()
+            rows.append({"report_id": rid, "used_on": used_on,
+                         "week_start": used_on - timedelta(days=used_on.weekday()), "used_at": generated_at,
+                         "returned_at": None, "returned_by": None})
+        if rows:
+            conn.execute(insert(uses), rows)
+    return notes
 
 
 def add_missing_columns(conn: Connection) -> None:

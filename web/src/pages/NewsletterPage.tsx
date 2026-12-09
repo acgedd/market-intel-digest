@@ -10,7 +10,7 @@ import { copyRich } from "../lib/clipboard";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import { htmlDocumentTitle } from "../lib/newsletterExport";
 import { parseNewsletter, toHtmlDocument, toHtmlFragment } from "../lib/newsletterMarkdown";
-import { SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
+import { QUIET_REFRESH_TIMEOUT_MS, SAVE_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import { useToasts } from "../lib/toasts";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CHIP, CHIP_DANGER, FADE_IN, INPUT, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
@@ -94,6 +94,13 @@ export default function NewsletterPage() {
   const [returning, setReturning] = useState<Record<number, true>>({});
   const [returnErrors, setReturnErrors] = useState<Record<number, string>>({});
   const returningRef = useRef(new Set<number>());
+  /** Aborted when the page is left: stops the reload after 加回. */
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const ac = new AbortController();
+    leaving.current = ac;
+    return () => ac.abort();
+  }, []);
 
   const fetchState = useCallback((signal?: AbortSignal) => {
     setLoad({ status: "loading" });
@@ -249,10 +256,26 @@ export default function NewsletterPage() {
       await withTimeout((signal) => returnToNewsletter(reportId, signal), SAVE_TIMEOUT_MS, "newsletter-add-back");
       toasts.success("add_back");
       try {
-        const data = await apiFetch<NewsletterState>("/api/newsletter");
+        // The reload has its own limit and stops when the page is left, so the button can never stay disabled for good.
+        const data = await withTimeout(
+          (signal) => {
+            const ac = new AbortController();
+            const stop = () => ac.abort(signal.reason);
+            signal.addEventListener("abort", stop);
+            leaving.current?.signal.addEventListener("abort", stop);
+            if (leaving.current?.signal.aborted) ac.abort();
+            return apiFetch<NewsletterState>("/api/newsletter", { signal: ac.signal }).finally(() => {
+              signal.removeEventListener("abort", stop);
+              leaving.current?.signal.removeEventListener("abort", stop);
+            });
+          },
+          QUIET_REFRESH_TIMEOUT_MS,
+          "newsletter-add-back-reload",
+        );
         setLoad({ status: "ok", data });
       } catch (err) {
         // saved, but the list could not be read again: say so on the row (pressing again changes nothing and reads again)
+        if (isAbort(err)) return; // the page was left
         if (err instanceof ApiError && err.status === 401) return;
         console.error("[newsletter] reload after add back failed", reportId, err);
         setReturnErrors((s) => ({ ...s, [reportId]: messageOf(err) }));
