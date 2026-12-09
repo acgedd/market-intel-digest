@@ -127,3 +127,44 @@ def test_keyword_seed_has_three_topics_for_the_settings_spec(tmp_path, monkeypat
     config = load_keyword_json(path)
     assert [(t.id, t.priority) for t in config.topics] == [("E2E-01", "P1"), ("E2E-02", "P1"), ("E2E-03", "P2")]
     assert all(t.note == "" for t in config.topics)
+
+
+# ---------- 「已用於電子報」 (web/e2e/newsletter-used.spec.ts, docs/features/newsletter_used.feature) ----------
+
+def test_newsletter_use_seed_report_2_was_used_in_an_earlier_week_and_not_returned():
+    """The e2e database has one newsletter_use row: report 2, used last week (Taiwan time), not added back. That is
+    what makes NU-06, NU-11, NU-16 and NU-18 testable without calling the AI. The week of the row is always an
+    earlier week than the one the tests run in, so it never turns into 'same week' on a Monday morning."""
+    import sqlite3
+    from datetime import date, datetime, timedelta
+
+    from tests import e2e_seed
+
+    made = e2e_seed.create()
+    try:
+        con = sqlite3.connect(made["db"])
+        try:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            assert "newsletter_use" in tables, "the seed database has no newsletter_use table"
+            rows = con.execute("SELECT report_id, used_on, week_start, returned_at, returned_by "
+                               "FROM newsletter_use ORDER BY report_id").fetchall()
+        finally:
+            con.close()
+    finally:
+        e2e_seed.cleanup(made["dir"])
+    assert [r[0] for r in rows] == [2]
+    [(_, used_on, week_start, returned_at, returned_by)] = rows
+    today = datetime.now(e2e_seed.TAIPEI).date()
+    this_monday = today - timedelta(days=today.weekday())
+    used, week = date.fromisoformat(used_on), date.fromisoformat(week_start)
+    assert week.weekday() == 0 and week <= used < week + timedelta(days=7)      # week_start is the Monday of used_on
+    assert week < this_monday                                                   # an earlier week than the current one
+    assert returned_at is None and returned_by is None
+
+
+def test_newsletter_use_seed_does_not_change_the_list_counts_or_the_adopted_reports():
+    """Report 2 stays undecided: the 7 reports of the default list, 待挑選 5 and 已採用 2 are as before."""
+    from tests.e2e_seed import ADOPTED_IDS
+
+    assert 2 not in ADOPTED_IDS
+    assert [r["id"] for r in _default_list()] == [1, 2, 3, 4, 7, 10, 11]

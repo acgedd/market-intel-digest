@@ -30,6 +30,7 @@ PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "
 WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
                 ("PUT", "/api/reports/{report_id}/decision"), ("PUT", "/api/reports/{report_id}/classification"),
                 ("PUT", "/api/reports/{report_id}/english"),
+                ("PUT", "/api/reports/{report_id}/newsletter-use"),
                 ("PUT", "/api/newsletter/{reader_key}/generate"), ("PUT", "/api/newsletter/{reader_key}"),
                 ("PUT", "/api/settings"), ("PUT", "/api/settings/run-now"),
                 ("POST", "/api/uploads")}
