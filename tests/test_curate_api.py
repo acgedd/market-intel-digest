@@ -514,8 +514,10 @@ ID_ROUTES = [("GET", "/api/reports/{report_id}"),
              ("PUT", "/api/reports/{report_id}/decision"),
              ("PUT", "/api/reports/{report_id}/classification"),
              ("GET", "/api/reports/{report_id}/curation"),
-             ("PUT", "/api/reports/{report_id}/english")]
-ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}, "english": {}}
+             ("PUT", "/api/reports/{report_id}/english"),
+             ("PUT", "/api/reports/{report_id}/newsletter-use")]
+ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}, "english": {},
+             "newsletter-use": {"returned": True}}
 
 
 def call_with_id(client, method: str, path: str, rid):
@@ -838,7 +840,7 @@ def test_curation_list_needs_login_and_has_readers_and_state(make_client):
     broken, adopted, untouched = body["items"]
     old = {item["id"]: item for item in client.get("/api/reports").json()["items"]}
     assert {k: adopted[k] for k in old[2]} == old[2]               # same fields as the old list
-    assert set(adopted) == set(old[2]) | {"readers", "curation", "warnings", "warning_codes"}
+    assert set(adopted) == set(old[2]) | {"readers", "curation", "warnings", "warning_codes", "newsletter_used"}
     assert adopted["category"] == "Market Trend"                   # still the automatic value
     assert adopted["curation"] == client.get(HISTORY_URL.format(2)).json()["curation"]
     assert adopted["readers"] == json.loads(READERS_JSON) and adopted["warnings"] == []
