@@ -40,6 +40,7 @@ export const EXCLUDED_CASES = [
   { code: "newsletter.excluded.no_reader", reason: "沒有讀者給 2 分以上", params: {} },
   { code: "newsletter.excluded.duplicate", reason: "近似重複（和 #7 重複）", params: { kept_id: 7 } },
   { code: "newsletter.excluded.over_cap", reason: "超過每份 8 篇上限", params: { cap: 8 } },
+  { code: "newsletter.excluded.used", reason: "已用於 12/08 電子報", params: { date: "2026-12-08" } },
 ] as const;
 
 /**
