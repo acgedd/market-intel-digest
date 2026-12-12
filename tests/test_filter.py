@@ -125,7 +125,8 @@ SETTINGS = FilterSettings(max_input_chars=1000, max_output_tokens=600,
 
 def verdict(relevance="高", topics=("MT-01",), lines=("SW",), rtype="研究報告", reason="測試理由"):
     return json.dumps({"relevance": relevance, "reason": reason, "topic_ids": list(topics),
-                       "product_lines": list(lines), "report_type": rtype}, ensure_ascii=False)
+                       "product_lines": list(lines), "report_type": rtype, "content_type": "news"},
+                      ensure_ascii=False)
 
 
 class FakeMessages:
@@ -236,7 +237,7 @@ def test_verdict_saved_and_irrelevant_filtered_out(engine):
     (verdict(topics=()), "沒有對應的主題 ID"),
     (verdict(relevance="中", topics=()), "沒有對應的主題 ID"),
     (json.dumps({"relevance": "高", "reason": "r", "topic_ids": ["MT-01"],
-                 "product_lines": [], "report_type": "研究報告", "extra": 1}), "格式不符"),
+                 "product_lines": [], "report_type": "研究報告", "content_type": "news", "extra": 1}), "格式不符"),
 ])
 def test_invalid_answer_is_logged_and_report_stays_unfiltered(engine, bad, message):
     rid = add_report(engine)

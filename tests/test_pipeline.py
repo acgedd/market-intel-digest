@@ -89,7 +89,8 @@ class FakeLLM:
 
 def verdict(relevance):
     return json.dumps({"relevance": relevance, "reason": "測試", "topic_ids": ["MT-01"],
-                       "product_lines": ["SW"], "report_type": "研究報告"}, ensure_ascii=False)
+                       "product_lines": ["SW"], "report_type": "研究報告", "content_type": "news"},
+                      ensure_ascii=False)
 
 
 SUMMARY = json.dumps({
