@@ -1,12 +1,12 @@
 /**
  * Filters of the 挑選與歸類 page (/curate): the base filters (reportFilters.ts, unchanged; the old 「最近的報告」 page used only these)
- * plus `decision` and `library`. URL and API query reuse the base functions, so the shared
+ * plus `decision`, `library`, `contentType` and `access`. URL and API query reuse the base functions, so the shared
  * parts cannot drift apart. Values that do not look right are ignored.
  */
 
 import type { MessageKey } from "./i18n";
 import { DEFAULT_FILTERS, parseFilters, toApiQuery, toSearchParams, type ReportFilters } from "./reportFilters";
-import type { Decision, Library } from "./types";
+import type { ContentType, Decision, Library, ReportAccess } from "./types";
 
 export const DECISIONS: readonly Decision[] = ["undecided", "adopted", "rejected"];
 export const LIBRARIES: readonly Library[] = ["Public source", "Internal Insight"];
@@ -23,17 +23,40 @@ export const DECISION_LABEL_KEYS: Record<Decision, MessageKey> = {
   rejected: "curate.filter_decision_rejected",
 };
 
-/** The two filters only the curation page has. */
+/** The type filter values; "none" = reports the AI never judged (未判斷). */
+export const CONTENT_TYPE_FILTERS: readonly (ContentType | "none")[] = ["full_report", "news", "short_article", "none"];
+export const CONTENT_TYPES: readonly ContentType[] = ["full_report", "news", "short_article"];
+/** In this order everywhere (filter bar, controls, labels). */
+export const ACCESS_VALUES: readonly ReportAccess[] = ["free", "form_required", "paid", "failed", "unknown"];
+/** The words of a type: the same in both languages. */
+export const CONTENT_TYPE_LABELS: Record<string, string> = {
+  full_report: "Full Report",
+  news: "News",
+  short_article: "Short Article",
+};
+export const ACCESS_LABEL_KEYS: Record<string, MessageKey> = {
+  free: "access.free",
+  form_required: "access.form_required",
+  paid: "access.paid",
+  failed: "access.failed",
+  unknown: "access.unknown",
+};
+
+/** The filters only the curation page has. */
 export interface CurateExtras {
   /** null = all. */
   decision: Decision | null;
   /** null = all. Matches the effective value (a manual choice wins). */
   library: Library | null;
+  /** null = all. Matches the effective type; "none" = not judged. */
+  contentType: ContentType | "none" | null;
+  /** null = all. Matches the effective access (only a Full Report has one). */
+  access: ReportAccess | null;
 }
 
 export type CurateFilters = ReportFilters & CurateExtras;
 
-export const DEFAULT_CURATE_FILTERS: CurateFilters = { ...DEFAULT_FILTERS, decision: null, library: null };
+export const DEFAULT_CURATE_FILTERS: CurateFilters = { ...DEFAULT_FILTERS, decision: null, library: null, contentType: null, access: null };
 
 function oneOf<T extends string>(list: readonly T[], v: string | null): T | null {
   return v !== null && (list as readonly string[]).includes(v) ? (v as T) : null;
@@ -44,6 +67,8 @@ export function parseCurateFilters(sp: URLSearchParams): CurateFilters {
     ...parseFilters(sp),
     decision: oneOf(DECISIONS, sp.get("decision")),
     library: oneOf(LIBRARIES, sp.get("library")),
+    contentType: oneOf(CONTENT_TYPE_FILTERS, sp.get("content_type")),
+    access: oneOf(ACCESS_VALUES, sp.get("access")),
   };
 }
 
@@ -52,6 +77,8 @@ export function toCurateSearchParams(f: CurateFilters): URLSearchParams {
   const sp = toSearchParams(f);
   if (f.decision) sp.set("decision", f.decision);
   if (f.library) sp.set("library", f.library);
+  if (f.contentType) sp.set("content_type", f.contentType);
+  if (f.access) sp.set("access", f.access);
   return sp;
 }
 
@@ -60,6 +87,8 @@ export function toCurateApiQuery(f: CurateFilters): string {
   const q = new URLSearchParams(toApiQuery(f));
   if (f.decision) q.set("decision", f.decision);
   if (f.library) q.set("library", f.library);
+  if (f.contentType) q.set("content_type", f.contentType);
+  if (f.access) q.set("access", f.access);
   return q.toString();
 }
 

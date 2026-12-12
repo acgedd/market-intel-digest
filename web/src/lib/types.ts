@@ -5,6 +5,9 @@ export interface Me {
   expires_at: string;
 }
 
+export type ContentType = "full_report" | "news" | "short_article";
+export type ReportAccess = "free" | "form_required" | "paid" | "failed" | "unknown";
+
 export interface ReportListItem {
   id: number;
   /** "upload" for an internally purchased report added on the upload page; absent or other for collected ones. */
@@ -20,6 +23,9 @@ export interface ReportListItem {
   topic_ids: string[];
   relevance_level: string | null;
   report_type: string | null;
+  /** Full report A: the effective type (the client's choice, else the AI's) and, for a Full Report only, how it can be obtained. */
+  content_type?: ContentType | null;
+  report_access?: ReportAccess | null;
   primary_reader: string | null;
   library: string | null;
   category: string | null;
@@ -196,6 +202,10 @@ export interface Curation {
   decided_at: string | null;
   library: CuratedField<Library>;
   category: CuratedField;
+  /** Full report A. `value` is null when the report was never judged. */
+  content_type: CuratedField;
+  /** `value` exists only while the effective type is Full Report (then at least "unknown"). `user` is kept even when it is not. */
+  report_access: CuratedField;
   /** Shown only; it cannot be changed. */
   subcategory_auto: string | null;
   /** Internal-only reports are always Internal Insight and cannot be Public source. */

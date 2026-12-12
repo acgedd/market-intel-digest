@@ -1,5 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { DECISIONS, DECISION_LABEL_KEYS, LIBRARIES, type CurateExtras } from "../lib/curateFilters";
+import {
+  ACCESS_LABEL_KEYS,
+  ACCESS_VALUES,
+  CONTENT_TYPE_FILTERS,
+  CONTENT_TYPE_LABELS,
+  DECISIONS,
+  DECISION_LABEL_KEYS,
+  LIBRARIES,
+  type CurateExtras,
+} from "../lib/curateFilters";
 import { useT } from "../lib/i18n";
 import {
   CATEGORIES,
@@ -11,7 +20,7 @@ import {
   type ReaderName,
   type ReportFilters,
 } from "../lib/reportFilters";
-import type { Decision, FilterOptions, Library } from "../lib/types";
+import type { ContentType, Decision, FilterOptions, Library, ReportAccess } from "../lib/types";
 import { ALERT_WARN, BTN, FOCUS_RING, INPUT, LINK } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 
@@ -201,6 +210,36 @@ export function ReportFilterBar({
                 {LIBRARIES.map((l) => (
                   <option key={l} value={l}>
                     {l}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
+              {t("curate.filter_type")}
+              <select
+                className={SELECT}
+                value={filters.contentType ?? ""}
+                onChange={(e) => onChange({ contentType: (e.target.value || null) as ContentType | "none" | null })}
+              >
+                <option value="">{t("curate.filter_all")}</option>
+                {CONTENT_TYPE_FILTERS.map((c) => (
+                  <option key={c} value={c}>
+                    {c === "none" ? t("curate.type_not_judged") : CONTENT_TYPE_LABELS[c]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
+              {t("curate.filter_access")}
+              <select
+                className={SELECT}
+                value={filters.access ?? ""}
+                onChange={(e) => onChange({ access: (e.target.value || null) as ReportAccess | null })}
+              >
+                <option value="">{t("curate.filter_all")}</option>
+                {ACCESS_VALUES.map((a) => (
+                  <option key={a} value={a}>
+                    {t(ACCESS_LABEL_KEYS[a])}
                   </option>
                 ))}
               </select>

@@ -3,15 +3,19 @@ import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
 import { warningTexts } from "../lib/backendLabels";
 import { formatDate, monthDay } from "../lib/format";
+import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS } from "../lib/curateFilters";
 import { useT } from "../lib/i18n";
 import { DUR, ease, STAGGER_CARDS, STAGGER_STEP, useStart } from "../lib/motion";
 import type { PushError } from "../lib/notices";
 import { READERS } from "../lib/reportFilters";
 import type { Curation, CurationListItem, CurationReader } from "../lib/types";
-import { CARD, CHIP, FADED, FOCUS_RING } from "../lib/ui";
+import { CARD, CHIP, CHIP_WARN, FADED, FOCUS_RING } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 import { Badges, RelevanceTag } from "./Badges";
 import { CurationControls } from "./CurationControls";
+
+/** The access values that need a person's attention (warning colour); free and not checked are plain. */
+const ACCESS_NEEDS_ATTENTION: ReadonlySet<string> = new Set(["form_required", "paid", "failed"]);
 
 /**
  * One report on the 挑選與歸類 page, as a card in two parts. Upper part: title (left) and date (right), the
@@ -44,6 +48,9 @@ export function CurateCard({
 }) {
   const t = useT();
   const published = formatDate(item.published_at);
+  // the saved state, so a change shows at once; the access exists only for a Full Report
+  const type = item.curation.content_type?.value ?? null;
+  const access = item.curation.report_access?.value ?? null;
   const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
   // The fade-in is on a wrapper, so the card's own FADED opacity (a class) is never overridden by an inline style.
   // Only when the card first appears: a quiet refresh keeps the same keys and does not replay it.
@@ -85,6 +92,19 @@ export function CurateCard({
               pending" (not "HighSummary pending") to copy, search and screen readers. */}
           {" "}
           <Badges badges={[...curationBadges(item), ...uploadBadges(item, { internalLabel: false })]} />
+          {type && (
+            <span data-testid="content-type-chip" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+              {CONTENT_TYPE_LABELS[type]}
+            </span>
+          )}
+          {type === "full_report" && access && (
+            <span
+              data-testid="report-access-chip"
+              className={`rounded px-1.5 py-0.5 text-xs ${ACCESS_NEEDS_ATTENTION.has(access) ? CHIP_WARN : CHIP}`}
+            >
+              {t(ACCESS_LABEL_KEYS[access])}
+            </span>
+          )}
           {item.newsletter_used && (
             <span data-testid="newsletter-used" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
               {t("curate.newsletter_used", { date: monthDay(item.newsletter_used.date) })}

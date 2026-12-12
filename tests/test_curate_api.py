@@ -471,6 +471,8 @@ def test_decision_adopt_reject_undecided(client, mir_db, account):
             "report_id": 1, "decision": value, "decided_by": account["username"],
             "library": {"value": "Public source", "auto": "Public source", "user": None},
             "category": {"value": "Market Trend", "auto": "Market Trend", "user": None},
+            "content_type": {"value": None, "auto": None, "user": None},
+            "report_access": {"value": None, "auto": None, "user": None},
             "subcategory_auto": "IT/OT Convergence", "internal_only": False}
         assert client.get(HISTORY_URL.format(1)).json()["curation"] == state
     assert report_rows(mir_db) == reports_before
@@ -484,6 +486,8 @@ def test_state_before_any_decision(client):
         "report_id": 1, "decision": "undecided", "decided_by": None, "decided_at": None,
         "library": {"value": None, "auto": None, "user": None},
         "category": {"value": None, "auto": None, "user": None},
+        "content_type": {"value": None, "auto": None, "user": None},
+        "report_access": {"value": None, "auto": None, "user": None},
         "subcategory_auto": None, "internal_only": False, "updated_at": None}}
 
 
@@ -1264,7 +1268,7 @@ EXPORT_URL = "/api/curation/export"
 PLAN_CSV_COLUMNS = [c.strip() for c in
                     ("編號, 檔案路徑, 標題, 原文連結, 來源網域, 發布者, 發布日期, 系統找到時間(UTC), 文件庫, 子資料夾, 分類方式, "
                      "系統子題, 主題ID, 相關度, 主要讀者, 讀者分數, 摘要依據, 數字檢查, 僅限內部使用, 注意事項, 採用者, "
-                     "採用時間(UTC), 來源類型, 授權範圍").split(",")]   # s20 D14 added the last two
+                     "採用時間(UTC), 來源類型, 授權範圍, 類型, 取得方式").split(",")]   # s20 D14 added two, full report A the last two
 
 
 def adopt(client: TestClient, *rids: int) -> None:
@@ -1568,7 +1572,7 @@ def test_export_metadata_csv(client, account):
         "系統找到時間(UTC)": "2026-11-01T10:00:00Z", "文件庫": "Public source", "子資料夾": "Technology",
         "分類方式": "人工", "系統子題": "IT/OT Convergence", "主題ID": "MT-08, TE-01", "相關度": "高", "主要讀者": "業務",
         "讀者分數": "業務:1；研發:2；PM:2；主管:3", "摘要依據": "全文", "數字檢查": "通過", "僅限內部使用": "否",
-        "注意事項": "", "採用者": account["username"], "來源類型": "", "授權範圍": ""}
+        "注意事項": "", "採用者": account["username"], "來源類型": "", "授權範圍": "", "類型": "", "取得方式": ""}
     assert (rows[2]["分類方式"], rows[2]["主題ID"], rows[2]["讀者分數"]) == ("自動", "MT-08", "")
 
 

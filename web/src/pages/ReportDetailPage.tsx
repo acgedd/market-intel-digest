@@ -6,6 +6,7 @@ import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
+import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS } from "../lib/curateFilters";
 import {
   codedText,
   englishReaderName,
@@ -265,6 +266,16 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
         <Row label={t("detail.row_primary_reader")}>{r.primary_reader ? labels.reader(r.primary_reader) : r.primary_reader}</Row>
         <Row label={t("detail.row_topic")}>{r.topic_ids.join(", ") || "—"}</Row>
         <Row label={t("detail.row_report_type")}>{r.report_type}</Row>
+        <Row label={t("detail.row_content_type")}>
+          <span data-testid="detail-content-type">
+            {r.content_type ? CONTENT_TYPE_LABELS[r.content_type] : t("curate.type_not_judged")}
+          </span>
+        </Row>
+        {r.content_type === "full_report" && r.report_access && (
+          <Row label={t("detail.row_access")}>
+            <span data-testid="detail-report-access">{t(ACCESS_LABEL_KEYS[r.report_access])}</span>
+          </Row>
+        )}
       </dl>
 
       <CurationPanel reportId={r.id} reportStatus={r.status} />
