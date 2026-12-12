@@ -15,6 +15,11 @@
   python tests/e2e_seed.py purge-uploads --db P --after-activity N
                                                   s20: remove the uploaded reports (source_type = 'upload') and every
                                                   row that points at them, and activity rows newer than N
+  python tests/e2e_seed.py add-full-report-rows --db P
+                                                  full report part A: add five reports (ids 101-105: two Full Report, one
+                                                  News, one Short Article, one without a type)
+  python tests/e2e_seed.py remove-full-report-rows --db P --after-activity N
+                                                  take those five reports and what was saved about them away again
 
 Never touches the real mir.db, anything under data/, or data/backups/: only files inside a
 fresh mir-e2e-* folder in the system temp folder are accepted.
@@ -486,6 +491,59 @@ def purge_uploads(path: str, after_activity: int) -> int:
         con.close()
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Full report part A fixtures (web/e2e/full-report-a.spec.ts, docs/features/full_report.feature FR-07, FR-08, FR-11)
+# ---------------------------------------------------------------------------------------------------------------
+# The seed above has no content types. The spec adds five reports (ids from 101, all 高 so the default view shows them)
+# before its tests and takes them away again after, so the counts and the order the other specs check never see them.
+# Full Report: 101 (found 12/01) and 102 (12/03). News: 103 (12/05). Short Article: 104 (12/04). 105 has no type.
+FULL_REPORT_ROWS = (
+    (101, "E2E FR 101 完整報告甲", "full_report", datetime(2026, 12, 1, 9, 0)),
+    (102, "E2E FR 102 完整報告乙", "full_report", datetime(2026, 12, 3, 9, 0)),
+    (103, "E2E FR 103 新聞稿", "news", datetime(2026, 12, 5, 9, 0)),
+    (104, "E2E FR 104 短篇文章", "short_article", datetime(2026, 12, 4, 9, 0)),
+    (105, "E2E FR 105 還沒判斷類型", None, datetime(2026, 12, 2, 9, 0)),
+)
+
+
+def add_full_report_rows(path: str) -> int:
+    target = Path(path)
+    _refuse_if_protected(target)
+    if not target.is_file():
+        raise SystemExit(f"找不到測試資料庫：{target}")
+    engine = db.get_engine(f"sqlite:///{target.resolve().as_posix()}")
+    with Session(engine) as session, session.begin():
+        for rid, title, kind, found in FULL_REPORT_ROWS:
+            session.add(db.Report(
+                id=rid, url=f"https://fr-example.com/e2e/{rid}", title=title, source_domain="fr-example.com",
+                keyword_id="MT-08", topic_ids="MT-08", relevance_level="高", category="Competitors",
+                primary_reader="PM", library="Public source", status="summarized", summary=f"{title} 的摘要。",
+                summary_basis="full_text", summary_check="ok", extract_status="ok", filter_basis="full_text",
+                published_at=date(2026, 11, 20), created_at=found, updated_at=found, content_type=kind))
+    engine.dispose()
+    return len(FULL_REPORT_ROWS)
+
+
+def remove_full_report_rows(path: str, after_activity: int) -> int:
+    """Take away the reports of add_full_report_rows, every row that points at them, and the activity rows newer
+    than `after_activity`. Returns the number of reports removed."""
+    target = Path(path)
+    _refuse_if_protected(target)
+    con = sqlite3.connect(target, timeout=30)
+    try:
+        ids = [rid for rid, *_ in FULL_REPORT_ROWS]
+        marks = ",".join("?" * len(ids))
+        for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            if table != "reports" and "report_id" in [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]:
+                con.execute(f'DELETE FROM "{table}" WHERE report_id IN ({marks})', ids)
+        removed = con.execute(f"DELETE FROM reports WHERE id IN ({marks})", ids).rowcount
+        con.execute("DELETE FROM activity_log WHERE id > ?", (after_activity,))
+        con.commit()
+        return removed
+    finally:
+        con.close()
+
+
 def cleanup(folder: str) -> None:
     path = Path(folder).resolve()
     if not path.name.startswith(PREFIX) or path.parent != _temp_base():
@@ -515,6 +573,11 @@ def main() -> int:
     purge = sub.add_parser("purge-uploads")
     purge.add_argument("--db", required=True)
     purge.add_argument("--after-activity", type=int, required=True)
+    add_fr = sub.add_parser("add-full-report-rows")
+    add_fr.add_argument("--db", required=True)
+    remove_fr = sub.add_parser("remove-full-report-rows")
+    remove_fr.add_argument("--db", required=True)
+    remove_fr.add_argument("--after-activity", type=int, required=True)
     args = parser.parse_args()
     if args.command == "create":
         print(json.dumps(create(), ensure_ascii=False))
@@ -528,6 +591,10 @@ def main() -> int:
         reset_newsletter_use(args.db)
     elif args.command == "purge-uploads":
         print(purge_uploads(args.db, args.after_activity))
+    elif args.command == "add-full-report-rows":
+        print(add_full_report_rows(args.db))
+    elif args.command == "remove-full-report-rows":
+        print(remove_full_report_rows(args.db, args.after_activity))
     else:
         cleanup(args.dir)
     return 0

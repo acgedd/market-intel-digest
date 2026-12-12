@@ -30,6 +30,8 @@ describe("parseCurateFilters", () => {
       ...DEFAULT_FILTERS,
       decision: "undecided",
       library: "Internal Insight",
+      contentType: null,
+      access: null,
       topic: "MT-08",
       relevance: ["高"],
       category: "Technology",
@@ -53,9 +55,11 @@ describe("parseCurateFilters", () => {
 
   it("the ordinary part is parsed exactly like the base parseFilters", () => {
     const q = "topic=CP-02&source=example.com&reader=PM&from=2026-01-01&summarized=no&page=4&relevance=any";
-    const { decision, library, ...rest } = parseCurateFilters(sp(q));
+    const { decision, library, contentType, access, ...rest } = parseCurateFilters(sp(q));
     expect(decision).toBeNull();
     expect(library).toBeNull();
+    expect(contentType).toBeNull();
+    expect(access).toBeNull();
     expect(rest).toEqual(parseFilters(sp(q)));
   });
 });

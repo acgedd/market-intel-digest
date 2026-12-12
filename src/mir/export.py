@@ -28,7 +28,8 @@ from urllib.parse import urlsplit
 
 from mir.api.timefmt import iso_date, iso_utc
 from mir.coded import CodedError
-from mir.curation import FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, effective_value
+from mir.curation import (FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, effective_access, effective_content_type,
+                          effective_value)
 from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
@@ -94,7 +95,12 @@ _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "*": None
 
 CSV_COLUMNS = ("編號", "檔案路徑", "標題", "原文連結", "來源網域", "發布者", "發布日期", "系統找到時間(UTC)", "文件庫",
                "子資料夾", "分類方式", "系統子題", "主題ID", "相關度", "主要讀者", "讀者分數", "摘要依據", "數字檢查",
-               "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)", "來源類型", "授權範圍")
+               "僅限內部使用", "注意事項", "採用者", "採用時間(UTC)", "來源類型", "授權範圍", "類型", "取得方式")
+
+# Full report A: the effective type and access as the metadata sheet writes them
+CONTENT_TYPE_LABELS = {"full_report": "Full Report", "news": "News", "short_article": "Short Article"}
+ACCESS_LABELS = {"free": "免費下載", "form_required": "需提供個人資料", "paid": "需付費", "failed": "取得失敗",
+                 "unknown": "未確認"}
 
 
 class ExportError(CodedError, RuntimeError):
@@ -587,7 +593,9 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
               one_line(topics), one_line(r.relevance_level), one_line(r.primary_reader), scores, basis_label,
               check, "是" if r.internal_only else "否", "；".join(flags), one_line(row.decided_by),
               iso_utc(row.decided_at), "內部購買" if r.source_type == "upload" else "",
-              one_line(r.license_scope) if r.source_type == "upload" else "")
+              one_line(r.license_scope) if r.source_type == "upload" else "",
+              CONTENT_TYPE_LABELS.get(effective_content_type(r, row) or "", ""),
+              ACCESS_LABELS.get(effective_access(r, row) or "", ""))
     return _Entry(path, "\n".join(lines), tuple(csv_cell(v) for v in values), bool(flags))
 
 

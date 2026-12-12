@@ -1833,7 +1833,7 @@ def test_internal_error_hides_details(app, monkeypatch):
     from sqlalchemy.exc import OperationalError
     from mir.api import routes_reports
 
-    def broken(_r):
+    def broken(*_args, **_kwargs):
         raise OperationalError("SELECT reports.extracted_text FROM reports", {},
                                Exception(r"unable to open C:\secret\place\mir.db"))
     monkeypatch.setattr(routes_reports, "list_item", broken)

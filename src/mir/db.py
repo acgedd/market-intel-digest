@@ -76,6 +76,12 @@ DATE_STATUSES = (DATE_OK, DATE_UNKNOWN, DATE_TOO_OLD)
 
 # Relevance filter (reports.relevance_level, reports.filter_basis)
 RELEVANCE_LEVELS = ("高", "中", "低", "無關")
+# Full report A: what kind of page it is (the AI's call, the client may change it) and, for a Full Report only,
+# how the full report can be obtained (written by parts B and C; part A only lets the client set it)
+CONTENT_TYPES = ("full_report", "news", "short_article")
+CONTENT_FULL_REPORT = "full_report"
+REPORT_ACCESS_VALUES = ("free", "form_required", "paid", "failed", "unknown")
+ACCESS_UNKNOWN = "unknown"
 BASIS_FULL_TEXT = "full_text"        # first N chars of the extracted text
 BASIS_SNIPPET_ONLY = "snippet_only"  # 只有摘要: search snippet only (paid, blocked or failed page)
 STATUS_FILTERED_OUT = "filtered_out"
@@ -180,6 +186,10 @@ class Report(Base):
     topic_ids: Mapped[str | None] = mapped_column(String(256))       # comma separated, e.g. MT-01,TE-02
     product_lines: Mapped[str | None] = mapped_column(String(128))   # comma separated codes, e.g. SW,RT
     report_type: Mapped[str | None] = mapped_column(String(16))      # 研究報告 / 新聞稿 / 產品頁
+    # Full report A: the AI's content type (full_report / news / short_article; NULL = not judged) and how
+    # the full report can be obtained (free / form_required / paid / failed / unknown; part A never writes it)
+    content_type: Mapped[str | None] = mapped_column(String(16))
+    report_access: Mapped[str | None] = mapped_column(String(16))
     filter_basis: Mapped[str | None] = mapped_column(String(16))     # full_text / snippet_only
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
@@ -267,6 +277,8 @@ class ReportCuration(Base):
     decision: Mapped[str | None] = mapped_column(String(16))        # adopted / rejected; NULL = undecided
     user_library: Mapped[str | None] = mapped_column(String(64))    # NULL = use reports.library
     user_category: Mapped[str | None] = mapped_column(String(64))   # NULL = use reports.category
+    user_content_type: Mapped[str | None] = mapped_column(String(16))   # NULL = use reports.content_type
+    user_report_access: Mapped[str | None] = mapped_column(String(16))  # NULL = use reports.report_access
     decided_by: Mapped[str | None] = mapped_column(String(200))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     updated_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
@@ -278,7 +290,7 @@ class CurationHistory(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     report_id: Mapped[int] = mapped_column(Integer, ForeignKey("reports.id"), index=True)
-    field: Mapped[str] = mapped_column(String(16))                  # decision / library / category
+    field: Mapped[str] = mapped_column(String(16))                  # decision / library / category / content_type / report_access
     old_value: Mapped[str | None] = mapped_column(String(64))       # user value; NULL = undecided / automatic
     new_value: Mapped[str | None] = mapped_column(String(64))
     changed_by: Mapped[str] = mapped_column(String(200))

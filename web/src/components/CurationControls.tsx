@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../lib/api";
 import { SAVE_TIMEOUT_MS, TIMEOUT_MESSAGE, withTimeout } from "../lib/timeout";
-import { LIBRARIES } from "../lib/curateFilters";
+import { ACCESS_LABEL_KEYS, ACCESS_VALUES, CONTENT_TYPES, CONTENT_TYPE_LABELS, LIBRARIES } from "../lib/curateFilters";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import { useNotices, type NoticeKind } from "../lib/notices";
 import { useToasts, type ToastKind } from "../lib/toasts";
@@ -26,7 +26,15 @@ export const AUTO = "auto";
 function hasChange(path: string, body: Record<string, unknown>, curation: Curation): boolean {
   if (path === "decision") return curation.decision === body.decision;
   return Object.entries(body).every(([field, picked]) =>
-    field === "library" ? curation.library.user === picked : field === "category" ? curation.category.user === picked : false,
+    field === "library"
+      ? curation.library.user === picked
+      : field === "category"
+        ? curation.category.user === picked
+        : field === "content_type"
+          ? curation.content_type?.user === picked
+          : field === "report_access"
+            ? curation.report_access?.user === picked
+            : false,
   );
 }
 
@@ -263,7 +271,7 @@ export function CurationControls({
     save("decision", { decision });
   };
 
-  const chooseField = (field: "library" | "category", picked: string) => {
+  const chooseField = (field: "library" | "category" | "content_type" | "report_access", picked: string) => {
     if (saving) return;
     save("classification", { [field]: picked === AUTO ? null : picked });
   };
@@ -277,6 +285,10 @@ export function CurationControls({
       }
     : value.library;
   const libraryOptions: readonly string[] = internalOnly ? [INTERNAL] : LIBRARIES;
+  // Full report A. The access exists only while the effective type is Full Report (a stored choice stays and comes back).
+  const typeField = value.content_type ?? NO_VALUE;
+  const accessField = value.report_access ?? NO_VALUE;
+  const isFullReport = typeField.value === "full_report";
 
   // Segmented group: one thin border, thin separators; the selected segment is the light one (SEG_ON).
   const btn =
@@ -343,6 +355,30 @@ export function CurationControls({
           className={select}
           onPick={(v) => chooseField("category", v)}
         />
+        <FieldSelect
+          label={t("curate.type")}
+          compact={compact}
+          field={typeField}
+          options={CONTENT_TYPES}
+          optionLabel={(o) => CONTENT_TYPE_LABELS[o as keyof typeof CONTENT_TYPE_LABELS]}
+          autoLabel={typeField.auto ? CONTENT_TYPE_LABELS[typeField.auto] : t("curate.type_not_judged")}
+          saving={saving}
+          className={select}
+          onPick={(v) => chooseField("content_type", v)}
+        />
+        {isFullReport && (
+          <FieldSelect
+            label={t("curate.access")}
+            compact={compact}
+            field={accessField}
+            options={ACCESS_VALUES}
+            optionLabel={(o) => t(ACCESS_LABEL_KEYS[o as keyof typeof ACCESS_LABEL_KEYS])}
+            autoLabel={accessField.auto ? t(ACCESS_LABEL_KEYS[accessField.auto]) : t("access.unknown")}
+            saving={saving}
+            className={select}
+            onPick={(v) => chooseField("report_access", v)}
+          />
+        )}
         <SavedTick signal={ticks.field} />
       </div>
 
@@ -355,11 +391,15 @@ export function CurationControls({
   );
 }
 
+const NO_VALUE = { value: null, auto: null, user: null };
+
 function FieldSelect({
   label,
   compact,
   field,
   options,
+  optionLabel,
+  autoLabel,
   saving,
   className,
   onPick,
@@ -368,6 +408,10 @@ function FieldSelect({
   compact: boolean;
   field: { value: string | null; auto: string | null; user: string | null };
   options: readonly string[];
+  /** The shown text of an option value (default: the value itself). */
+  optionLabel?: (option: string) => string;
+  /** The shown text of the automatic value in the first option (default: the value itself). */
+  autoLabel?: string;
   saving: boolean;
   className: string;
   onPick: (value: string) => void;
@@ -390,14 +434,14 @@ function FieldSelect({
         className={className}
         onChange={(e) => onPick(e.target.value)}
       >
-        <option value={AUTO}>{t("curate.auto_option", { value: field.auto ?? t("curate.none") })}</option>
+        <option value={AUTO}>{t("curate.auto_option", { value: autoLabel ?? field.auto ?? t("curate.none") })}</option>
         {options.map((o) => (
           <option key={o} value={o}>
-            {o}
+            {optionLabel ? optionLabel(o) : o}
           </option>
         ))}
       </select>
-      {field.user !== null && <ManualMark auto={field.auto} />}
+      {field.user !== null && <ManualMark auto={autoLabel ?? field.auto} />}
     </div>
   );
 }
