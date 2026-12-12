@@ -117,6 +117,8 @@ export function curation(id: number, change: Partial<Curation> = {}): Curation {
     decided_at: null,
     library: { value: "Public source", auto: "Public source", user: null },
     category: { value: "Competitors", auto: "Competitors", user: null },
+    content_type: { value: null, auto: null, user: null },
+    report_access: { value: null, auto: null, user: null },
     subcategory_auto: null,
     internal_only: false,
     updated_at: null,
