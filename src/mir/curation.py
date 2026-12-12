@@ -20,15 +20,19 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer
 
 from mir.coded import CodedError
-from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, DECISIONS, INTERNAL_LIBRARY, STATUS_EXCLUDED,
-                    CurationHistory, Report, ReportCuration)
+from mir.db import (ACCESS_UNKNOWN, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED, DECISION_UNDECIDED,
+                    DECISIONS, INTERNAL_LIBRARY, REPORT_ACCESS_VALUES, STATUS_EXCLUDED, CurationHistory,
+                    Report, ReportCuration)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
 FIELD_LIBRARY = "library"
 FIELD_CATEGORY = "category"
+FIELD_CONTENT_TYPE = "content_type"          # full report A
+FIELD_REPORT_ACCESS = "report_access"
 # what the client can classify, with the only values accepted
-ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS}
+ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS,
+                  FIELD_CONTENT_TYPE: CONTENT_TYPES, FIELD_REPORT_ACCESS: REPORT_ACCESS_VALUES}
 PUBLIC_LIBRARY = "Public source"
 HISTORY_LIMIT = 100
 
@@ -39,6 +43,10 @@ class ReportNotFound(LookupError):
 
 class NotAllowed(CodedError, ValueError):
     """The report's state does not allow this change. The message is shown to the user."""
+
+
+class AccessNeedsFullReport(CodedError, ValueError):
+    """An access (取得方式) was asked for while the effective type is not Full Report. The API answers 422."""
 
 
 @dataclass(frozen=True)
@@ -69,10 +77,37 @@ def effective_value(report: Report, field: str, user_value: str | None) -> str |
 
 def effective_column(field: str):
     """effective_value as SQL, for filtering. Needs report_curation outer joined to reports."""
+    if field == FIELD_REPORT_ACCESS:
+        return effective_access_column()
     value = func.coalesce(getattr(ReportCuration, f"user_{field}"), getattr(Report, field))
     if field == FIELD_LIBRARY:
         return case((Report.internal_only.is_(True), INTERNAL_LIBRARY), else_=value)
     return value
+
+
+def effective_content_type(report: Report, row: ReportCuration | None) -> str | None:
+    """The client's type, else the AI's; None = not judged."""
+    return effective(row.user_content_type if row else None, report.content_type)
+
+
+def effective_access(report: Report, row: ReportCuration | None) -> str | None:
+    """How a Full Report can be obtained: the client's value, else the stored automatic one, else unknown.
+    Only a Full Report has one; for any other type it is None (a stored client value is kept, not shown)."""
+    if effective_content_type(report, row) != CONTENT_FULL_REPORT:
+        return None
+    return effective(row.user_report_access if row else None, report.report_access) or ACCESS_UNKNOWN
+
+
+def effective_access_column():
+    """effective_access as SQL (NULL unless the effective type is Full Report)."""
+    return case((effective_column(FIELD_CONTENT_TYPE) == CONTENT_FULL_REPORT,
+                 func.coalesce(ReportCuration.user_report_access, Report.report_access, ACCESS_UNKNOWN)),
+                else_=None)
+
+
+def full_report_first():
+    """Sort key: effective Full Reports first (0), everything else after (1)."""
+    return case((effective_column(FIELD_CONTENT_TYPE) == CONTENT_FULL_REPORT, 0), else_=1)
 
 
 def load(session: Session, report_id: int) -> tuple[Report, ReportCuration | None]:
@@ -135,6 +170,14 @@ def set_classification(session: Session, report_id: int, values: Mapping[str, st
         old = getattr(row, f"user_{field}") if row else None
         if old != values[field]:
             changes.append(FieldChange(field, old, values[field]))
+    # an access only exists for a Full Report: judged on the type as it will be after this same request
+    new_access = values.get(FIELD_REPORT_ACCESS)
+    if new_access is not None:
+        new_type = (values[FIELD_CONTENT_TYPE] if FIELD_CONTENT_TYPE in values
+                    else (row.user_content_type if row else None)) or report.content_type
+        if new_type != CONTENT_FULL_REPORT:
+            raise AccessNeedsFullReport("只有 Full Report 才能設定取得方式，請先把類型改成 Full Report",
+                                        code="curate.access_needs_full_report")
     # going back to automatic is always safe: effective_value keeps it in Internal Insight
     if report.internal_only and values.get(FIELD_LIBRARY) == PUBLIC_LIBRARY:
         raise NotAllowed("這是僅限內部使用的文件，不能移到 Public source", code="curate.internal_only")

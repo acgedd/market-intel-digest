@@ -54,7 +54,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, DATE_OK, DATE_TOO_OLD, DATE_UNKNOWN,
+from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CONTENT_TYPES, DATE_OK, DATE_TOO_OLD, DATE_UNKNOWN,
                     EXTRACT_OK, STATUS_EXCLUDED, STATUS_FILTERED_OUT, STATUS_SUMMARIZED, ActivityLog, Report,
                     get_engine, init_db, log_activity, new_run_id)
 from mir.keywords import SCOPE_REPORT_TYPE, KeywordConfig, load_keyword_config
@@ -147,6 +147,7 @@ STEP_RUN = "filter_run"           # one row per run
 
 RelevanceLevel = Literal["高", "中", "低", "無關"]
 ReportType = Literal["研究報告", "新聞稿", "產品頁"]
+ContentType = Literal["full_report", "news", "short_article"]
 RELEVANCE_SCORE = {"高": 1.0, "中": 0.67, "低": 0.33, "無關": 0.0}
 SNIPPET_ONLY_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
 AI_IRRELEVANT_PREFIX = "AI 判定無關："
@@ -162,6 +163,7 @@ class FilterVerdict(BaseModel):
     topic_ids: list[str]
     product_lines: list[str]
     report_type: ReportType
+    content_type: ContentType
 
 
 class VerdictError(ValueError):
@@ -181,8 +183,9 @@ def verdict_schema(config: KeywordConfig) -> dict:
             "product_lines": {"type": "array",
                               "items": {"type": "string", "enum": [p.code for p in config.product_lines]}},
             "report_type": {"type": "string", "enum": ["研究報告", "新聞稿", "產品頁"]},
+            "content_type": {"type": "string", "enum": list(CONTENT_TYPES)},
         },
-        "required": ["relevance", "reason", "topic_ids", "product_lines", "report_type"],
+        "required": ["relevance", "reason", "topic_ids", "product_lines", "report_type", "content_type"],
         "additionalProperties": False,
     }
 
@@ -353,6 +356,7 @@ def _save_verdict(engine, report_id: int, v: FilterVerdict, basis: str, version:
         r.topic_ids = ",".join(v.topic_ids) or None
         r.product_lines = ",".join(v.product_lines) or None
         r.report_type = v.report_type
+        r.content_type = v.content_type     # automatic value only; the client's choice lives in report_curation
         r.filter_basis = basis
         r.filter_prompt_version = version
         r.filtered_at = datetime.now(UTC)
@@ -500,7 +504,7 @@ def reset_filter(ids: list[int], *, engine=None, run_id: str | None = None) -> i
                 continue
             old = f"{r.relevance_level or '-'} ({r.filter_prompt_version or '-'})"
             r.relevance_level = r.relevance_score = r.relevance_reason = None
-            r.topic_ids = r.product_lines = r.report_type = r.filter_basis = None
+            r.topic_ids = r.product_lines = r.report_type = r.content_type = r.filter_basis = None
             r.filter_prompt_version = r.filtered_at = r.filter_error = None
             count += 1
             log_activity("filter_reset", run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,

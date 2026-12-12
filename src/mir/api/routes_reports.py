@@ -25,8 +25,9 @@ from mir.api.errors import ApiError
 from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
+from mir import curation
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, STATUS_SUMMARIZED,
-                    Report)
+                    Report, ReportCuration)
 from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config, load_keyword_json
@@ -46,6 +47,10 @@ DOMAIN_PATTERN = r"^[A-Za-z0-9.-]{1,253}$"
 RelevanceLevel = Literal["高", "中", "低", "無關"]
 ReaderName = Literal["業務", "研發", "PM", "主管"]
 CategoryName = Literal["Market Trend", "Competitors", "Technology", "Exhibition"]
+ContentTypeName = Literal["full_report", "news", "short_article"]
+AccessName = Literal["free", "form_required", "paid", "failed", "unknown"]
+ContentTypeFilter = Literal["full_report", "news", "short_article", "none"]    # none = not judged
+AccessFilter = AccessName
 
 
 # ---------- helpers ----------
@@ -93,7 +98,8 @@ def _parse_date(value: str | None, name: str) -> date | None:
     return parsed
 
 
-def list_item(r: Report) -> dict:
+def list_item(r: Report, row: ReportCuration | None = None) -> dict:
+    """One list entry. `row` is the report's curation row (if any): the type and access are the effective values."""
     return {
         "id": r.id,
         "title": r.title,
@@ -105,6 +111,8 @@ def list_item(r: Report) -> dict:
         "topic_ids": _topics(r),
         "relevance_level": r.relevance_level,
         "report_type": r.report_type,
+        "content_type": curation.effective_content_type(r, row),
+        "report_access": curation.effective_access(r, row),
         "primary_reader": r.primary_reader,
         "library": r.library,
         "source_type": r.source_type,
@@ -298,7 +306,7 @@ def english_item(r: Report, warnings: WarningList) -> dict | None:
     }
 
 
-def detail_item(r: Report) -> dict:
+def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
     warnings = WarningList()
     cited = json_list(r.cited_numbers, "cited_numbers", warnings)
     key_points = json_list(r.key_points, "key_points", warnings)
@@ -309,7 +317,7 @@ def detail_item(r: Report) -> dict:
                               warnings)
     note_texts, note_quotes = note_parts(r.summary_check_note or "", cited)
     _limit_original_text(r, evidence, sentences, cited_shown + keys_shown + note_quotes)
-    item = list_item(r)
+    item = list_item(r, row)
     item.update({
         "publisher": r.publisher,
         "summary": r.summary,
@@ -354,6 +362,20 @@ def visible_condition():
     """Hidden by default (decision 5): excluded, near duplicates, 內容不足."""
     return and_(Report.status != STATUS_EXCLUDED, Report.duplicate_of.is_(None),
                 or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
+
+
+def type_conditions(content_type: str | None, access: str | None) -> list:
+    """Type and access filters (full report A). They compare the effective values, so the client's choice
+    wins; an access only ever matches a Full Report. Needs report_curation outer joined to reports."""
+    conds = []
+    type_column = curation.effective_column(curation.FIELD_CONTENT_TYPE)
+    if content_type == "none":
+        conds.append(type_column.is_(None))
+    elif content_type:
+        conds.append(type_column == content_type)
+    if access:
+        conds.append(curation.effective_access_column() == access)
+    return conds
 
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -412,6 +434,8 @@ def list_reports(
     relevance: Annotated[list[RelevanceLevel] | None, Query(description="可重複")] = None,
     primary_reader: ReaderName | None = None,
     category: CategoryName | None = None,
+    content_type: Annotated[ContentTypeFilter | None, Query(description="比對生效值；none = 未判斷")] = None,
+    access: Annotated[AccessFilter | None, Query(description="比對生效值；只有 Full Report 有取得方式")] = None,
     date_from: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_to: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_field: Literal["published", "found"] = "published",
@@ -428,15 +452,18 @@ def list_reports(
         conds.append(visible_condition())
     if category:
         conds.append(Report.category == category)
+    conds += type_conditions(content_type, access)
 
     where = and_(*conds) if conds else true()
+    joined = ReportCuration.report_id == Report.id
     with Session(request.app.state.engine) as session:
-        total = session.scalar(select(func.count(Report.id)).where(where))
-        rows = session.scalars(
-            select(Report).options(defer(Report.extracted_text)).where(where)
-            .order_by(Report.created_at.desc(), Report.id.desc())
+        total = session.scalar(select(func.count(Report.id)).outerjoin(ReportCuration, joined).where(where))
+        rows = session.execute(
+            select(Report, ReportCuration).outerjoin(ReportCuration, joined)
+            .options(defer(Report.extracted_text)).where(where)
+            .order_by(curation.full_report_first(), Report.created_at.desc(), Report.id.desc())
             .offset((page - 1) * page_size).limit(page_size)).all()
-        items = [list_item(r) for r in rows]
+        items = [list_item(r, row) for r, row in rows]
     return {"items": items, "page": page, "page_size": page_size, "total": total}
 
 
@@ -478,7 +505,7 @@ def report_detail(report_id: BoundedId, request: Request) -> dict:
         r = session.get(Report, report_id) if report_id >= 1 else None
         if r is None:
             raise ApiError(404, "找不到這篇報告", code="report.not_found")
-        return detail_item(r)
+        return detail_item(r, session.get(ReportCuration, report_id))
 
 
 def default_keyword_loader(path=None):

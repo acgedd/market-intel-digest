@@ -22,9 +22,10 @@ from mir import curation, export
 from mir.api.database import write_session
 from mir.api.errors import ApiError
 from mir.api.ids import ReportId
-from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, CategoryName, ReaderName,
+from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, AccessFilter, AccessName,
+                                    CategoryName, ContentTypeFilter, ContentTypeName, ReaderName,
                                     RelevanceLevel, filter_conditions, json_list, list_item,
-                                    visible_condition)
+                                    type_conditions, visible_condition)
 from mir.api.security import require_json, require_same_origin, require_session
 from mir.api.timefmt import iso_utc
 from mir.db import (DECISION_ADOPTED, DECISION_UNDECIDED, NewsletterUse, Report, ReportCuration, log_activity,
@@ -51,11 +52,13 @@ class ClassificationBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     library: LibraryName | None = None
     category: CategoryName | None = None
+    content_type: ContentTypeName | None = None
+    report_access: AccessName | None = None
 
     @model_validator(mode="after")
     def _something_to_change(self):
         if not self.model_fields_set:
-            raise ValueError("至少要給 library 或 category")
+            raise ValueError("至少要給 library、category、content_type 或 report_access")
         return self
 
 
@@ -64,6 +67,8 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
     def pair(field: str) -> dict:
         user = getattr(row, f"user_{field}") if row else None
         auto = getattr(report, field)
+        if field == curation.FIELD_REPORT_ACCESS:       # exists only while the effective type is Full Report
+            return {"value": curation.effective_access(report, row), "auto": auto, "user": user}
         return {"value": curation.effective_value(report, field, user), "auto": auto, "user": user}
 
     return {
@@ -73,6 +78,8 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
         "decided_at": iso_utc(row.decided_at) if row else None,
         "library": pair("library"),
         "category": pair("category"),
+        "content_type": pair("content_type"),
+        "report_access": pair("report_access"),
         "subcategory_auto": report.subcategory,
         "internal_only": bool(report.internal_only),
         "updated_at": iso_utc(row.updated_at, timespec="milliseconds") if row else None,
@@ -101,8 +108,12 @@ def _describe_decision(result: curation.Result) -> str:
 
 
 def _describe_classification(result: curation.Result) -> str:
-    return "; ".join(f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} "
-                     f"(effective: {curation.effective_value(result.report, c.field, c.new) or '-'})"
+    def effective(field: str, new: str | None) -> str:
+        if field == curation.FIELD_REPORT_ACCESS:
+            return curation.effective_access(result.report, result.row) or "-"
+        return curation.effective_value(result.report, field, new) or "-"
+
+    return "; ".join(f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} (effective: {effective(c.field, c.new)})"
                      for c in result.changes)
 
 
@@ -120,6 +131,8 @@ def _save(request: Request, step: str, change, describe) -> dict:
         raise ApiError(404, NOT_FOUND, code="report.not_found") from None
     except curation.NotAllowed as exc:
         raise ApiError(409, str(exc), code=exc.code, params=exc.params) from None
+    except curation.AccessNeedsFullReport as exc:
+        raise ApiError(422, str(exc), code=exc.code, params=exc.params) from None
     warnings = _log_change(request, step, result.report, describe(result)) if result.changes else WarningList()
     return {"curation": state, "changed": bool(result.changes), "warnings": list(warnings),
             "warning_codes": warnings.codes}
@@ -135,10 +148,11 @@ def reader_scores(report: Report, warnings: WarningList) -> list[dict]:
 
 
 def curation_item(report: Report, row: ReportCuration | None, used_on: date | None = None) -> dict:
-    """The old list item (library and category stay automatic) plus what the curation page needs.
+    """The old list item (library and category stay automatic; content_type and report_access are the effective
+    values) plus what the curation page needs.
     newsletter_used: {"date": "YYYY-MM-DD"} while the report counts as used in a newsletter (whatever week), else null."""
     warnings = WarningList()
-    item = list_item(report)
+    item = list_item(report, row)
     item.update({"readers": reader_scores(report, warnings), "curation": curation_state(report, row),
                  "newsletter_used": None if used_on is None else {"date": used_on.isoformat()},
                  "warnings": list(warnings), "warning_codes": warnings.codes})
@@ -155,6 +169,8 @@ def curation_reports(
     primary_reader: ReaderName | None = None,
     category: Annotated[CategoryName | None, Query(description="比對生效值（人工值優先）")] = None,
     library: Annotated[LibraryName | None, Query(description="比對生效值（人工值優先）")] = None,
+    content_type: Annotated[ContentTypeFilter | None, Query(description="比對生效值；none = 未判斷")] = None,
+    access: Annotated[AccessFilter | None, Query(description="比對生效值；只有 Full Report 有取得方式")] = None,
     decision: Literal["adopted", "rejected", "undecided"] | None = None,
     date_from: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_to: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
@@ -176,6 +192,7 @@ def curation_reports(
         conds.append(curation.effective_column(curation.FIELD_CATEGORY) == category)
     if library:
         conds.append(curation.effective_column(curation.FIELD_LIBRARY) == library)
+    conds += type_conditions(content_type, access)
     if decision == DECISION_UNDECIDED:
         conds.append(ReportCuration.decision.is_(None))         # no row, or reverted to undecided
     elif decision:
@@ -189,7 +206,7 @@ def curation_reports(
         rows = session.execute(
             select(Report, ReportCuration).outerjoin(ReportCuration, joined)
             .options(defer(Report.extracted_text)).where(where)
-            .order_by(Report.created_at.desc(), Report.id.desc())
+            .order_by(curation.full_report_first(), Report.created_at.desc(), Report.id.desc())
             .offset((page - 1) * page_size).limit(page_size)).all()
         used = dict(session.execute(select(NewsletterUse.report_id, NewsletterUse.used_on)
                                     .where(NewsletterUse.report_id.in_([r.id for r, _ in rows]),
@@ -207,7 +224,7 @@ def set_decision(report_id: ReportId, body: DecisionBody, request: Request) -> d
 
 
 def set_classification(report_id: ReportId, body: ClassificationBody, request: Request) -> dict:
-    """改文件庫、子資料夾；null 改回自動值，不給的欄位不動."""
+    """改文件庫、子資料夾、類型、取得方式；null 改回自動值，不給的欄位不動."""
     values = body.model_dump(exclude_unset=True)
     return _save(request, STEP_CLASSIFY,
                  lambda session, user, now: curation.set_classification(session, report_id, values, user, now),
