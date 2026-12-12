@@ -10,6 +10,8 @@ import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { countFilters, type CountKind } from "../lib/curateCounts";
 import {
+  ACCESS_LABEL_KEYS,
+  CONTENT_TYPE_LABELS,
   DECISION_LABEL_KEYS,
   changeCurateFilters,
   parseCurateFilters,
@@ -45,6 +47,8 @@ export type OffNote =
   | { kind: "decision"; decision: Decision }
   | { kind: "library"; value: string | null }
   | { kind: "category"; value: string | null }
+  | { kind: "content_type"; value: string | null }
+  | { kind: "access"; value: string | null }
   | { kind: "hidden" }
   | { kind: "gone" };
 
@@ -56,6 +60,10 @@ function offNoteText(note: OffNote, t: TFunction): string {
       return t("curate.note_library", { value: note.value ?? "—" });
     case "category":
       return t("curate.note_subfolder", { value: note.value ?? "—" });
+    case "content_type":
+      return t("curate.note_type", { value: note.value ? (CONTENT_TYPE_LABELS[note.value] ?? note.value) : t("curate.type_not_judged") });
+    case "access":
+      return t("curate.note_access", { value: note.value ? t(ACCESS_LABEL_KEYS[note.value] ?? "access.unknown") : "—" });
     case "hidden":
       return t("curate.hidden_note");
     case "gone":
@@ -88,6 +96,13 @@ export function offFilterNote(curation: Curation, f: CurateFilters, item?: Hidde
   if (f.decision !== null && f.decision !== curation.decision) return { kind: "decision", decision: curation.decision };
   if (f.library !== null && f.library !== curation.library.value) return { kind: "library", value: curation.library.value };
   if (f.category !== null && f.category !== curation.category.value) return { kind: "category", value: curation.category.value };
+  if (f.contentType !== null) {
+    const type = curation.content_type?.value ?? null;
+    if (f.contentType === "none" ? type !== null : f.contentType !== type) return { kind: "content_type", value: type };
+  }
+  if (f.access !== null && f.access !== (curation.report_access?.value ?? null)) {
+    return { kind: "access", value: curation.report_access?.value ?? null };
+  }
   if (item && !f.hidden && curation.decision !== "adopted" && hiddenByDefault(item)) return { kind: "hidden" };
   return null;
 }
