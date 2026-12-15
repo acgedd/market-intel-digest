@@ -48,6 +48,9 @@ output/
 # Database snapshots (stage acceptance backups)
 data/backups/
 
+# Saved report PDFs (the default MIR_PDF_DIR)
+data/pdfs/
+
 # brainstorming mockups (visual companion)
 .superpowers/
 

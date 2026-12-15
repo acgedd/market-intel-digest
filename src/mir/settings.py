@@ -3,7 +3,8 @@
 - config/search.toml  -> SearchSettings  (excluded domains, Technology modifiers, fallback threshold)
 - config/extract.toml -> ExtractSettings (User-Agent, restricted sites, politeness, limits)
 - config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
-- config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping)
+- config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping, full report limits)
+- config/fullreport.toml -> FullReportSettings (download link words, form signals, connections per report)
 - config/newsletter.toml -> NewsletterSettings (prompts per reader, reports per newsletter, cost cap)
 - config/schedule.toml -> ScheduleSettings (weekly schedule defaults, monthly AI budget, per-run limits)
 
@@ -25,6 +26,7 @@ EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
 QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
+FULLREPORT_SETTINGS_PATH = PROJECT_ROOT / "config" / "fullreport.toml"
 NEWSLETTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "newsletter.toml"
 NEWSLETTER_READERS = ("業務", "研發", "PM", "主管")
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
@@ -102,6 +104,20 @@ class SummarizeSettings:
     banned_reason_phrases: tuple[str, ...] = ()   # vague phrases not allowed in reader reasons (v3)
     extra_competitors: tuple[ExtraCompetitor, ...] = ()   # competitors added in config (Q4)
     extra_competitors_source: str = ""                    # who approved them and when
+    # [full_report]: a summary written from the text of a saved PDF (full report B)
+    max_report_chars: int = 300000            # only the first N characters of the PDF text are sent to the AI
+    max_cost_usd_per_report: float = 0.5      # estimated input cost above this: the PDF is not read
+    chars_per_token: float = 2.5              # for that estimate
+
+
+@dataclass(frozen=True)
+class FullReportSettings:
+    """config/fullreport.toml: how the full-report step looks for a free PDF (fullreport.py, extract.py)."""
+    max_connections_per_report: int               # page and file requests made for one report
+    link_words: tuple[str, ...]                   # lower case; a link or button with one is a download candidate
+    form_signals: dict[str, tuple[str, ...]]      # form service name -> markers looked for in the HTML (lower case)
+    relevance_levels: tuple[str, ...]
+    min_pdf_text_chars: int                       # a PDF with less text than this is not kept
 
 
 @dataclass(frozen=True)
@@ -169,6 +185,21 @@ def _pdf_pages(data: dict, path: Path) -> int:
     if pages < 1:
         raise SettingsError(f"{path.name}：max_pdf_pages 至少要 1")
     return pages
+
+
+def _whole_number(data: dict, key: str, minimum: int, path: Path) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise SettingsError(f"{path.name}：{key} 必須是 {minimum} 以上的整數")
+    return value
+
+
+def _relevance_levels(data: dict, path: Path) -> tuple[str, ...]:
+    levels = _str_list(data, "relevance_levels", path, allow_empty=False)
+    bad = [x for x in levels if x not in ("高", "中", "低")]
+    if bad:
+        raise SettingsError(f"{path.name}：relevance_levels 只能是 高 / 中 / 低，不能是 {', '.join(bad)}")
+    return levels
 
 
 def _text(data: dict, key: str, path: Path) -> str:
@@ -283,10 +314,7 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
     effort = _text(data, "effort", path)
     if effort not in EFFORT_LEVELS:
         raise SettingsError(f"{path.name}：effort 只能是 {' / '.join(EFFORT_LEVELS)}")
-    levels = _str_list(data, "relevance_levels", path, allow_empty=False)
-    bad = [x for x in levels if x not in ("高", "中", "低")]
-    if bad:
-        raise SettingsError(f"{path.name}：relevance_levels 只能是 高 / 中 / 低，不能是 {', '.join(bad)}")
+    levels = _relevance_levels(data, path)
     mapping = _str_table(data, "subfolder_by_category", path)
     if not mapping:
         raise SettingsError(f"{path.name}：缺少 [subfolder_by_category]")
@@ -307,6 +335,41 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
         banned_reason_phrases=_str_list(data, "banned_reason_phrases", path, allow_empty=False),
         extra_competitors=_extra_competitors(data, path),
         extra_competitors_source=str(data.get("extra_competitors_source", "")).strip(),
+        **_full_report_limits(data, path),
+    )
+
+
+def _full_report_limits(data: dict, path: Path) -> dict:
+    """The [full_report] table of config/summarize.toml. A key that is not there keeps its default."""
+    table = data.get("full_report", {})
+    if not isinstance(table, dict):
+        raise SettingsError(f"{path.name}：[full_report] 必須是一個區段")
+    limits: dict = {}
+    if "max_report_chars" in table:
+        limits["max_report_chars"] = _whole_number(table, "max_report_chars", 1, path)
+    for key in ("max_cost_usd_per_report", "chars_per_token"):
+        if key in table:
+            limits[key] = _positive(table, key, path)
+    return limits
+
+
+def load_fullreport_settings(path: str | Path = FULLREPORT_SETTINGS_PATH) -> FullReportSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    table = data.get("form_signals")
+    if not isinstance(table, dict):
+        raise SettingsError(f"{path.name}：缺少 [form_signals] 區段")
+    signals = {}
+    for name, markers in table.items():
+        if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+            raise SettingsError(f"{path.name}：[form_signals] 的「{name}」必須是文字清單")
+        signals[name.strip()] = tuple(m.strip().lower() for m in markers if m.strip())
+    return FullReportSettings(
+        max_connections_per_report=_whole_number(data, "max_connections_per_report", 1, path),
+        link_words=tuple(w.lower() for w in _str_list(data, "link_words", path, allow_empty=False)),
+        form_signals=signals,
+        relevance_levels=_relevance_levels(data, path),
+        min_pdf_text_chars=_whole_number(data, "min_pdf_text_chars", 1, path),
     )
 
 

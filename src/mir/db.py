@@ -84,6 +84,7 @@ REPORT_ACCESS_VALUES = ("free", "form_required", "paid", "failed", "unknown")
 ACCESS_UNKNOWN = "unknown"
 BASIS_FULL_TEXT = "full_text"        # first N chars of the extracted text
 BASIS_SNIPPET_ONLY = "snippet_only"  # 只有摘要: search snippet only (paid, blocked or failed page)
+BASIS_REPORT_PDF = "report_pdf"      # full report B: the text of the saved PDF (reports.report_text)
 STATUS_FILTERED_OUT = "filtered_out"
 
 # Summary step (reports.summary_check)
@@ -105,6 +106,15 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key\s*[=:]\s*)\S+"),
     re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"),
 ]
+
+
+# Full report B: a saved PDF is named by the sha256 of its bytes. Only this shape ever becomes a file name.
+_PDF_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def is_pdf_sha256(value: object) -> bool:
+    """True for exactly 64 characters of 0-9a-f (the whole string: no upper case, no newline, no path)."""
+    return isinstance(value, str) and _PDF_SHA256.fullmatch(value) is not None
 
 
 def _utcnow() -> datetime:
@@ -191,6 +201,21 @@ class Report(Base):
     content_type: Mapped[str | None] = mapped_column(String(16))
     report_access: Mapped[str | None] = mapped_column(String(16))
     filter_basis: Mapped[str | None] = mapped_column(String(16))     # full_text / snippet_only
+    # Full report B: what the extract step saw on the page, and what the full-report step (fullreport.py) got.
+    # report_links: JSON list of {"url", "text", "kind": "pdf" | "page"}, "[]" = looked at and none, NULL = never
+    # looked at. form_fields: JSON {"signals", "fields", "cta"} of a form on the page, or NULL.
+    report_links: Mapped[str | None] = mapped_column(Text)
+    form_fields: Mapped[str | None] = mapped_column(Text)
+    access_evidence: Mapped[str | None] = mapped_column(Text)        # one sentence: why report_access has its value
+    report_error: Mapped[str | None] = mapped_column(Text)           # why the full report was not obtained or not read
+    pdf_url: Mapped[str | None] = mapped_column(Text)                # where the saved PDF came from (final URL)
+    pdf_sha256: Mapped[str | None] = mapped_column(String(64))       # the file is <MIR_PDF_DIR>/<pdf_sha256>.pdf
+    pdf_bytes: Mapped[int | None] = mapped_column(Integer)
+    pdf_pages: Mapped[int | None] = mapped_column(Integer)
+    pdf_source: Mapped[str | None] = mapped_column(String(16))       # download
+    pdf_fetched_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
+    report_text: Mapped[str | None] = mapped_column(Text)            # text of the whole PDF; never cut, not in the API
+    report_text_used_chars: Mapped[int | None] = mapped_column(Integer)   # characters of it the saved summary read
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     filter_error: Mapped[str | None] = mapped_column(Text)           # last failure; cleared on success
@@ -200,7 +225,7 @@ class Report(Base):
     cited_numbers: Mapped[str | None] = mapped_column(Text)     # JSON list of {"number", "quote"}
     readers: Mapped[str | None] = mapped_column(Text)           # JSON list of {"reader", "reason"}
     category_note: Mapped[str | None] = mapped_column(String(64))       # e.g. 待確認 Q3
-    summary_basis: Mapped[str | None] = mapped_column(String(16))       # full_text / snippet_only
+    summary_basis: Mapped[str | None] = mapped_column(String(16))       # full_text / snippet_only / report_pdf
     summary_check: Mapped[str | None] = mapped_column(String(16), index=True)  # ok / needs_review
     summary_check_note: Mapped[str | None] = mapped_column(Text)        # numbers not found in the source
     summary_prompt_version: Mapped[str | None] = mapped_column(String(32))
@@ -238,6 +263,11 @@ class Report(Base):
     run_id: Mapped[str | None] = mapped_column(String(32), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+def has_pdf(report: Report) -> bool:
+    """A PDF of this report is saved (its stored name has the right shape; anything else counts as no PDF)."""
+    return is_pdf_sha256(report.pdf_sha256)
 
 
 class ActivityLog(Base):
