@@ -625,7 +625,8 @@ def test_check_requires_lf_and_mode_755_for_shell_files(data, mode, tmp_path):
 
 ENV_FIELDS = ("MIR_ADMIN_USERNAME", "MIR_ADMIN_PASSWORD_HASH", "MIR_SESSION_PEPPER", "COOKIE_SECURE",
               "DOCS_ENABLED", "MIR_DB_PATH", "MIR_AUTH_DB_PATH", "TRUSTED_PROXIES", "MIR_ALLOWED_ORIGINS",
-              "MIR_WEB_DIST", "MIR_TOPIC_NAMES", "MIR_KEYWORDS", "MIR_SCHEDULER", "MIR_DEBUG_LOGIN_IP")
+              "MIR_WEB_DIST", "MIR_TOPIC_NAMES", "MIR_KEYWORDS", "MIR_SCHEDULER", "MIR_DEBUG_LOGIN_IP",
+              "MIR_PDF_DIR")
 
 
 def env_example() -> dict[str, str]:
@@ -654,6 +655,8 @@ def test_server_env_example_has_only_server_settings():
     assert values.pop("MIR_DEBUG_LOGIN_IP") == "false"
     assert values.pop("MIR_SCHEDULER") == "false"          # the user turns it on after the Tavily key is in
     assert {name: values.pop(name) for name in SERVER_PATHS} == SERVER_PATHS
+    pdf_folder = values.pop("MIR_PDF_DIR")                 # saved report PDFs: outside ~/mir, which an update replaces
+    assert pdf_folder.startswith("~/") and not (pdf_folder + "/").startswith("~/mir/")
     assert set(values.values()) == {""}          # the login lines, TRUSTED_PROXIES and MIR_ALLOWED_ORIGINS
     text = (DEPLOY / ".env.server.example").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" not in text and "TAVILY_API_KEY=" not in text
