@@ -1,11 +1,13 @@
 """Whole stage-1 pipeline in one command.
 
-Order: keywords -> search -> extract -> date check -> relevance filter -> summary -> quality.
+Order: keywords -> search -> extract -> date check -> relevance filter -> full report -> summary -> quality.
+The full-report step (fullreport.py) looks for the free PDF of each relevant Full Report and keeps it, so the
+summary can be written from the whole report; a download that fails is counted and the run goes on.
 All steps share one run_id, so the dashboard can show one run as a unit. Every
 step still writes its own activity_log rows; this module adds one "pipeline_step"
 row per step and one "pipeline_run" row at the end.
 
-Scope: extract, filter and summary only touch the reports this run's search
+Scope: extract, filter, full report and summary only touch the reports this run's search
 saved (the date check handles every report not checked yet; it is free). Use
 --all-pending to also catch up on reports left over from earlier runs.
 
@@ -40,6 +42,7 @@ from mir.db import (CHECK_NEEDS_REVIEW, CHECK_OK, DATE_OK, DATE_TOO_OLD, DATE_UN
                     new_run_id)
 from mir.extract import run_extract
 from mir.filter import check_dates, check_relevance
+from mir.fullreport import ACCESS_FAILED, ACCESS_LABELS, ACCESS_ORDER, run_fullreport
 from mir.keywords import load_pipeline_keywords
 from mir.quality import run_quality
 from mir.search import pick_topics, run_search
@@ -49,12 +52,13 @@ from mir.upload import RetryResult, retry_failed_uploads
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
-STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查")
-SAMPLED_STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "品質檢查（摘要前）", "摘要（抽樣）",
-                      "品質檢查")
+STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "完整報告", "摘要", "品質檢查")
+SAMPLED_STEP_NAMES = ("讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "完整報告", "品質檢查（摘要前）",
+                      "摘要（抽樣）", "品質檢查")
 # i18n: the key of each step in the same order (activity.pipeline_step.<key> is the reason code of its row)
-STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "summary", "quality")
-SAMPLED_STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "quality", "summary", "quality")
+STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "fullreport", "summary", "quality")
+SAMPLED_STEP_KEYS = ("keywords", "search", "extract", "dates", "relevance", "fullreport", "quality", "summary",
+                     "quality")
 LEVEL_ORDER = ("高", "中", "低", "無關")
 
 
@@ -197,6 +201,17 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         elif max_cost is not None and res.cost_usd >= max_cost:
             r.error = f"達到總花費上限 US${max_cost:g}，停止"
 
+    def fullreport(r: StepResult) -> None:
+        if nothing_new(r):
+            return
+        res = run_fullreport(engine=engine, fetcher=fetcher, ids=scoped(), today=today, run_id=s.run_id,
+                             echo=echo)
+        c = res.counts
+        # a download that failed is counted, not an error of the step: the summary is then written from the page
+        r.count, r.failed = len(res.report_ids), c[ACCESS_FAILED]
+        r.detail = "、".join(f"{ACCESS_LABELS[value]} {c[value]}" for value in ACCESS_ORDER)
+        r.params = {value: c[value] for value in ACCESS_ORDER}
+
     def summary(r: StepResult) -> None:
         if nothing_new(r):
             return
@@ -247,8 +262,8 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
 
     names = SAMPLED_STEP_NAMES if sampled else STEP_NAMES
     keys = SAMPLED_STEP_KEYS if sampled else STEP_KEYS
-    fns = ((keywords, search, extract, dates, relevance, quality, summary, quality) if sampled
-           else (keywords, search, extract, dates, relevance, summary, quality))
+    fns = ((keywords, search, extract, dates, relevance, fullreport, quality, summary, quality) if sampled
+           else (keywords, search, extract, dates, relevance, fullreport, summary, quality))
     for name, key, fn in zip(names, keys, fns):
         result = StepResult(name, key=key)
         echo(f"\n== {name} ==")
@@ -312,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python -m mir run",
-                                     description="整條流程：關鍵字、搜尋、擷取、日期檢查、篩選、摘要（會花錢）")
+                                     description="整條流程：關鍵字、搜尋、擷取、日期檢查、篩選、完整報告、摘要（會花錢）")
     parser.add_argument("--topics", help="主題 ID，用逗號分隔，例如 MT-02,CP-01；不填就用 3 個 P1 主題")
     parser.add_argument("--all-pending", action="store_true", help="也處理之前留下、還沒做完的報告")
     parser.add_argument("--summarize-min-relevance", choices=["高", "中"],
