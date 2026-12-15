@@ -6,6 +6,11 @@ relevance_levels (高 / 中) and that has no summary yet:
 1. Input: title, publisher, date, topics, and either the first max_input_chars
    of the full text or, for paid / blocked / failed pages, only the search
    snippet (summary_basis "snippet_only"). The stored full text is never cut.
+   A report whose PDF was saved (full report B, reports.report_text) is
+   summarized from the first max_report_chars of that text instead
+   (summary_basis "report_pdf"). If reading it is estimated to cost more than
+   max_cost_usd_per_report, the PDF is not sent: the summary is written from
+   the page as above and reports.report_error says why.
 2. Sonnet answers with structured outputs, validated by SummaryOutput
    (Pydantic). The system prompt (summarize_v1.md) is the same for every
    report and is prompt-cached.
@@ -52,10 +57,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK,
-                    INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity, new_run_id)
+from mir.db import (BASIS_FULL_TEXT, BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK,
+                    EXTRACT_OK, INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity,
+                    new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
-from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
+from mir.llm import PRICES, SONNET, LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import SummarizeSettings, load_summarize_settings
 
@@ -65,6 +71,8 @@ STEP_RUN = "summarize_run"         # one row per run
 
 SNIPPET_LABEL = "【僅依搜尋摘要】"
 SNIPPET_BASIS_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
+PDF_BASIS_LABEL = "完整報告 PDF 全文"
+PDF_NOT_READ = "沒有讀全文"          # end of the note in reports.report_error when the cost cap kept the PDF from the AI
 DATE_UNKNOWN_NOTE = "日期不明"
 MONTHLY_NO_REWRITE_NOTE = "已達本月 AI 花費上限，沒有重寫"
 EVENT_ID_PREFIX = "EV"
@@ -734,8 +742,45 @@ def report_input(r: Report, max_chars: int) -> tuple[str, str] | None:
     return None
 
 
+def report_pdf_text(r: Report) -> str | None:
+    """The text of the report's saved PDF, or None when there is none (an empty text does not count)."""
+    return r.report_text if r.report_text and r.report_text.strip() else None
+
+
+def saved_summary_input(r: Report, max_chars: int) -> tuple[str, str] | None:
+    """(basis, content) the SAVED summary of a report was written from: the part of the PDF text it read when
+    its basis is report_pdf, else what report_input gives. The number re-check (quality.py) and the English
+    version (summarize_en.py) read the same text as the Chinese summary did, also when a PDF arrived later."""
+    if r.summary_basis == BASIS_REPORT_PDF and report_pdf_text(r) is not None:
+        used = r.report_text_used_chars
+        return BASIS_REPORT_PDF, r.report_text[:used] if used else r.report_text
+    return report_input(r, max_chars)
+
+
+def estimate_input_cost_usd(chars: int, settings: SummarizeSettings) -> float:
+    """What sending this many characters to Sonnet costs as input (US$), before it is sent: characters over
+    chars_per_token tokens at the input price in llm.PRICES (per million tokens). An estimate, used only to
+    decide whether one long PDF is read at all."""
+    return chars / settings.chars_per_token * PRICES[SONNET][0] / 1_000_000
+
+
+def pdf_not_read_note(estimate: float, limit: float) -> str:
+    """The sentence stored in reports.report_error. Both amounts are written with as many decimals as it takes
+    for the first to read larger than the second."""
+    shown, cap = f"{estimate:.2f}", f"{limit:.2f}"
+    for digits in (2, 3, 4, 6, 8):
+        shown, cap = f"{estimate:.{digits}f}", f"{limit:.{digits}f}"
+        if float(shown) > float(cap):
+            break
+    return f"預估費用 US${shown} 超過單份上限 US${cap.rstrip('0').rstrip('.')}，{PDF_NOT_READ}"
+
+
 def build_user_prompt(r: Report, basis: str, content: str, version: str, max_chars: int) -> str:
-    if basis == BASIS_FULL_TEXT:
+    if basis == BASIS_REPORT_PDF:
+        full_len = len(r.report_text or "")
+        label = (f"{PDF_BASIS_LABEL}前 {len(content)} 字（全文共 {full_len} 字）" if full_len > len(content)
+                 else PDF_BASIS_LABEL)
+    elif basis == BASIS_FULL_TEXT:
         full_len = len(r.extracted_text or "")
         label = f"全文前 {max_chars} 字（全文共 {full_len} 字）" if full_len > max_chars else "全文"
     else:
@@ -780,6 +825,8 @@ class SummaryRow:
     final_summary: str | None = None
     reasons_rewritten: bool = False     # v3: a reasons-only rewrite was asked for
     reason_flag: str | None = None      # v3: banned phrase still there after the rewrite
+    used_chars: int | None = None       # basis report_pdf: characters of the PDF text that were sent
+    pdf_note: str | None = None         # the saved PDF was not sent to the AI (cost cap): why
 
     def add(self, result: LLMResult) -> None:
         self.attempts += 1
@@ -825,8 +872,10 @@ def select_for_summary(session: Session, levels: tuple[str, ...], ids: list[int]
 
 
 def _sample_key(r: Report) -> tuple:
-    """Full text before snippet only; then newest published first (unknown date last); then id."""
-    full = r.extract_status == EXTRACT_OK and bool(r.extracted_text and r.extracted_text.strip())
+    """Full text (of the page or of a saved PDF) before snippet only; then newest published first (unknown
+    date last); then id."""
+    full = (r.extract_status == EXTRACT_OK and bool(r.extracted_text and r.extracted_text.strip())
+            or report_pdf_text(r) is not None)
     published = r.published_at.toordinal() if r.published_at else 0
     return (0 if full else 1, -published, r.id)
 
@@ -906,6 +955,11 @@ def _save(engine, row: SummaryRow, version: str) -> None:
             INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
             cat.subcategory, cat.note)
         r.summary_basis = row.basis
+        r.report_text_used_chars = row.used_chars
+        if row.basis == BASIS_REPORT_PDF:
+            r.report_error = None          # the PDF was read: an earlier "not read" note no longer holds
+        elif row.pdf_note:
+            r.report_error = row.pdf_note
         r.summary_check = row.check
         r.summary_check_note = "；".join(row.problems) or None
         r.summary_prompt_version = version
@@ -986,7 +1040,17 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
         row = SummaryRow(report_id=r.id, title=r.title or "")
         summary.rows.append(row)
         try:
-            prepared = report_input(r, settings.max_input_chars)
+            prepared = None
+            pdf_text = report_pdf_text(r)
+            if pdf_text is not None:
+                sent = pdf_text[:settings.max_report_chars]
+                estimate = estimate_input_cost_usd(len(sent), settings)
+                if estimate > settings.max_cost_usd_per_report:     # too expensive: the page is summarized instead
+                    row.pdf_note = pdf_not_read_note(estimate, settings.max_cost_usd_per_report)
+                    echo(f"  [不讀全文] #{r.id} {row.pdf_note}")
+                else:
+                    prepared, row.used_chars = (BASIS_REPORT_PDF, sent), len(sent)
+            prepared = prepared or report_input(r, settings.max_input_chars)
             if prepared is None:
                 raise OutputError("沒有全文也沒有搜尋摘要，無法摘要")
             row.basis, content = prepared
@@ -1043,6 +1107,11 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
         row.category = sharepoint_category(main_topic_id(r), config, settings, competitor)
         row.final_summary = with_snippet_label(row.output.summary, row.basis)
         _save(engine, row, version)
+        if row.pdf_note:       # shown on the dashboard: the saved PDF was not read, the summary is from the page
+            log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0,
+                         reason=f"report_id={r.id} | basis={row.basis} | 已存的 PDF 沒有送給 AI，改用網頁內容摘要",
+                         error=row.pdf_note, engine=engine)
         cat = row.category
         log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                      result_count=1, kept_count=1,
@@ -1095,6 +1164,7 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
             if not r.internal_only:
                 r.library = None
             r.summary_basis = r.summary_check = r.summary_check_note = None
+            r.report_text_used_chars = None       # the saved PDF and its text stay; only "how much was read" goes
             r.summary_prompt_version = r.summarized_at = r.summary_error = None
             clear_english(r)
             count += 1
@@ -1106,9 +1176,11 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
 # ---------- command line ----------
 
 def print_summaries(s: SummarizeSummary) -> None:
-    basis_label = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要", None: "-"}
+    basis_label = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要", BASIS_REPORT_PDF: "完整報告 PDF", None: "-"}
     for row in s.rows:
         print(f"\n#{row.report_id}  {row.title[:80]}")
+        if row.pdf_note:
+            print(f"  注意：{row.pdf_note}")
         print(f"  依據：{basis_label[row.basis]}　呼叫 {row.attempts} 次　tokens：輸入 {row.input_tokens}"
               f"（快取讀 {row.cache_read_tokens}）、輸出 {row.output_tokens}　花費：US${row.cost_usd:.4f}")
         if row.error:
