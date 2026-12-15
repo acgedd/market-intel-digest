@@ -164,6 +164,11 @@ export function returnToNewsletter(reportId: number, signal?: AbortSignal): Prom
   return apiFetch(`/api/reports/${reportId}/newsletter-use`, { method: "PUT", json: { returned: true }, signal });
 }
 
+/** GET /api/reports/{id}/pdf: the saved PDF of a report, shown in the browser, or saved as a file with `download`. */
+export function reportPdfUrl(id: number, download = false): string {
+  return `/api/reports/${id}/pdf${download ? "?download=1" : ""}`;
+}
+
 export const DEFAULT_DOWNLOAD_NAME = "mir-export.zip";
 
 export interface DownloadResult {

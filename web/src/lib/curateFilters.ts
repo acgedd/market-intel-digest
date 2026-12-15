@@ -42,6 +42,12 @@ export const ACCESS_LABEL_KEYS: Record<string, MessageKey> = {
   unknown: "access.unknown",
 };
 
+/** Full report B: what the summary was written from. */
+export const SUMMARY_SOURCE_LABEL_KEYS: Record<string, MessageKey> = {
+  report_pdf: "summary_source.report_pdf",
+  web_intro: "summary_source.web_intro",
+};
+
 /** The filters only the curation page has. */
 export interface CurateExtras {
   /** null = all. */

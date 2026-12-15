@@ -6,6 +6,8 @@ export interface Me {
 }
 
 export type ContentType = "full_report" | "news" | "short_article";
+/** Full report B: what the saved summary was written from (the saved PDF, or only the web page of a Full Report). */
+export type SummarySource = "report_pdf" | "web_intro";
 export type ReportAccess = "free" | "form_required" | "paid" | "failed" | "unknown";
 
 export interface ReportListItem {
@@ -38,6 +40,9 @@ export interface ReportListItem {
   content_insufficient: boolean;
   status: string;
   newsletter_eligible: boolean;
+  /** Full report B. Older backends do not send them. */
+  has_pdf?: boolean;
+  summary_source?: SummarySource | null;
 }
 
 export interface ReportPage {
@@ -123,6 +128,16 @@ export interface ReportDetail extends ReportListItem {
   status_reason_params?: Record<string, unknown> | null;
   reader_reason_flag_code?: string | null;
   reader_reason_flag_params?: Record<string, unknown> | null;
+  /** Full report B: the saved PDF, why the access has its value, and why the full report was not got or read. */
+  pdf_pages?: number | null;
+  pdf_bytes?: number | null;
+  pdf_source?: string | null;
+  pdf_url?: string | null;
+  access_evidence?: string | null;
+  report_error?: string | null;
+  /** The summary was written from the first `report_text_used_chars` characters only. */
+  report_text_cut?: boolean;
+  report_text_used_chars?: number | null;
 }
 
 export interface EnglishVersion {
