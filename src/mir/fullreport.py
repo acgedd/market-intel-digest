@@ -86,6 +86,7 @@ WHY_TIMEOUT = "逾時"
 WHY_INTERNAL = "內部位址"
 WHY_NO_TEXT = "沒有可讀文字"
 WHY_WRITE = "寫入失敗"
+WHY_STORE = "結果無法寫入資料庫"
 WHY_NETWORK = "連線失敗"
 WHY_SCHEME = "不是 http 或 https 連結"
 WHY_REDIRECTS = "轉址太多次"
@@ -243,6 +244,12 @@ def _write_pdf(body: bytes, sha256: str) -> bool:
     return True
 
 
+def storable(text: str) -> str:
+    """Text as the database can hold it. What a PDF parser returns may hold NUL characters and halves of
+    surrogate pairs, which SQLite (UTF-8) refuses: NUL is dropped, what cannot be UTF-8 becomes "?"."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _check_and_save(search: _Search, body: bytes, final_url: str) -> None:
     """Parse a downloaded PDF and, if it passes, save it (search.pdf). Otherwise one more failure."""
     extract_settings: ExtractSettings = search.fetcher.settings
@@ -250,7 +257,7 @@ def _check_and_save(search: _Search, body: bytes, final_url: str) -> None:
     if outcome.status != EXTRACT_OK:
         search.failures.append(f"{_pdf_problem(outcome.reason)}：{_shown(final_url)}")
         return
-    text = outcome.text or ""
+    text = storable(outcome.text or "")
     if len(text) < search.settings.min_pdf_text_chars:
         search.failures.append(f"{WHY_NO_TEXT}（只有 {len(text)} 字，可能是掃描檔或封面）：{_shown(final_url)}")
         return
@@ -462,7 +469,17 @@ def run_fullreport(*, engine=None, settings: FullReportSettings | None = None,
             except Exception as exc:  # noqa: BLE001 - one report never stops the run; written as failed below
                 message = redact(f"{type(exc).__name__}: {exc}")
                 result = Result(ACCESS_FAILED, EVIDENCE_FAILED + message[:200], error=message)
-            access, kept = _store(engine, report_id, result)
+            try:
+                access, kept = _store(engine, report_id, result)
+            except Exception as exc:  # noqa: BLE001 - a result that cannot be written is one failed report too
+                # only the first line of the error: the rest of a database error repeats the values it was given
+                first_line = (storable(str(exc)).strip().splitlines() or [""])[0]
+                message = redact(f"{WHY_STORE}（{type(exc).__name__}: {first_line[:200]}）")
+                result = Result(ACCESS_FAILED, EVIDENCE_FAILED + message, error=message)
+                try:
+                    access, kept = _store(engine, report_id, result)
+                except Exception:  # noqa: BLE001 - the database refuses this report: logged below, the run goes on
+                    access, kept = ACCESS_FAILED, False
             summary.counts[access] += 1
             summary.report_ids.append(report_id)
             if result.pdf and result.pdf.written:
