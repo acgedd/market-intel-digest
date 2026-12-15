@@ -33,23 +33,26 @@ class EnglishBody(BaseModel):
 
 
 def _settings(app: FastAPI) -> tuple:
-    """(English settings, max input characters). Read on use, so a broken file stops only this button;
-    the error goes to the server log and activity_log (the app's error handler) and answers 500."""
+    """(English settings, max input characters, summary settings). Read on use, so a broken file stops only
+    this button; the error goes to the server log and activity_log (the app's error handler) and answers 500."""
     if getattr(app.state, "english_settings", None) is None:
         app.state.english_settings = load_english_settings()
         app.state.summarize_input_chars = load_summarize_settings().max_input_chars
-    return app.state.english_settings, app.state.summarize_input_chars
+    if getattr(app.state, "summarize_settings", None) is None:     # the cost cap of one report read from a PDF
+        app.state.summarize_settings = load_summarize_settings()
+    return app.state.english_settings, app.state.summarize_input_chars, app.state.summarize_settings
 
 
 def write_english(report_id: ReportId, body: EnglishBody, request: Request) -> dict:
     """產生英文版（第一次會呼叫 AI；之後回傳已存的）."""
     app = request.app
-    settings, max_chars = _settings(app)
+    settings, max_chars, summarize_settings = _settings(app)
     try:
         result = summarize_en.write_english(
             report_id, settings=settings, max_input_chars=max_chars, engine=app.state.engine,
             write_engine=app.state.write_engine, write_session=lambda: write_session(app.state.write_engine),
             by=request.state.session.username, client=getattr(app.state, "llm_client", None),
+            summarize_settings=summarize_settings,
             now=lambda: datetime.fromtimestamp(app.state.clock(), UTC))
     except summarize_en.EnglishError as exc:
         raise ApiError(exc.status, str(exc), code=exc.code, params=exc.params) from None
@@ -63,6 +66,7 @@ def write_english(report_id: ReportId, body: EnglishBody, request: Request) -> d
 def register(app: FastAPI) -> None:
     app.state.english_settings = None          # read on first use (tests may set their own)
     app.state.summarize_input_chars = None
+    app.state.summarize_settings = None
     app.state.llm_client = None                # tests swap in a fake client
     write = [Depends(require_session), Depends(require_same_origin), Depends(require_json)]
     app.add_api_route("/api/reports/{report_id}/english", write_english, methods=["PUT"],
