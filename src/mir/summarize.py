@@ -764,6 +764,22 @@ def estimate_input_cost_usd(chars: int, settings: SummarizeSettings) -> float:
     return chars / settings.chars_per_token * PRICES[SONNET][0] / 1_000_000
 
 
+OTHER_TOKENS_PER_CHAR = 1.5     # tokens counted for one character that is not ASCII (Chinese, Japanese, symbols)
+
+
+def estimate_text_cost_usd(text: str, settings: SummarizeSettings) -> float:
+    """The estimate the cost cap of one report decides with: like estimate_input_cost_usd, but it looks at the
+    text. chars_per_token holds for English; a character that is not ASCII is about one token or more, so each
+    is counted as OTHER_TOKENS_PER_CHAR tokens (never less than the plain formula gives it). Without this a long
+    Chinese PDF would be estimated at a fraction of its cost and the cap would never stop it.
+    The amount is for ONE read of the text: a rewrite after a failed check sends the text again, so one report
+    can cost about twice the estimate (the cap of the whole run and the monthly cap still count every call)."""
+    ascii_chars = len(text.encode("ascii", "ignore"))
+    per_char = 1 / settings.chars_per_token
+    tokens = ascii_chars * per_char + (len(text) - ascii_chars) * max(OTHER_TOKENS_PER_CHAR, per_char)
+    return max(tokens * PRICES[SONNET][0] / 1_000_000, estimate_input_cost_usd(len(text), settings))
+
+
 def pdf_not_read_note(estimate: float, limit: float) -> str:
     """The sentence stored in reports.report_error. Both amounts are written with as many decimals as it takes
     for the first to read larger than the second."""
@@ -1044,7 +1060,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             pdf_text = report_pdf_text(r)
             if pdf_text is not None:
                 sent = pdf_text[:settings.max_report_chars]
-                estimate = estimate_input_cost_usd(len(sent), settings)
+                estimate = estimate_text_cost_usd(sent, settings)
                 if estimate > settings.max_cost_usd_per_report:     # too expensive: the page is summarized instead
                     row.pdf_note = pdf_not_read_note(estimate, settings.max_cost_usd_per_report)
                     echo(f"  [不讀全文] #{r.id} {row.pdf_note}")
