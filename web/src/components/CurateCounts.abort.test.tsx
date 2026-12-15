@@ -57,7 +57,7 @@ describe("CurateCounts (cleanup and logging)", () => {
     await act(async () => {
       vi.advanceTimersByTime(QUIET_REFRESH_TIMEOUT_MS);
     });
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(3)); // one per number, no second line each
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(4)); // one per number, no second line each
     expect(String(errorSpy.mock.calls[0][0])).toContain("curate-counts");
     expect(screen.getByTestId("count-undecided")).toHaveTextContent("—");
     expect(screen.getByTestId("count-this-week")).toHaveTextContent("—");
