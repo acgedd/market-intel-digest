@@ -26,6 +26,13 @@
                                                   `pdf_dir` of `create` (default: the environment's MIR_PDF_DIR)
   python tests/e2e_seed.py remove-full-report-b-rows --db P --after-activity N [--pdf-dir D]
                                                   take those two reports, what was saved about them and the PDF away again
+  python tests/e2e_seed.py add-full-report-c-rows --db P
+                                                  full report part C: add three Full Reports that ask for personal data
+                                                  and have no PDF yet (121 and 123 with recognized form fields, 122
+                                                  without); prints JSON
+  python tests/e2e_seed.py remove-full-report-c-rows --db P --after-activity N [--pdf-dir D]
+                                                  take those three reports and what was saved about them away again,
+                                                  and the PDFs that were uploaded to them (D/<sha256>.pdf)
 
 Never touches the real mir.db, anything under data/, or data/backups/: only files inside a
 fresh mir-e2e-* folder in the system temp folder are accepted.
@@ -685,6 +692,81 @@ def remove_full_report_b_rows(path: str, after_activity: int, pdf_dir: str | Non
     return removed
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Full report part C fixtures (web/e2e/full-report-c.spec.ts, docs/features/full_report.feature FG-02 to FG-12, FG-15)
+# ---------------------------------------------------------------------------------------------------------------
+# Three Full Reports that ask for personal data (access form_required) and have no PDF: they are "waiting for
+# download". All 高, so the default view and the 待下載 count show them. Like parts A and B, the spec adds them before
+# its tests and takes them away again after, so the counts and the order the other specs check never see them.
+#   121: the form's fields were recognized (the spec uploads a PDF to this one).
+#   122: the form is loaded by a script, no field was recognized (the spec tries a refused upload on this one).
+#   123: fields recognized (the spec marks this one 不下載 and takes it back).
+FG_FORM_FIELDS = ["First Name", "Last Name", "Work Email", "Company"]
+FG_ROWS = (
+    (121, "E2E FG 121 需填資料的完整報告甲", FG_FORM_FIELDS),
+    (122, "E2E FG 122 需填資料的完整報告乙", []),
+    (123, "E2E FG 123 需填資料的完整報告丙", FG_FORM_FIELDS[2:]),
+)
+FG_IDS = [rid for rid, *_ in FG_ROWS]
+FG_EVIDENCE = "表單服務 HubSpot；按鈕「Get Your Copy Now」"
+
+
+def fg_form_page(rid: int) -> str:
+    return f"https://fg-example.com/reports/{rid}/get-your-copy"
+
+
+def add_full_report_c_rows(path: str) -> dict:
+    target = Path(path)
+    _refuse_if_protected(target)
+    if not target.is_file():
+        raise SystemExit(f"找不到測試資料庫：{target}")
+    found = datetime(2026, 12, 9, 9, 0)
+    engine = db.get_engine(f"sqlite:///{target.resolve().as_posix()}")
+    with Session(engine) as session, session.begin():
+        for index, (rid, title, fields) in enumerate(FG_ROWS):
+            when = found + timedelta(hours=index)
+            session.add(db.Report(
+                id=rid, url=f"https://fg-example.com/e2e/{rid}", title=title, source_domain="fg-example.com",
+                publisher="FG Example Research", keyword_id="MT-08", topic_ids="MT-08", relevance_level="高",
+                category="Market Trend", primary_reader="PM", library="Public source", status="summarized",
+                summary=f"{title}：網頁介紹提到工廠網路升級的需求持續增加，完整內容要填表單才能下載。",
+                summary_basis="full_text", summary_check="ok", extract_status="ok", filter_basis="full_text",
+                extracted_text="工廠網路升級的需求持續增加。完整內容請填寫表單後下載。Get Your Copy Now",
+                published_at=date(2026, 11, 28), created_at=when, updated_at=when,
+                summarized_at=when + timedelta(minutes=5),
+                content_type="full_report", report_access="form_required", access_evidence=FG_EVIDENCE,
+                report_links="[]", form_page_url=fg_form_page(rid),
+                form_fields=json.dumps({"signals": ["HubSpot"], "fields": fields, "cta": ["Get Your Copy Now"]},
+                                       ensure_ascii=False)))
+    engine.dispose()
+    return {"ids": FG_IDS, "titles": {str(rid): title for rid, title, _ in FG_ROWS},
+            "form_pages": {str(rid): fg_form_page(rid) for rid in FG_IDS},
+            "form_fields": {str(rid): fields for rid, _, fields in FG_ROWS}}
+
+
+def remove_full_report_c_rows(path: str, after_activity: int, pdf_dir: str | None = None) -> int:
+    """Take away the three reports of add_full_report_c_rows, every row that points at them, the activity rows newer
+    than `after_activity`, and the PDFs the spec uploaded to them. Returns the number of reports removed."""
+    target = Path(path)
+    _refuse_if_protected(target)
+    folder = _e2e_pdf_dir(target, pdf_dir)
+    hashes: list[str] = []
+    con = sqlite3.connect(target, timeout=30)
+    try:
+        if "pdf_sha256" in [row[1] for row in con.execute("PRAGMA table_info(reports)")]:
+            marks = ",".join("?" * len(FG_IDS))
+            hashes = [row[0] for row in con.execute(
+                f"SELECT pdf_sha256 FROM reports WHERE id IN ({marks}) AND pdf_sha256 IS NOT NULL", FG_IDS)]
+    finally:
+        con.close()
+    removed = _remove_reports(path, FG_IDS, after_activity)
+    for sha256 in hashes:
+        # only a file name made of a sha256, inside the run's own pdfs folder
+        if len(sha256) == 64 and all(c in "0123456789abcdef" for c in sha256):
+            (folder / f"{sha256}.pdf").unlink(missing_ok=True)
+    return removed
+
+
 def cleanup(folder: str) -> None:
     path = Path(folder).resolve()
     if not path.name.startswith(PREFIX) or path.parent != _temp_base():
@@ -726,6 +808,12 @@ def main() -> int:
     remove_fp.add_argument("--db", required=True)
     remove_fp.add_argument("--pdf-dir")
     remove_fp.add_argument("--after-activity", type=int, required=True)
+    add_fg = sub.add_parser("add-full-report-c-rows")
+    add_fg.add_argument("--db", required=True)
+    remove_fg = sub.add_parser("remove-full-report-c-rows")
+    remove_fg.add_argument("--db", required=True)
+    remove_fg.add_argument("--pdf-dir")
+    remove_fg.add_argument("--after-activity", type=int, required=True)
     args = parser.parse_args()
     if args.command == "create":
         print(json.dumps(create(), ensure_ascii=False))
@@ -747,6 +835,10 @@ def main() -> int:
         print(json.dumps(add_full_report_b_rows(args.db, args.pdf_dir), ensure_ascii=False))
     elif args.command == "remove-full-report-b-rows":
         print(remove_full_report_b_rows(args.db, args.after_activity, args.pdf_dir))
+    elif args.command == "add-full-report-c-rows":
+        print(json.dumps(add_full_report_c_rows(args.db), ensure_ascii=False))
+    elif args.command == "remove-full-report-c-rows":
+        print(remove_full_report_c_rows(args.db, args.after_activity, args.pdf_dir))
     else:
         cleanup(args.dir)
     return 0

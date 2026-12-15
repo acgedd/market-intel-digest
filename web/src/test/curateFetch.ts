@@ -28,11 +28,12 @@ const NO_COUNTS: FakeHandler = () => json(200, curationPage([], 0));
 
 /**
  * A count handler with fixed numbers: `decision=undecided` gets `undecided`, `decision=adopted` gets `adopted`,
- * everything else gets `thisWeek`.
+ * `download=pending` gets `download` (full report part C: 待下載), everything else gets `thisWeek`.
  */
-export function fixedCounts(undecided: number, thisWeek: number, adopted = 0): FakeHandler {
+export function fixedCounts(undecided: number, thisWeek: number, adopted = 0, download = 0): FakeHandler {
   return (url) => {
     const decision = url.searchParams.get("decision");
+    if (url.searchParams.get("download") === "pending") return json(200, curationPage([], download));
     return json(200, curationPage([], decision === "undecided" ? undecided : decision === "adopted" ? adopted : thisWeek));
   };
 }
