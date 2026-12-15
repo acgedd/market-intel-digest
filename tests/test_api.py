@@ -33,7 +33,7 @@ WRITE_ROUTES = {("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
                 ("PUT", "/api/reports/{report_id}/newsletter-use"),
                 ("PUT", "/api/newsletter/{reader_key}/generate"), ("PUT", "/api/newsletter/{reader_key}"),
                 ("PUT", "/api/settings"), ("PUT", "/api/settings/run-now"),
-                ("POST", "/api/uploads")}
+                ("POST", "/api/uploads"), ("POST", "/api/reports/{report_id}/report-pdf")}
 
 TEST_USER = "client"
 TEST_PASSWORD = "correct-horse-battery-staple"
@@ -682,7 +682,8 @@ def test_docs_can_be_switched_off(mir_db, tmp_path, clock, sleeps):
 
 
 def test_only_known_routes_write(app):
-    """27. Login, logout, the s21 curation writes, the English summary, the s22 newsletter, the s23 settings and the s20 upload; any other write route fails here."""
+    """27. Login, logout, the s21 curation writes, the English summary, the s22 newsletter, the s23 settings, the s20
+    upload and the PDF upload to an existing report (full report C); any other write route fails here."""
     writes = {(m, p) for m, p in get_routes(app) if m not in ("GET", "HEAD")}
     assert writes == WRITE_ROUTES
 
@@ -1868,5 +1869,6 @@ def test_unprotected_routes_are_exactly_known(app, client):
                           "/api/activity/runs", "/api/activity/stream", "/api/auth/me", "/docs", "/openapi.json",
                           "/api/reports/{report_id}/decision", "/api/reports/{report_id}/curation",
                           "/api/reports/{report_id}/classification", "/api/curation/reports",
-                          "/api/curation/export", "/api/reports/{report_id}/pdf"}
+                          "/api/curation/export", "/api/reports/{report_id}/pdf",
+                          "/api/reports/{report_id}/report-pdf"}
     assert expected_protected <= {p for _m, p in get_routes(app)}

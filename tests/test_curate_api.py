@@ -472,7 +472,7 @@ def test_decision_adopt_reject_undecided(client, mir_db, account):
             "library": {"value": "Public source", "auto": "Public source", "user": None},
             "category": {"value": "Market Trend", "auto": "Market Trend", "user": None},
             "content_type": {"value": None, "auto": None, "user": None},
-            "report_access": {"value": None, "auto": None, "user": None},
+            "report_access": {"value": None, "auto": None, "user": None}, "skip_download": False,
             "subcategory_auto": "IT/OT Convergence", "internal_only": False}
         assert client.get(HISTORY_URL.format(1)).json()["curation"] == state
     assert report_rows(mir_db) == reports_before
@@ -487,7 +487,7 @@ def test_state_before_any_decision(client):
         "library": {"value": None, "auto": None, "user": None},
         "category": {"value": None, "auto": None, "user": None},
         "content_type": {"value": None, "auto": None, "user": None},
-        "report_access": {"value": None, "auto": None, "user": None},
+        "report_access": {"value": None, "auto": None, "user": None}, "skip_download": False,
         "subcategory_auto": None, "internal_only": False, "updated_at": None}}
 
 
@@ -522,6 +522,10 @@ ID_ROUTES = [("GET", "/api/reports/{report_id}"),
              ("PUT", "/api/reports/{report_id}/newsletter-use")]
 ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}, "english": {},
              "newsletter-use": {"returned": True}}
+# routes with an id whose answers differ from the ones above (a file, a multipart body): their bound tests are in
+# test_full_report_b_api.py (the saved PDF) and test_full_report_c_upload.py (the PDF upload to a report)
+ID_ROUTES_TESTED_ELSEWHERE = [("GET", "/api/reports/{report_id}/pdf"),
+                              ("POST", "/api/reports/{report_id}/report-pdf")]
 
 
 def call_with_id(client, method: str, path: str, rid):
@@ -532,14 +536,15 @@ def call_with_id(client, method: str, path: str, rid):
 
 
 def test_every_api_route_with_an_id_in_its_path_is_listed(client):
-    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it.
+    """A new route with an id has to be added to ID_ROUTES, so the bound tests cover it (or, when its answers
+    are of another kind, to ID_ROUTES_TESTED_ELSEWHERE with bound tests of its own).
     The newsletter routes take a reader key (sales, rd, pm, ceo), not a number; they are tested in
     test_newsletter_api.py (unknown key -> 404)."""
     found = {(method, route.path) for route in client.app.routes
              if getattr(route, "path", "").startswith("/api/") and "{" in route.path
              and "{reader_key}" not in route.path
-             for method in route.methods}
-    assert found == set(ID_ROUTES)
+             for method in route.methods if method != "HEAD"}
+    assert found == set(ID_ROUTES) | set(ID_ROUTES_TESTED_ELSEWHERE)
 
 
 # every other input named like an id; the number ones have their bound tests in test_api.py
@@ -563,7 +568,7 @@ def test_every_input_named_like_an_id_is_listed(client):
              for route in client.app.routes
              if getattr(route, "path", "").startswith("/api/") and hasattr(route, "dependant")
              for where, name in inputs(route.dependant) if name == "id" or name.endswith("_id")}
-    path_ids = {(path, "path", "report_id") for _method, path in ID_ROUTES}
+    path_ids = {(path, "path", "report_id") for _method, path in ID_ROUTES + ID_ROUTES_TESTED_ELSEWHERE}
     assert found == path_ids | OTHER_NUMBER_IDS | TEXT_IDS
 
 
