@@ -28,6 +28,7 @@ const TEXT = {
   run_started: ["toast.run_started", "toast.run_started_n"],
   upload_started: ["toast.upload_started", "toast.upload_started_n"],
   english_ready: ["toast.english_ready", "toast.english_ready_n"],
+  report_pdf_uploaded: ["toast.report_pdf_uploaded", "toast.report_pdf_uploaded_n"],
   signed_in: ["toast.signed_in", "toast.signed_in_n"],
   signed_out: ["toast.signed_out", "toast.signed_out_n"],
   language: ["toast.language", "toast.language_n"],

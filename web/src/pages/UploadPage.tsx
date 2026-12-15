@@ -6,6 +6,7 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { backendText, translate, useLang, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
 import { withTimeout } from "../lib/timeout";
+import { MAX_UPLOAD_BYTES } from "../lib/uploadLimit";
 import { useToasts } from "../lib/toasts";
 import { ALERT_DANGER, BTN_STRONG, CARD, FADE_IN, INPUT, LINK } from "../lib/ui";
 
@@ -13,8 +14,8 @@ import { ALERT_DANGER, BTN_STRONG, CARD, FADE_IN, INPUT, LINK } from "../lib/ui"
 export const UPLOAD_TIMEOUT_MS = 120_000;
 const POLL_MS = 5_000;
 const FILE_TYPES = ".pdf,.pptx,.docx,.xlsx";
-/** Same limit as the server (75 MiB). A bigger file is refused here before anything is sent. */
-export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;
+// Same limit as the server (75 MiB). A bigger file is refused here before anything is sent.
+export { MAX_UPLOAD_BYTES };
 const ALLOWED_EXTENSIONS = ["pdf", "pptx", "docx", "xlsx"];
 const OLD_FORMATS: Record<string, string> = { doc: "docx", ppt: "pptx", xls: "xlsx" };
 const MACRO_FORMATS = ["docm", "pptm", "xlsm"];

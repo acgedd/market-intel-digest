@@ -1,6 +1,6 @@
 /**
  * Filters of the 挑選與歸類 page (/curate): the base filters (reportFilters.ts, unchanged; the old 「最近的報告」 page used only these)
- * plus `decision`, `library`, `contentType` and `access`. URL and API query reuse the base functions, so the shared
+ * plus `decision`, `library`, `contentType`, `access` and `download`. URL and API query reuse the base functions, so the shared
  * parts cannot drift apart. Values that do not look right are ignored.
  */
 
@@ -58,11 +58,13 @@ export interface CurateExtras {
   contentType: ContentType | "none" | null;
   /** null = all. Matches the effective access (only a Full Report has one). */
   access: ReportAccess | null;
+  /** Full report C. "pending" = only the reports waiting for the client to download their PDF (待下載); null = all. */
+  download: "pending" | null;
 }
 
 export type CurateFilters = ReportFilters & CurateExtras;
 
-export const DEFAULT_CURATE_FILTERS: CurateFilters = { ...DEFAULT_FILTERS, decision: null, library: null, contentType: null, access: null };
+export const DEFAULT_CURATE_FILTERS: CurateFilters = { ...DEFAULT_FILTERS, decision: null, library: null, contentType: null, access: null, download: null };
 
 function oneOf<T extends string>(list: readonly T[], v: string | null): T | null {
   return v !== null && (list as readonly string[]).includes(v) ? (v as T) : null;
@@ -75,6 +77,7 @@ export function parseCurateFilters(sp: URLSearchParams): CurateFilters {
     library: oneOf(LIBRARIES, sp.get("library")),
     contentType: oneOf(CONTENT_TYPE_FILTERS, sp.get("content_type")),
     access: oneOf(ACCESS_VALUES, sp.get("access")),
+    download: sp.get("download") === "pending" ? "pending" : null,
   };
 }
 
@@ -85,6 +88,7 @@ export function toCurateSearchParams(f: CurateFilters): URLSearchParams {
   if (f.library) sp.set("library", f.library);
   if (f.contentType) sp.set("content_type", f.contentType);
   if (f.access) sp.set("access", f.access);
+  if (f.download) sp.set("download", f.download);
   return sp;
 }
 
@@ -95,6 +99,7 @@ export function toCurateApiQuery(f: CurateFilters): string {
   if (f.library) q.set("library", f.library);
   if (f.contentType) q.set("content_type", f.contentType);
   if (f.access) q.set("access", f.access);
+  if (f.download) q.set("download", f.download);
   return q.toString();
 }
 

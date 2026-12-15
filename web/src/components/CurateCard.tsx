@@ -52,6 +52,11 @@ export function CurateCard({
   const type = item.curation.content_type?.value ?? null;
   const access = item.curation.report_access?.value ?? null;
   const sourceKey = item.summary_source ? SUMMARY_SOURCE_LABEL_KEYS[item.summary_source] : undefined;
+  // Full report C. 不下載 follows the saved state at once; 待下載 comes from the server and is dropped as soon as the
+  // saved state says the report cannot be waiting (marked 不下載, another type or access). Taking 不下載 back shows it again.
+  const skipped = item.curation.skip_download ?? item.skip_download ?? false;
+  const canWait = type === "full_report" && access === "form_required" && !item.has_pdf;
+  const waiting = canWait && !skipped && (item.download_pending === true || item.skip_download === true);
   const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
   // The fade-in is on a wrapper, so the card's own FADED opacity (a class) is never overridden by an inline style.
   // Only when the card first appears: a quiet refresh keeps the same keys and does not replay it.
@@ -106,6 +111,16 @@ export function CurateCard({
               {t(ACCESS_LABEL_KEYS[access])}
             </span>
           )}
+          {waiting && (
+            <span data-testid="download-pending-chip" className={`rounded px-1.5 py-0.5 text-xs ${CHIP_WARN}`}>
+              {t("curate.download_pending")}
+            </span>
+          )}
+          {canWait && skipped && (
+            <span data-testid="skip-download-chip" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+              {t("curate.download_skipped")}
+            </span>
+          )}
           {sourceKey && (
             <span
               data-testid="summary-source-chip"
@@ -137,6 +152,7 @@ export function CurateCard({
             reportId={item.id}
             curation={item.curation}
             reportStatus={item.status}
+            hasPdf={item.has_pdf === true}
             compact
             onSaved={(c) => onSaved(item.id, c)}
             onLateSaved={onLateSaved}

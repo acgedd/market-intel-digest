@@ -3,6 +3,7 @@ import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Badges, RelevanceTag } from "../components/Badges";
 import { CurationPanel } from "../components/CurationPanel";
 import { Highlight } from "../components/Highlight";
+import { ReportPdfUpload } from "../components/ReportPdfUpload";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
 import { ApiError, apiFetch, isAbort, reportPdfUrl } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
@@ -20,8 +21,9 @@ import {
 import { formatDate, formatDateTime, formatInt } from "../lib/format";
 import { translate, useT, type TFunction } from "../lib/i18n";
 import { safeExternalUrl } from "../lib/safeUrl";
+import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import { useToasts } from "../lib/toasts";
-import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, FADE_IN, LINK, SEG_ON } from "../lib/ui";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, CHIP, FADE_IN, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
@@ -30,6 +32,9 @@ type DetailState =
   | { status: "ok"; data: ReportDetail }
   | { status: "missing" }
   | { status: "error"; message: string };
+
+/** While the PDF the client uploaded is being read, the report is read again this often (full report C). */
+const UPLOAD_POLL_MS = 5_000;
 
 /** Where "back" goes: the Review & Classify list the user came from (with its filters), else /curate. */
 export function backTarget(state: unknown): string {
@@ -47,8 +52,15 @@ export default function ReportDetailPage() {
   const validId = /^\d{1,9}$/.test(id);
   const [state, setState] = useState<DetailState>(validId ? { status: "loading" } : { status: "missing" });
   const [reload, setReload] = useState(0);
+  const toasts = useToasts();
+  // full report C: following the PDF the client uploaded (see the second effect)
+  const [pollRound, setPollRound] = useState(0);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [uploadDone, setUploadDone] = useState(0);
 
   useEffect(() => {
+    setPollError(null);
+    setUploadDone(0);
     if (!validId) {
       setState({ status: "missing" });
       return;
@@ -65,6 +77,52 @@ export default function ReportDetailPage() {
       });
     return () => ac.abort();
   }, [id, validId, reload]);
+
+  // While the uploaded PDF is being read: read the report again every 5 seconds, quietly (the page stays as it is),
+  // until the status changes. A reading that fails is shown and tried again. Leaving the page stops it.
+  const processing = state.status === "ok" && state.data.report_upload_status === "processing";
+  useEffect(() => {
+    if (!processing) return;
+    let current = true;
+    const leaving = new AbortController();
+    const timer = setTimeout(() => {
+      withTimeout(
+        (timeoutSignal) => {
+          // one signal for apiFetch that fires on the timeout and on cleanup
+          const both = new AbortController();
+          const stop = () => both.abort(new DOMException("report reading stopped", "AbortError"));
+          leaving.signal.addEventListener("abort", stop);
+          timeoutSignal.addEventListener("abort", stop);
+          return apiFetch<ReportDetail>(`/api/reports/${id}`, { signal: both.signal });
+        },
+        QUIET_REFRESH_TIMEOUT_MS,
+        "report-pdf",
+      )
+        .then((data) => {
+          if (!current) return;
+          setPollError(null);
+          setState((s) => (s.status === "ok" && s.data.id === data.id ? { status: "ok", data } : s));
+          if (data.report_upload_status === "processing") setPollRound((n) => n + 1);
+          else if (data.report_upload_status === "done") {
+            // the reading finished while the page was open: the check in the upload block and the toast
+            setUploadDone((n) => n + 1);
+            toasts.success("report_pdf_uploaded");
+          }
+        })
+        .catch((err) => {
+          if (!current) return; // the page was left
+          if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
+          console.error("[report-pdf]", id, "could not read the processing status", err);
+          setPollError(err instanceof ApiError ? err.message : translate("curate.unexpected"));
+          setPollRound((n) => n + 1);
+        });
+    }, UPLOAD_POLL_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      leaving.abort();
+    };
+  }, [processing, pollRound, id, toasts]);
 
   return (
     <section className="max-w-5xl">
@@ -85,6 +143,17 @@ export default function ReportDetailPage() {
           <Detail
             key={state.data.id}
             r={state.data}
+            uploadDone={uploadDone}
+            pollError={pollError}
+            onUploadAccepted={(reportId) => {
+              setPollError(null);
+              // the server took the PDF and reads it now; the summary on screen stays until the reading is done
+              setState((s) =>
+                s.status === "ok" && s.data.id === reportId
+                  ? { status: "ok", data: { ...s.data, report_upload_status: "processing", report_upload_error: null } }
+                  : s,
+              );
+            }}
             onEnglish={(reportId, english) =>
               // only for the report still on screen (the user may have moved on while it was written)
               setState((s) =>
@@ -230,7 +299,40 @@ function SavedPdf({ id, pages }: { id: number; pages: number | null }) {
 
 type OnEnglish = (reportId: number, english: EnglishVersion) => void;
 
-function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
+/** Full report C: the report asks for personal data. The system only says so; the client fills in the form on the application page. */
+function PersonalData({ formPageUrl, fields }: { formPageUrl: string | null; fields: string[] }) {
+  const t = useT();
+  const formPage = safeExternalUrl(formPageUrl);
+  return (
+    <section data-testid="personal-data" className="mt-3 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+      <p>{t("detail.personal_data_notice")}</p>
+      <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+        {formPage && (
+          <a data-testid="form-page-link" href={formPage} target="_blank" rel="noopener noreferrer" className={LINK}>
+            {t("detail.form_page")}
+          </a>
+        )}
+        <span data-testid="form-fields" className="min-w-0 break-words text-fg-sub">
+          {fields.length > 0 ? t("detail.form_fields", { fields: fields.join(t("detail.form_fields_sep")) }) : t("detail.form_fields_none")}
+        </span>
+      </p>
+    </section>
+  );
+}
+
+function Detail({
+  r,
+  onEnglish,
+  uploadDone,
+  pollError,
+  onUploadAccepted,
+}: {
+  r: ReportDetail;
+  onEnglish: OnEnglish;
+  uploadDone: number;
+  pollError: string | null;
+  onUploadAccepted: (reportId: number) => void;
+}) {
   const t = useT();
   const labels = useValueLabels();
   const showFinal = r.final_url && r.final_url !== r.url;
@@ -241,6 +343,7 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   // full report B: what the summary was written from (nothing for News, Short Article or no summary yet)
   const sourceKey = r.summary_source ? SUMMARY_SOURCE_LABEL_KEYS[r.summary_source] : undefined;
   const sourceCut = r.summary_source === "report_pdf" && r.report_text_cut === true && typeof r.report_text_used_chars === "number";
+  const isFullReport = r.content_type === "full_report";
   // kept here, not in EnglishView: switching to 中文 and back must not forget a request in progress
   const [write, setWrite] = useState<WriteState>({ status: "idle" });
   const location = useLocation();
@@ -260,6 +363,11 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <RelevanceTag level={r.relevance_level} />
         <Badges badges={[...reportBadges(r), ...uploadBadges(r, { internalLabel: true })]} />
+        {r.registration_obtained === true && (
+          <span data-testid="registration-chip" className={`rounded px-1.5 py-0.5 text-xs ${CHIP}`}>
+            {t("detail.registration")}
+          </span>
+        )}
       </div>
       <dl className="mt-4 rounded-xl border border-line bg-surface px-4 py-2">
         {isUpload ? (
@@ -321,14 +429,31 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
         )}
       </dl>
 
+      {isFullReport && r.report_access === "form_required" && (
+        <PersonalData formPageUrl={r.form_page_url ?? null} fields={Array.isArray(r.form_fields) ? r.form_fields.filter((f) => typeof f === "string") : []} />
+      )}
       {r.report_error && (
         <p data-testid="report-error" className={`${ALERT_WARN} mt-3 break-words`}>
           {t("detail.report_error", { reason: r.report_error })}
         </p>
       )}
       {r.has_pdf && <SavedPdf id={r.id} pages={r.pdf_pages ?? null} />}
+      {isFullReport && !isUpload && (
+        <ReportPdfUpload
+          reportId={r.id}
+          status={r.report_upload_status ?? null}
+          failure={r.report_upload_error ?? null}
+          doneSignal={uploadDone}
+          onAccepted={onUploadAccepted}
+        />
+      )}
+      {pollError && (
+        <p role="status" data-testid="report-pdf-poll-error" className={`${ALERT_WARN} mt-3 break-words`}>
+          {t("detail.upload_pdf_poll_failed", { reason: pollError })}
+        </p>
+      )}
 
-      <CurationPanel reportId={r.id} reportStatus={r.status} />
+      <CurationPanel reportId={r.id} reportStatus={r.status} hasPdf={r.has_pdf === true} />
 
       <SummaryLanguageSwitch english={english} onChange={setLanguage} />
       {english ? (
