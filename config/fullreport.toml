@@ -1,0 +1,25 @@
+# Full report settings: finding and keeping the free PDF of a report. The client may edit this file.
+#
+# The system only reads pages and downloads files that anyone can open. It never fills in a form, never
+# registers and never pays; a report behind a form is marked "personal data required" and left alone.
+
+# At most this many page and file requests are made for one report (robots.txt and redirects are not counted).
+max_connections_per_report = 3
+
+# A link or button whose text has one of these words is treated as the way to the full report.
+# Lower case. A link that ends in .pdf is always a candidate, with or without these words.
+link_words = ["download", "get your copy", "white paper", "whitepaper", "e-book", "ebook", "下載", "白皮書"]
+
+# Only Full Reports with these relevance levels are looked for (高 / 中 / 低).
+relevance_levels = ["高", "中"]
+
+# A downloaded PDF with less readable text than this (characters) is not kept: a cover page or a scan.
+min_pdf_text_chars = 200
+
+# Form services. If one of the markers is in the page's HTML, the page has a form of that service.
+# "name" = ["marker", ...]; letter case does not matter.
+[form_signals]
+Marketo = ["mktoform", "munchkin"]
+HubSpot = ["hsforms", "hbspt.forms"]
+Pardot = ["pardot"]
+Eloqua = ["elqform", "eloqua"]
