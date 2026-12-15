@@ -6,6 +6,7 @@
  */
 import { backendText, translate } from "./i18n";
 import { zh } from "./i18n/zh";
+import { SAVE_TIMEOUT_MS, withTimeout } from "./timeout";
 
 /**
  * The Chinese texts of these generic failures, for tests and old comparisons only. The message an ApiError really
@@ -44,7 +45,7 @@ export interface ApiOptions {
   method?: "GET" | "POST" | "PUT";
   /** Sent as JSON with Content-Type: application/json (login and logout accept JSON only). */
   json?: unknown;
-  /** A multipart upload (POST /api/uploads). The browser sets Content-Type with its boundary; never set it here. */
+  /** A multipart upload (POST /api/uploads, POST /api/reports/{id}/report-pdf). The browser sets Content-Type with its boundary; never set it here. */
   form?: FormData;
   signal?: AbortSignal;
   /** The login call itself: a 401 there means a wrong password, not an expired session. */
@@ -67,7 +68,11 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 export function errorMessage(status: number, data: unknown): string {
   if (status === 503) return translate("error.busy");
   if (data && typeof data === "object") {
-    const body = data as { code?: unknown; params?: unknown; detail?: unknown };
+    const body = data as { code?: unknown; params?: unknown; detail?: unknown; report_id?: unknown };
+    // the one answer whose display value is outside `params`: the message names the report that already has this PDF
+    if (body.code === "report_pdf.duplicate" && typeof body.report_id === "number" && Number.isSafeInteger(body.report_id)) {
+      return translate("report_pdf.duplicate", { id: body.report_id });
+    }
     const known = backendText(body.code, body.params, body.detail);
     if (known !== null) return known;
   }
@@ -167,6 +172,17 @@ export function returnToNewsletter(reportId: number, signal?: AbortSignal): Prom
 /** GET /api/reports/{id}/pdf: the saved PDF of a report, shown in the browser, or saved as a file with `download`. */
 export function reportPdfUrl(id: number, download = false): string {
   return `/api/reports/${id}/pdf${download ? "?download=1" : ""}`;
+}
+
+/**
+ * POST /api/reports/{id}/report-pdf (full report C): the PDF the client downloaded by hand, sent to the SAME report.
+ * Multipart with the one part `file`. Answers 202 at once; the PDF is then read in the background
+ * (`report_upload_status` of the report). No answer within the save timeout fails as a lost connection.
+ */
+export function uploadReportPdf(id: number, file: File): Promise<{ id: number; report_upload_status: string }> {
+  const form = new FormData();
+  form.append("file", file);
+  return withTimeout((signal) => apiFetch(`/api/reports/${id}/report-pdf`, { method: "POST", form, signal }), SAVE_TIMEOUT_MS, "report-pdf");
 }
 
 export const DEFAULT_DOWNLOAD_NAME = "mir-export.zip";

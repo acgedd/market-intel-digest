@@ -13,6 +13,7 @@ const FIELD_LABEL: Record<string, MessageKey> = {
   decision: "curate.decision",
   library: "curate.library",
   category: "curate.subfolder",
+  skip_download: "curate.skip_download",
 };
 const DECISION_LABEL: Record<string, MessageKey> = {
   adopted: "curate.decision_adopt",
@@ -27,6 +28,8 @@ export function historyValue(field: string, value: string | null): string {
     const key = DECISION_LABEL[value];
     return key ? translate(key) : value;
   }
+  // 不下載 is stored as "true" or nothing
+  if (field === "skip_download") return translate(value === "true" ? "detail.yes" : "detail.no");
   return value === null ? translate("curate.auto") : value;
 }
 
@@ -35,13 +38,17 @@ type Load =
   | { status: "ok"; curation: Curation; history: CurationHistoryRow[]; historyError: boolean }
   | { status: "error"; message: string };
 
-export function CurationPanel({ reportId, reportStatus }: { reportId: number; reportStatus: string | null }) {
+export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { reportId: number; reportStatus: string | null; hasPdf?: boolean }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [reload, setReload] = useState(0);
   const { pushError } = useNotices();
   const seq = useRef(0); // one number per request; only the newest answer is used
   const acRef = useRef<AbortController | null>(null);
+  // the state on screen, and the one that was on screen when the last save answered
+  const shown = useRef<Curation | null>(null);
+  const beforeSave = useRef<Curation | null>(null);
+  shown.current = load.status === "ok" ? load.curation : null;
 
   /** Load (first time: shows loading) or refresh (after a save: quiet). A newer request cancels the older one. */
   const fetchCuration = useCallback(
@@ -53,7 +60,15 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
       apiFetch<ReportCuration>(`/api/reports/${reportId}/curation`, { signal: ac.signal })
         .then((data) => {
           if (mine !== seq.current) return;
-          setLoad({ status: "ok", curation: data.curation, history: data.history, historyError: false });
+          // The refresh after a save is for the history. An answer that is exactly the state from before that save
+          // was read before the save landed: it never undoes what the save answered (any real change, also one from
+          // another tab, has a new `updated_at` and is taken).
+          const stale = quiet && beforeSave.current !== null && JSON.stringify(data.curation) === JSON.stringify(beforeSave.current);
+          setLoad((s) =>
+            stale && s.status === "ok"
+              ? { ...s, history: data.history, historyError: false }
+              : { status: "ok", curation: data.curation, history: data.history, historyError: false },
+          );
         })
         .catch((err) => {
           if (isAbort(err) || mine !== seq.current) return;
@@ -73,6 +88,7 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
 
   useEffect(() => {
     setLoad({ status: "loading" });
+    beforeSave.current = null;
     fetchCuration(false);
     return () => {
       seq.current++; // nothing that is still on its way may change the screen
@@ -83,6 +99,7 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
   // after a save: show the new state at once, then fetch it again with the history (quietly, no loading flash)
   const saved = useCallback(
     (curation: Curation) => {
+      beforeSave.current = shown.current;
       setLoad((s) => (s.status === "ok" ? { ...s, curation } : s));
       fetchCuration(true);
     },
@@ -118,6 +135,7 @@ export function CurationPanel({ reportId, reportStatus }: { reportId: number; re
               reportId={reportId}
               curation={load.curation}
               reportStatus={reportStatus}
+              hasPdf={hasPdf}
               onSaved={saved}
               // also when it fails after the user left this page: the notice lives in the Layout
               onError={pushError}

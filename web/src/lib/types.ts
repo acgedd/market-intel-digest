@@ -43,7 +43,16 @@ export interface ReportListItem {
   /** Full report B. Older backends do not send them. */
   has_pdf?: boolean;
   summary_source?: SummarySource | null;
+  /**
+   * Full report C. `download_pending`: a Full Report that asks for personal data and waits for the client to download
+   * its PDF; `skip_download`: the client marked it 不下載; `report_upload_status`: the PDF the client uploaded last.
+   */
+  download_pending?: boolean;
+  skip_download?: boolean;
+  report_upload_status?: ReportUploadStatus | null;
 }
+
+export type ReportUploadStatus = "processing" | "done" | "failed";
 
 export interface ReportPage {
   items: ReportListItem[];
@@ -138,6 +147,12 @@ export interface ReportDetail extends ReportListItem {
   /** The summary was written from the first `report_text_used_chars` characters only. */
   report_text_cut?: boolean;
   report_text_used_chars?: number | null;
+  /** Full report C: the page with the form, what it asks for, why the last uploaded PDF failed, and whether the saved PDF was uploaded by the client. */
+  form_page_url?: string | null;
+  form_fields?: string[] | null;
+  form_signals?: string[] | null;
+  report_upload_error?: string | null;
+  registration_obtained?: boolean;
 }
 
 export interface EnglishVersion {
@@ -221,6 +236,8 @@ export interface Curation {
   content_type: CuratedField;
   /** `value` exists only while the effective type is Full Report (then at least "unknown"). `user` is kept even when it is not. */
   report_access: CuratedField;
+  /** Full report C: the client marked the report 不下載. Older backends do not send it (= not set). */
+  skip_download?: boolean;
   /** Shown only; it cannot be changed. */
   subcategory_auto: string | null;
   /** Internal-only reports are always Internal Insight and cannot be Public source. */

@@ -12,7 +12,8 @@ import { ManualMark } from "./ManualMark";
 import SavedTick from "./SavedTick";
 
 /**
- * Review & Classify controls for one report: Adopt / Reject / Undecided buttons plus the Library and Subfolder selects.
+ * Review & Classify controls for one report: Adopt / Reject / Undecided buttons, the Library, Subfolder, Type and Access
+ * selects, and 不下載 for a Full Report that asks for personal data.
  * Used by the report detail page and the curate list rows. Every click saves at once
  * (PUT decision / classification); the screen changes only after the server answered.
  */
@@ -34,7 +35,9 @@ function hasChange(path: string, body: Record<string, unknown>, curation: Curati
           ? curation.content_type?.user === picked
           : field === "report_access"
             ? curation.report_access?.user === picked
-            : false,
+            : field === "skip_download"
+              ? (curation.skip_download ?? false) === picked
+              : false,
   );
 }
 
@@ -68,6 +71,8 @@ export interface CurationControlsProps {
   reportStatus: string | null;
   /** Tighter layout for list rows: no visible field labels. */
   compact?: boolean;
+  /** The report has a saved PDF: nothing is left to download, so 不下載 is not offered. */
+  hasPdf?: boolean;
   /** Called after the server saved a change, with the new state from the response. */
   onSaved?: (curation: Curation) => void;
   /**
@@ -118,6 +123,7 @@ export function CurationControls({
   curation,
   reportStatus,
   compact = false,
+  hasPdf = false,
   onSaved,
   onLateSaved,
   onError,
@@ -290,6 +296,14 @@ export function CurationControls({
   const accessField = value.report_access ?? NO_VALUE;
   const isFullReport = typeField.value === "full_report";
 
+  // Full report C: 不下載, only while the report still waits for the client to download its PDF by hand.
+  const skipped = value.skip_download === true;
+  const canSkip = isFullReport && accessField.value === "form_required" && !hasPdf;
+  const toggleSkip = () => {
+    if (saving) return;
+    save("classification", { skip_download: !skipped });
+  };
+
   // Segmented group: one thin border, thin separators; the selected segment is the light one (SEG_ON).
   const btn =
     "px-2.5 py-1 text-sm transition-[background-color] duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus disabled:cursor-not-allowed disabled:text-fg-sub aria-disabled:cursor-wait aria-disabled:opacity-60";
@@ -378,6 +392,18 @@ export function CurationControls({
             className={select}
             onPick={(v) => chooseField("report_access", v)}
           />
+        )}
+        {canSkip && (
+          <button
+            type="button"
+            data-testid="skip-download-toggle"
+            aria-pressed={skipped}
+            aria-disabled={saving || undefined}
+            onClick={toggleSkip}
+            className={`rounded-md border border-line-strong ${btn} ${skipped ? SEG_ON : "text-fg enabled:hover:bg-fg/5"}`}
+          >
+            {t("curate.skip_download")}
+          </button>
         )}
         <SavedTick signal={ticks.field} />
       </div>
