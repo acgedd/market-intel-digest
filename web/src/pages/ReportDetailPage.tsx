@@ -4,9 +4,9 @@ import { Badges, RelevanceTag } from "../components/Badges";
 import { CurationPanel } from "../components/CurationPanel";
 import { Highlight } from "../components/Highlight";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
-import { ApiError, apiFetch, isAbort } from "../lib/api";
+import { ApiError, apiFetch, isAbort, reportPdfUrl } from "../lib/api";
 import { reportBadges, uploadBadges } from "../lib/badges";
-import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS } from "../lib/curateFilters";
+import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS, SUMMARY_SOURCE_LABEL_KEYS } from "../lib/curateFilters";
 import {
   codedText,
   englishReaderName,
@@ -17,11 +17,11 @@ import {
   qualityNoteText,
   warningTexts,
 } from "../lib/backendLabels";
-import { formatDate, formatDateTime } from "../lib/format";
+import { formatDate, formatDateTime, formatInt } from "../lib/format";
 import { translate, useT, type TFunction } from "../lib/i18n";
 import { safeExternalUrl } from "../lib/safeUrl";
 import { useToasts } from "../lib/toasts";
-import { ALERT_DANGER, ALERT_WARN, BTN_STRONG, CARD, FADE_IN, LINK, SEG_ON } from "../lib/ui";
+import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, FADE_IN, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
 import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
@@ -202,6 +202,32 @@ function Section({ title, children, testId }: { title: string; children: ReactNo
   );
 }
 
+/** The PDF kept in the system (full report B): shown in a new tab or saved as a file, both through the API (login needed). */
+function SavedPdf({ id, pages }: { id: number; pages: number | null }) {
+  const t = useT();
+  // BTN's own hover is for enabled buttons; a link gets the same one here
+  const button = `${BTN} px-3 py-1 text-sm hover:bg-fg/5`;
+  return (
+    <section
+      data-testid="report-pdf"
+      className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-line bg-surface px-4 py-3"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h2 className="text-sm font-semibold">{t("detail.pdf_title")}</h2>
+        {pages !== null && <span className="text-sm text-fg-sub tabular-nums">{t("detail.pdf_pages", { n: formatInt(pages) })}</span>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <a data-testid="pdf-open" href={reportPdfUrl(id)} target="_blank" rel="noopener noreferrer" className={button}>
+          {t("detail.pdf_open")}
+        </a>
+        <a data-testid="pdf-download" href={reportPdfUrl(id, true)} download className={button}>
+          {t("detail.pdf_download")}
+        </a>
+      </div>
+    </section>
+  );
+}
+
 type OnEnglish = (reportId: number, english: EnglishVersion) => void;
 
 function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
@@ -212,6 +238,9 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
   // an uploaded report has no public address: only an https SharePoint link may be shown, never upload://
   const safeSharepoint = safeExternalUrl(r.sharepoint_url);
   const sharepointUrl = safeSharepoint?.startsWith("https:") ? safeSharepoint : null;
+  // full report B: what the summary was written from (nothing for News, Short Article or no summary yet)
+  const sourceKey = r.summary_source ? SUMMARY_SOURCE_LABEL_KEYS[r.summary_source] : undefined;
+  const sourceCut = r.summary_source === "report_pdf" && r.report_text_cut === true && typeof r.report_text_used_chars === "number";
   // kept here, not in EnglishView: switching to 中文 and back must not forget a request in progress
   const [write, setWrite] = useState<WriteState>({ status: "idle" });
   const location = useLocation();
@@ -276,7 +305,28 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
             <span data-testid="detail-report-access">{t(ACCESS_LABEL_KEYS[r.report_access])}</span>
           </Row>
         )}
+        {r.content_type === "full_report" && r.access_evidence && (
+          <Row label={t("detail.row_access_evidence")}>
+            <span data-testid="access-evidence" className="break-all">
+              {r.access_evidence}
+            </span>
+          </Row>
+        )}
+        {sourceKey && (
+          <Row label={t("detail.row_summary_source")}>
+            <span data-testid="detail-summary-source" className="tabular-nums">
+              {sourceCut ? t("summary_source.report_pdf_cut", { n: formatInt(r.report_text_used_chars) }) : t(sourceKey)}
+            </span>
+          </Row>
+        )}
       </dl>
+
+      {r.report_error && (
+        <p data-testid="report-error" className={`${ALERT_WARN} mt-3 break-words`}>
+          {t("detail.report_error", { reason: r.report_error })}
+        </p>
+      )}
+      {r.has_pdf && <SavedPdf id={r.id} pages={r.pdf_pages ?? null} />}
 
       <CurationPanel reportId={r.id} reportStatus={r.status} />
 

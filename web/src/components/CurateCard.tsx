@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { curationBadges, uploadBadges } from "../lib/badges";
 import { warningTexts } from "../lib/backendLabels";
 import { formatDate, monthDay } from "../lib/format";
-import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS } from "../lib/curateFilters";
+import { ACCESS_LABEL_KEYS, CONTENT_TYPE_LABELS, SUMMARY_SOURCE_LABEL_KEYS } from "../lib/curateFilters";
 import { useT } from "../lib/i18n";
 import { DUR, ease, STAGGER_CARDS, STAGGER_STEP, useStart } from "../lib/motion";
 import type { PushError } from "../lib/notices";
@@ -51,6 +51,7 @@ export function CurateCard({
   // the saved state, so a change shows at once; the access exists only for a Full Report
   const type = item.curation.content_type?.value ?? null;
   const access = item.curation.report_access?.value ?? null;
+  const sourceKey = item.summary_source ? SUMMARY_SOURCE_LABEL_KEYS[item.summary_source] : undefined;
   const meta = [item.source_domain, item.topic_ids.join(", ")].filter((v) => v && v !== "—");
   // The fade-in is on a wrapper, so the card's own FADED opacity (a class) is never overridden by an inline style.
   // Only when the card first appears: a quiet refresh keeps the same keys and does not replay it.
@@ -103,6 +104,14 @@ export function CurateCard({
               className={`rounded px-1.5 py-0.5 text-xs ${ACCESS_NEEDS_ATTENTION.has(access) ? CHIP_WARN : CHIP}`}
             >
               {t(ACCESS_LABEL_KEYS[access])}
+            </span>
+          )}
+          {sourceKey && (
+            <span
+              data-testid="summary-source-chip"
+              className={`rounded px-1.5 py-0.5 text-xs ${item.summary_source === "web_intro" ? CHIP_WARN : CHIP}`}
+            >
+              {t(sourceKey)}
             </span>
           )}
           {item.newsletter_used && (
