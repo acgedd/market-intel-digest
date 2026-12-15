@@ -43,8 +43,8 @@ from mir.settings import (QualitySettings, SummarizeSettings, load_quality_setti
                           load_summarize_settings)
 from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
                            SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
-                           main_topic_id, report_input, select_key_numbers, sharepoint_category,
-                           summary_subject_texts)
+                           main_topic_id, report_pdf_text, saved_summary_input, select_key_numbers,
+                           sharepoint_category, summary_subject_texts)
 
 STEP = "quality"
 STEP_RUN = "quality_run"
@@ -212,7 +212,8 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
         for r in summarized:
             notes = []
             # 1. number check with current rules
-            prepared = report_input(r, summarize_settings.max_input_chars)
+            # the same text the summary was written from (the saved PDF's text for a report_pdf summary)
+            prepared = saved_summary_input(r, summarize_settings.max_input_chars)
             if prepared and r.cited_numbers is not None:
                 source = f"{r.title or ''}\n{prepared[1]}"
                 problems = check_numbers(_stored_output(r), source) + _format_problems(r)
@@ -254,7 +255,7 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
         for r in waiting:
             snippet_only = r.filter_basis == BASIS_SNIPPET_ONLY
             short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars
-            flag = bool(snippet_only and short)
+            flag = bool(snippet_only and short and report_pdf_text(r) is None)    # a saved PDF is content enough
             if flag != bool(r.content_insufficient):
                 logs.append((r, f"content_insufficient {bool(r.content_insufficient)} -> {flag} (before summary)"))
             r.content_insufficient = flag

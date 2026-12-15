@@ -35,12 +35,13 @@ from sqlalchemy.orm import Session
 
 from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
-from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED, ActivityLog, Report,
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED,
+                    ActivityLog, Report,
                     log_activity)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import EnglishSettings
-from mir.summarize import (DATE_UNKNOWN_NOTE, READERS, OutputError, parse_output, report_input,
+from mir.summarize import (DATE_UNKNOWN_NOTE, READERS, OutputError, parse_output, saved_summary_input,
                            unsupported_numbers)
 
 STEP_CALL = "summarize_en"            # one row per AI call (written by llm.py)
@@ -52,7 +53,8 @@ MAX_WORDS = 180
 CALL_TIMEOUT_SECONDS = 120
 CALL_MAX_RETRIES = 1
 READER_LABEL_EN = {"業務": "Sales", "研發": "R&D", "PM": "Product management", "主管": "Executives"}
-BASIS_LABEL_EN = {"full_text": "full text", BASIS_SNIPPET_ONLY: "search snippet only (not the full text)"}
+BASIS_LABEL_EN = {"full_text": "full text", BASIS_SNIPPET_ONLY: "search snippet only (not the full text)",
+                  BASIS_REPORT_PDF: "full text of the report PDF"}
 
 
 # ---------- model output ----------
@@ -181,6 +183,8 @@ def build_prompt(r: Report, basis: str, content: str, readers: list[dict], versi
     full_len = len(r.extracted_text or "")
     if basis == "full_text" and full_len > max_chars:
         label = f"first {max_chars} characters of the full text ({full_len} in all)"
+    if basis == BASIS_REPORT_PDF and len(r.report_text or "") > len(content):
+        label = f"first {len(content)} characters of the text of the report PDF ({len(r.report_text)} in all)"
     return load_prompt(
         f"{version}_input",
         title=neutralize_tags(r.title or "(no title)"),
@@ -277,7 +281,7 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
     if r.status != STATUS_SUMMARIZED or not r.summary:
         _refuse(r, by, write_engine, NotReady("這篇還沒有中文摘要，不能產生英文版", code="english.no_summary"))
     readers = readers_to_cover(r)
-    prepared = report_input(r, max_input_chars)
+    prepared = saved_summary_input(r, max_input_chars)     # the same source as the Chinese summary
     if not readers or prepared is None:
         _refuse(r, by, write_engine, NotReady("這篇的摘要資料不完整（沒有讀者或原文），不能產生英文版",
                                               code="english.incomplete"))
