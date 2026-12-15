@@ -5,6 +5,8 @@ import type { Page } from "@playwright/test";
 interface Seed {
   dir: string;
   db: string;
+  /** Full report part B: the folder of saved PDFs of this run (the backend's MIR_PDF_DIR). */
+  pdf_dir: string;
   username: string;
   password: string;
 }

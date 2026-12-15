@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Every scenario of docs/features/full_report.feature part A (FR-01 ... FR-19) must have at least one test whose NAME
- * contains its id: pytest in tests/ (backend and API), Vitest in web/src, or a Playwright spec in web/e2e. The FP and FG
- * scenarios of parts B and C come later. The feature file is the spec for people; this test keeps the tests in step with
- * it (no pytest-bdd / playwright-bdd package).
+ * Every scenario of docs/features/full_report.feature part A (FR-01 ... FR-19) and part B (FP-01 ... FP-30) must have at
+ * least one test whose NAME contains its id: pytest in tests/ (backend and API), Vitest in web/src, or a Playwright spec
+ * in web/e2e. The FG scenarios of part C come later. The feature file is the spec for people; this test keeps the tests
+ * in step with it (no pytest-bdd / playwright-bdd package).
  */
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -22,31 +22,42 @@ function walk(dir: string): string[] {
   });
 }
 
-/** Scenario ids written in the feature file: `場景: FR-01 ...` and `場景大綱: FR-02 ...`. */
-function featureIds(): string[] {
+type Part = "FR" | "FP";
+
+/** Scenario ids written in the feature file: `場景: FR-01 ...` and `場景大綱: FR-02 ...` (part A: FR, part B: FP). */
+function featureIds(part: Part = "FR"): string[] {
   const text = readFileSync(FEATURE, "utf8");
-  return [...new Set([...text.matchAll(/^\s*場景(?:大綱)?:\s*(FR-\d+)\b/gm)].map((m) => m[1]))];
+  const ids = [...text.matchAll(/^\s*場景(?:大綱)?:\s*((?:FR|FP)-\d+)\b/gm)].map((m) => m[1]);
+  return [...new Set(ids)].filter((id) => id.startsWith(`${part}-`));
 }
 
-/** Ids in a Vitest / Playwright test name: it("FR-03 ..."), test("FR-03 ..."), it.each([...])("FR-03 ...", ...). */
-const NAMED = /(?:\b(?:it|test)(?:\.\w+)*\s*\(|\)\s*\()\s*(["'`])(FR-\d+)(?!\d)/g;
+const numbered = (part: Part, count: number) => Array.from({ length: count }, (_, i) => `${part}-${String(i + 1).padStart(2, "0")}`);
 
-function idsInWebTestNames(): Set<string> {
-  const files = [
-    ...walk(path.join(WEB, "src")).filter((f) => /\.test\.tsx?$/.test(f) && path.basename(f) !== SELF),
-    ...walk(path.join(WEB, "e2e")).filter((f) => /\.spec\.ts$/.test(f)),
-  ];
+/** Ids in a Vitest / Playwright test name: it("FR-03 ..."), test("FR-03 ..."), it.each([...])("FR-03 ...", ...). */
+const NAMED = /(?:\b(?:it|test)(?:\.\w+)*\s*\(|\)\s*\()\s*(["'`])((?:FR|FP)-\d+)(?!\d)/g;
+
+function idsInFiles(files: string[], part: Part): Set<string> {
   const found = new Set<string>();
-  for (const file of files) for (const m of readFileSync(file, "utf8").matchAll(NAMED)) found.add(m[2]);
+  for (const file of files) {
+    for (const m of readFileSync(file, "utf8").matchAll(NAMED)) if (m[2].startsWith(`${part}-`)) found.add(m[2]);
+  }
   return found;
 }
 
-/** `def test_fr07_...` in tests/*.py (the id as `fr07` in the name). */
-function idsInPytestNames(): Set<string> {
+const e2eSpecs = () => walk(path.join(WEB, "e2e")).filter((f) => /\.spec\.ts$/.test(f));
+
+function idsInWebTestNames(part: Part = "FR"): Set<string> {
+  const unit = walk(path.join(WEB, "src")).filter((f) => /\.test\.tsx?$/.test(f) && path.basename(f) !== SELF);
+  return idsInFiles([...unit, ...e2eSpecs()], part);
+}
+
+/** `def test_fr07_...` / `def test_fp07_...` in tests/*.py (the id as `fr07` or `fp07` in the name). */
+function idsInPytestNames(part: Part = "FR"): Set<string> {
   const found = new Set<string>();
+  const inName = new RegExp(`(?:^|_)${part.toLowerCase()}(\\d{2})(?=_|$)`, "g");
   for (const file of walk(path.join(ROOT, "tests")).filter((f) => /test_[^/\\]*\.py$/.test(f))) {
     for (const m of readFileSync(file, "utf8").matchAll(/^\s*(?:async\s+)?def\s+(test_\w+)/gm)) {
-      for (const id of m[1].toLowerCase().matchAll(/(?:^|_)fr(\d{2})(?=_|$)/g)) found.add(`FR-${id[1]}`);
+      for (const id of m[1].toLowerCase().matchAll(inName)) found.add(`${part}-${id[1]}`);
     }
   }
   return found;
@@ -54,7 +65,7 @@ function idsInPytestNames(): Set<string> {
 
 describe("full_report.feature part A has a test for every scenario", () => {
   it("FR-01 the feature file lists the scenarios FR-01 to FR-19", () => {
-    expect([...featureIds()].sort()).toEqual(Array.from({ length: 19 }, (_, i) => `FR-${String(i + 1).padStart(2, "0")}`));
+    expect([...featureIds()].sort()).toEqual(numbered("FR", 19));
   });
 
   it("FR-01 every scenario id has at least one test (pytest or Vitest or Playwright) whose name contains it", () => {
@@ -70,10 +81,40 @@ describe("full_report.feature part A has a test for every scenario", () => {
   });
 
   it("FR-11 the main browser scenarios (type filter, order, changing the type) are covered by a Playwright spec", () => {
-    const e2e = new Set<string>();
-    for (const file of walk(path.join(WEB, "e2e")).filter((f) => /\.spec\.ts$/.test(f))) {
-      for (const m of readFileSync(file, "utf8").matchAll(NAMED)) e2e.add(m[2]);
-    }
+    const e2e = idsInFiles(e2eSpecs(), "FR");
     for (const id of ["FR-07", "FR-08", "FR-11"]) expect(e2e.has(id), `${id} has no e2e test`).toBe(true);
+  });
+});
+
+describe("full_report.feature part B has a test for every scenario", () => {
+  it("FP-01 the feature file lists the scenarios FP-01 to FP-30", () => {
+    expect([...featureIds("FP")].sort()).toEqual(numbered("FP", 30));
+  });
+
+  it("FP-01 every scenario id has at least one test (pytest or Vitest or Playwright) whose name contains it", () => {
+    const covered = new Set([...idsInWebTestNames("FP"), ...idsInPytestNames("FP")]);
+    const missing = featureIds("FP").filter((id) => !covered.has(id));
+    expect(missing, `scenarios without a test: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("FP-01 every FP id used in a Vitest or Playwright test name is a scenario of the feature file (no typos)", () => {
+    const known = new Set(featureIds("FP"));
+    const unknown = [...idsInWebTestNames("FP")].filter((id) => !known.has(id));
+    expect(unknown, `test names with an unknown scenario id: ${unknown.join(", ")}`).toEqual([]);
+  });
+
+  it("FP-23 the browser scenarios (the 全文 label, opening and downloading the PDF) are covered by a Playwright spec", () => {
+    const e2e = idsInFiles(e2eSpecs(), "FP");
+    for (const id of ["FP-17", "FP-23"]) expect(e2e.has(id), `${id} has no e2e test`).toBe(true);
+  });
+
+  it("FP-30 the scenarios shown on screen each have a Vitest test", () => {
+    const unit = idsInFiles(
+      walk(path.join(WEB, "src")).filter((f) => /\.test\.tsx?$/.test(f) && path.basename(f) !== SELF),
+      "FP",
+    );
+    for (const id of ["FP-17", "FP-18", "FP-19", "FP-20", "FP-23", "FP-27", "FP-30"]) {
+      expect(unit.has(id), `${id} has no Vitest test`).toBe(true);
+    }
   });
 });

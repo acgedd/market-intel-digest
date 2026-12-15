@@ -20,6 +20,12 @@
                                                   News, one Short Article, one without a type)
   python tests/e2e_seed.py remove-full-report-rows --db P --after-activity N
                                                   take those five reports and what was saved about them away again
+  python tests/e2e_seed.py add-full-report-b-rows --db P [--pdf-dir D]
+                                                  full report part B: add two Full Reports (111 with a saved PDF, written
+                                                  to D/<sha256>.pdf; 112 whose download failed); prints JSON. D is the
+                                                  `pdf_dir` of `create` (default: the environment's MIR_PDF_DIR)
+  python tests/e2e_seed.py remove-full-report-b-rows --db P --after-activity N [--pdf-dir D]
+                                                  take those two reports, what was saved about them and the PDF away again
 
 Never touches the real mir.db, anything under data/, or data/backups/: only files inside a
 fresh mir-e2e-* folder in the system temp folder are accepted.
@@ -30,7 +36,9 @@ No Claude or Tavily call.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import secrets
 import shutil
 import sqlite3
@@ -323,6 +331,10 @@ def create() -> dict:
     _refuse_if_protected(auth_db)
     keywords = folder / "keywords-e2e.json"
     _write_keywords(keywords)
+    # full report part B: the backend of the e2e run keeps its PDFs here (MIR_PDF_DIR), never in data/pdfs
+    pdf_dir = folder / PDF_FOLDER
+    _refuse_if_protected(pdf_dir)
+    pdf_dir.mkdir()
     engine = db.init_db(db.get_engine(f"sqlite:///{report_db.as_posix()}"))
     with Session(engine) as session:
         for row in _reports():
@@ -340,7 +352,7 @@ def create() -> dict:
     engine.dispose()
     password = secrets.token_urlsafe(18)
     return {"dir": str(folder), "db": str(report_db), "auth_db": str(auth_db), "keywords": str(keywords),
-            "username": TEST_USER,
+            "pdf_dir": str(pdf_dir), "username": TEST_USER,
             "password": password, "password_hash": hash_password(password, n=2 ** 14), "pepper": new_pepper()}
 
 
@@ -527,11 +539,14 @@ def add_full_report_rows(path: str) -> int:
 def remove_full_report_rows(path: str, after_activity: int) -> int:
     """Take away the reports of add_full_report_rows, every row that points at them, and the activity rows newer
     than `after_activity`. Returns the number of reports removed."""
+    return _remove_reports(path, [rid for rid, *_ in FULL_REPORT_ROWS], after_activity)
+
+
+def _remove_reports(path: str, ids: list[int], after_activity: int) -> int:
     target = Path(path)
     _refuse_if_protected(target)
     con = sqlite3.connect(target, timeout=30)
     try:
-        ids = [rid for rid, *_ in FULL_REPORT_ROWS]
         marks = ",".join("?" * len(ids))
         for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             if table != "reports" and "report_id" in [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]:
@@ -542,6 +557,132 @@ def remove_full_report_rows(path: str, after_activity: int) -> int:
         return removed
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Full report part B fixtures (web/e2e/full-report-b.spec.ts, docs/features/full_report.feature FP-17, FP-18, FP-19,
+# FP-23, FP-24)
+# ---------------------------------------------------------------------------------------------------------------
+# Two Full Reports, both 高 so the default view shows them. Like part A, the spec adds them before its tests and takes
+# them away again after, so the counts and the order the other specs check never see them.
+#   111: the PDF was downloaded and saved (three pages) and the summary was written from its whole text.
+#   112: the download failed (HTTP 404); the summary was written from the web page.
+PDF_FOLDER = "pdfs"
+FP_PDF_ID, FP_FAILED_ID = 111, 112
+FP_PDF_TITLE = "E2E FP 111 已存 PDF 的完整報告"
+FP_FAILED_TITLE = "E2E FP 112 下載失敗的完整報告"
+FP_PDF_URL = "https://fp-example.com/files/e2e-report-111.pdf"
+FP_FAILED_PDF_URL = "https://fp-example.com/files/e2e-report-112.pdf"
+FP_FAILED_ERROR = f"HTTP 404：{FP_FAILED_PDF_URL}"
+FP_PDF_PAGES = [
+    ["E2E full report 111, page one.",
+     "Industrial Ethernet switch shipments grew 7.5% during the survey period.",
+     "Managed switches made up most of the new orders from factory automation projects."],
+    ["E2E full report 111, page two.",
+     "Buyers named reliability, cyber security and easy configuration as their main reasons to buy.",
+     "Integrators expect more plants to connect older machines to the plant network next year."],
+    ["E2E full report 111, page three.",
+     "This page exists so that the saved file has three pages and clearly more than two hundred characters of text."],
+]
+
+
+def make_pdf_pages(pages: list[list[str]]) -> bytes:
+    """A PDF with one page per list of lines, written by hand like make_pdf (Helvetica; pypdf can read it)."""
+    count = len(pages)
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(count))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, lines in enumerate(pages):
+        content = "BT /F1 11 Tf 40 760 Td 16 TL " + " ".join(f"({_pdf_escape(line)}) Tj T*" for line in lines) + " ET"
+        stream = content.encode("latin-1")
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R "
+                       f"/Resources << /Font << /F1 3 0 R >> >> >>".encode())
+        objects.append(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def fp_pdf_bytes() -> bytes:
+    return make_pdf_pages(FP_PDF_PAGES)
+
+
+def _e2e_pdf_dir(db_path: Path, pdf_dir: str | None) -> Path:
+    """The PDF folder of this e2e run: given, else MIR_PDF_DIR. Only the `pdfs` folder next to the test database (the
+    one `create` made) is accepted, so a real data/pdfs can never be written to or deleted from."""
+    raw = pdf_dir or os.environ.get("MIR_PDF_DIR", "")
+    if not raw:
+        raise SystemExit("沒有 PDF 資料夾：請給 --pdf-dir 或設定 MIR_PDF_DIR（create 印出的 pdf_dir）")
+    folder = Path(raw).resolve()
+    _refuse_if_protected(folder)
+    if folder != (db_path.resolve().parent / PDF_FOLDER):
+        raise SystemExit(f"拒絕執行：{folder} 不是這個測試資料庫旁邊的 {PDF_FOLDER} 資料夾")
+    return folder
+
+
+def add_full_report_b_rows(path: str, pdf_dir: str | None = None) -> dict:
+    target = Path(path)
+    _refuse_if_protected(target)
+    if not target.is_file():
+        raise SystemExit(f"找不到測試資料庫：{target}")
+    folder = _e2e_pdf_dir(target, pdf_dir)
+    data = fp_pdf_bytes()
+    sha256 = hashlib.sha256(data).hexdigest()
+    report_text = "\n".join(line for page in FP_PDF_PAGES for line in page)
+    found = datetime(2026, 12, 8, 9, 0)
+    common = dict(
+        source_domain="fp-example.com", keyword_id="MT-08", topic_ids="MT-08", relevance_level="高",
+        category="Market Trend", primary_reader="PM", library="Public source", status="summarized",
+        summary_check="ok", extract_status="ok", filter_basis="full_text", published_at=date(2026, 11, 25),
+        content_type="full_report")
+    engine = db.get_engine(f"sqlite:///{target.resolve().as_posix()}")
+    with Session(engine) as session, session.begin():
+        session.add(db.Report(
+            id=FP_PDF_ID, url=f"https://fp-example.com/e2e/{FP_PDF_ID}", title=FP_PDF_TITLE,
+            summary="工業乙太網路交換器出貨量在調查期間成長 7.5%，買方最重視可靠度與資安。",
+            summary_basis="report_pdf", extracted_text="Download the full report to read the survey results.",
+            report_links=json.dumps([{"url": FP_PDF_URL, "text": "Download the report", "kind": "pdf"}]),
+            report_access="free", access_evidence=f"下載成功：{FP_PDF_URL}", report_error=None,
+            pdf_url=FP_PDF_URL, pdf_sha256=sha256, pdf_bytes=len(data), pdf_pages=len(FP_PDF_PAGES),
+            pdf_source="download", pdf_fetched_at=found + timedelta(minutes=2),
+            report_text=report_text, report_text_used_chars=len(report_text),
+            created_at=found, updated_at=found, summarized_at=found + timedelta(minutes=5), **common))
+        session.add(db.Report(
+            id=FP_FAILED_ID, url=f"https://fp-example.com/e2e/{FP_FAILED_ID}", title=FP_FAILED_TITLE,
+            summary="這份報告的網頁介紹提到工廠網路升級的需求持續增加。",
+            summary_basis="full_text", extracted_text="工廠網路升級的需求持續增加。完整內容請下載報告。",
+            report_links=json.dumps([{"url": FP_FAILED_PDF_URL, "text": "Download the report", "kind": "pdf"}]),
+            report_access="failed", access_evidence="取得失敗：HTTP 404", report_error=FP_FAILED_ERROR,
+            created_at=found - timedelta(hours=1), updated_at=found - timedelta(hours=1),
+            summarized_at=found + timedelta(minutes=5), **common))
+    engine.dispose()
+    # after the rows: a database without the part B columns fails above and leaves no file behind
+    folder.mkdir(exist_ok=True)
+    (folder / f"{sha256}.pdf").write_bytes(data)
+    return {"pdf_id": FP_PDF_ID, "failed_id": FP_FAILED_ID, "pdf_sha256": sha256, "pdf_bytes": len(data),
+            "pdf_pages": len(FP_PDF_PAGES), "pdf_file": str(folder / f"{sha256}.pdf")}
+
+
+def remove_full_report_b_rows(path: str, after_activity: int, pdf_dir: str | None = None) -> int:
+    """Take away the two reports of add_full_report_b_rows, every row that points at them, the activity rows newer
+    than `after_activity`, and the saved PDF. Returns the number of reports removed."""
+    target = Path(path)
+    _refuse_if_protected(target)
+    folder = _e2e_pdf_dir(target, pdf_dir)
+    removed = _remove_reports(path, [FP_PDF_ID, FP_FAILED_ID], after_activity)
+    (folder / f"{hashlib.sha256(fp_pdf_bytes()).hexdigest()}.pdf").unlink(missing_ok=True)
+    return removed
 
 
 def cleanup(folder: str) -> None:
@@ -578,6 +719,13 @@ def main() -> int:
     remove_fr = sub.add_parser("remove-full-report-rows")
     remove_fr.add_argument("--db", required=True)
     remove_fr.add_argument("--after-activity", type=int, required=True)
+    add_fp = sub.add_parser("add-full-report-b-rows")
+    add_fp.add_argument("--db", required=True)
+    add_fp.add_argument("--pdf-dir")
+    remove_fp = sub.add_parser("remove-full-report-b-rows")
+    remove_fp.add_argument("--db", required=True)
+    remove_fp.add_argument("--pdf-dir")
+    remove_fp.add_argument("--after-activity", type=int, required=True)
     args = parser.parse_args()
     if args.command == "create":
         print(json.dumps(create(), ensure_ascii=False))
@@ -595,6 +743,10 @@ def main() -> int:
         print(add_full_report_rows(args.db))
     elif args.command == "remove-full-report-rows":
         print(remove_full_report_rows(args.db, args.after_activity))
+    elif args.command == "add-full-report-b-rows":
+        print(json.dumps(add_full_report_b_rows(args.db, args.pdf_dir), ensure_ascii=False))
+    elif args.command == "remove-full-report-b-rows":
+        print(remove_full_report_b_rows(args.db, args.after_activity, args.pdf_dir))
     else:
         cleanup(args.dir)
     return 0

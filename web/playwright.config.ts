@@ -31,10 +31,16 @@ const seed = JSON.parse(process.env.MIR_E2E_SEED) as {
   db: string;
   auth_db: string;
   keywords: string;
+  pdf_dir: string;
   username: string;
   password_hash: string;
   pepper: string;
 };
+
+// Full report part B: the saved PDFs of this run live in the `pdfs` folder the seed made next to the test database.
+// Set here for the seed commands the specs run (they inherit this environment) and below for the backend; a
+// MIR_PDF_DIR from the shell or .env must never win, or a test could write into the real data/pdfs.
+process.env.MIR_PDF_DIR = seed.pdf_dir;
 
 export default defineConfig({
   testDir: "e2e",
@@ -93,6 +99,7 @@ export default defineConfig({
         TAVILY_API_KEY: "",
         MIR_SCHEDULER: "false",
         MIR_KEYWORDS: seed.keywords,
+        MIR_PDF_DIR: seed.pdf_dir,
       },
     },
     {
