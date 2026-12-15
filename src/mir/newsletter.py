@@ -23,7 +23,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -34,11 +34,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from mir.api.timefmt import iso_utc
-from mir.curation import adopted_report_ids
+from mir.curation import SOURCE_WEB_INTRO, SUMMARY_SOURCE_LABELS, adopted_report_ids, summary_source
 from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
-                    ActivityLog, NewsletterDraft, NewsletterUse, Report, log_activity, redact)
+                    ActivityLog, NewsletterDraft, NewsletterUse, Report, ReportCuration, log_activity, redact)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
@@ -57,6 +57,7 @@ READER_TITLES = {"業務": "業務", "研發": "研發（R&D）", "PM": "產品�
 KEY_OF_READER = {name: key for key, name in READER_KEYS.items()}
 SNIPPET_LABEL = "僅依搜尋摘要"
 INTERNAL_LABEL = "內部購買，僅限內部使用"
+WEB_INTRO_LABEL = SUMMARY_SOURCE_LABELS[SOURCE_WEB_INTRO]     # 僅網頁介紹: a Full Report not read in full
 UPLOAD_NO_LINK = "內部購買（無公開連結）"
 EMPTY_NOTE = "本期沒有適合這類讀者的採用報告。"
 NOT_MARKED = "未標示"
@@ -197,7 +198,8 @@ def plan_newsletters(session: Session, settings: NewsletterSettings, now: dateti
     ids = adopted_report_ids(session)
     reports = {}
     if ids:
-        rows = session.scalars(select(Report).where(Report.id.in_(ids)).options(defer(Report.extracted_text)))
+        rows = session.scalars(select(Report).where(Report.id.in_(ids))
+                               .options(defer(Report.extracted_text), defer(Report.report_text)))
         reports = {r.id: r for r in rows}
     moment = now if now is not None else datetime.now(UTC)
     used = _used_before_this_week(session, ids, week_start_of(moment.astimezone(TAIWAN).date()))
@@ -283,19 +285,25 @@ def reports_without_link(items: list[tuple[Report, str, str]]) -> list[int]:
             if report.source_type != "upload" and report_link(report) is None]
 
 
-def _labels(report: Report) -> str:
+def _labels(report: Report, row: ReportCuration | None = None) -> str:
+    """The 標示 line. `row` is the report's curation row: a Full Report by the client's choice counts too."""
     labels = []
     if report.summary_basis == BASIS_SNIPPET_ONLY:
         labels.append(SNIPPET_LABEL)
+    if summary_source(report, row) == SOURCE_WEB_INTRO:
+        labels.append(WEB_INTRO_LABEL)
     if report.internal_only:
         labels.append(INTERNAL_LABEL)
     return "、".join(labels)
 
 
 def render_markdown(reader: str, issue_date: date, highlights: list[str],
-                    items: list[tuple[Report, str, str]]) -> str:
+                    items: list[tuple[Report, str, str]],
+                    curation_rows: Mapping[int, ReportCuration] | None = None) -> str:
     """The newsletter as Markdown (headings, - lists, **bold**, [text](url), blank lines only).
-    items are (report, why, summary) in newsletter order."""
+    items are (report, why, summary) in newsletter order. curation_rows: report id -> its curation row, so the
+    labels use the type the client chose (without it, the automatic type). A saved PDF is never linked."""
+    curation_rows = curation_rows or {}
     title = READER_TITLES[reader]
     head = [f"# {title}電子報（{issue_date.isoformat()}）", f"給誰：{title}"]
     if not items:
@@ -306,7 +314,7 @@ def render_markdown(reader: str, issue_date: date, highlights: list[str],
         blocks += [f"### {_line(report.title or report.url)}",
                    f"發布單位：{_line(report.publisher or report.source_domain or '') or NOT_MARKED}"
                    f"｜發布日期：{published}"]
-        labels = _labels(report)
+        labels = _labels(report, curation_rows.get(report.id))
         if labels:
             blocks.append(f"標示：{labels}")
         if report.source_type == "upload":                # internal purchase: only a SharePoint link, never upload://
@@ -326,8 +334,9 @@ def reader_state(session: Session, reader: str, plan: Plan) -> dict:
     ids = plan.by_reader[reader]
     titles = {}
     if ids:
-        titles = {r.id: _title(r) for r in session.scalars(select(Report).where(Report.id.in_(ids))
-                                                           .options(defer(Report.extracted_text)))}
+        titles = {r.id: _title(r) for r in session.scalars(
+            select(Report).where(Report.id.in_(ids))
+            .options(defer(Report.extracted_text), defer(Report.report_text)))}
     row = session.get(NewsletterDraft, reader)
     draft = None
     if row is not None:
@@ -621,10 +630,22 @@ def _load_reports(engine, ids: list[int]) -> list[Report]:
     if not ids:
         return []
     with Session(engine, expire_on_commit=False) as session:
-        rows = {r.id: r for r in session.scalars(select(Report).where(Report.id.in_(ids))
-                                                 .options(defer(Report.extracted_text)))}
+        rows = {r.id: r for r in session.scalars(
+            select(Report).where(Report.id.in_(ids))
+            .options(defer(Report.extracted_text), defer(Report.report_text)))}
         session.expunge_all()
     return [rows[i] for i in ids if i in rows]
+
+
+def _load_curation_rows(engine, ids: list[int]) -> dict[int, ReportCuration]:
+    """The curation rows of these reports, detached, by report id."""
+    if not ids:
+        return {}
+    with Session(engine, expire_on_commit=False) as session:
+        rows = {row.report_id: row for row in session.scalars(
+            select(ReportCuration).where(ReportCuration.report_id.in_(ids)))}
+        session.expunge_all()
+    return rows
 
 
 def _state(engine, settings: NewsletterSettings, reader: str, now: datetime | None = None) -> dict:
@@ -755,7 +776,8 @@ def _write(reader, planned, plan, issue_date, settings, banned, engine, write_en
         # no answer: placeholders, never the stored summary (its numbers were not checked against key_numbers)
         items.append((report, item.why if item else NO_ANSWER_WHY, item.summary if item else NO_ANSWER_SUMMARY))
     highlights = [h for h in out.highlights if h.strip()]
-    markdown = render_markdown(reader, issue_date, highlights, items)
+    markdown = render_markdown(reader, issue_date, highlights, items,
+                               _load_curation_rows(engine, [report.id for report in planned]))
     warnings = WarningList()
     for rid in reports_without_link(items):
         warnings.add("warning.no_source_link", report_id=rid)
@@ -792,7 +814,7 @@ def return_to_newsletter(session: Session, report_id: int, by: str, moment: date
     """「加回」: the report counts as unused again (the row stays, with returned_at and returned_by). Call it
     inside one write transaction: the activity row is part of it. A report that is not marked (no row, or already
     returned) changes nothing and writes nothing: False. Raises ReportMissing when there is no such report."""
-    if session.get(Report, report_id, options=[defer(Report.extracted_text)]) is None:
+    if session.get(Report, report_id, options=[defer(Report.extracted_text), defer(Report.report_text)]) is None:
         raise ReportMissing("找不到這篇報告")
     row = session.get(NewsletterUse, report_id)
     if row is None or row.returned_at is not None:
