@@ -26,6 +26,11 @@ For every report with status "new" that has not been extracted yet:
 5. Store text (full, not truncated), publisher, publish date, final URL and
    extraction time. Anything that goes wrong is stored in extract_error and
    logged; nothing is skipped silently.
+6. Full reports: for an HTML page the links that may lead to the full report
+   (find_report_links) and what looks like a form (detect_form) are stored too
+   (reports.report_links, reports.form_fields); a report whose own URL is a PDF
+   lists itself. Nothing is downloaded for them here: the full-report step
+   (fullreport.py) does that later, only for relevant Full Reports.
 
 The date window check is not done here: filter.check_dates runs next.
 
@@ -46,6 +51,7 @@ from __future__ import annotations
 import argparse
 import io
 import ipaddress
+import json
 import multiprocessing
 import os
 import re
@@ -55,7 +61,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpcore
@@ -65,7 +71,8 @@ from sqlalchemy.orm import Session
 
 from mir.db import (EXTRACT_BLOCKED, EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRICTED, Report,
                     get_engine, init_db, log_activity, new_run_id)
-from mir.settings import ExtractSettings, SettingsError, load_extract_settings
+from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, load_extract_settings,
+                          load_fullreport_settings)
 
 STEP = "extract"
 MAX_REDIRECTS = 5
@@ -83,6 +90,9 @@ class Outcome:
     title: str | None = None
     final_url: str | None = None
     content_type: str | None = None     # "html" / "pdf" / "text"
+    pages: int | None = None            # PDF only: number of pages
+    report_links: list[dict] | None = None   # candidate links to the full report; None = the page was not looked at
+    form: dict | None = None            # detect_form() of an HTML page
 
 
 def _host(url: str) -> str:
@@ -91,6 +101,10 @@ def _host(url: str) -> str:
 
 class UnsafeAddress(Exception):
     """URL points to a non-public address (SSRF guard) or uses a scheme other than http(s)."""
+
+
+class DownloadTooLarge(ValueError):
+    """The answer is larger than max_download_mb; the download was refused or stopped."""
 
 
 GAVE_UP_NOTE = "（永久失敗：已重試 {n} 次）"
@@ -237,13 +251,13 @@ class PoliteFetcher:
     def _read(self, response: httpx.Response) -> bytes:
         declared = response.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > self.max_bytes:
-            raise ValueError(f"file too large ({int(declared) / 1048576:.1f} MB > "
-                             f"{self.settings.max_download_mb:g} MB), not downloaded")
+            raise DownloadTooLarge(f"file too large ({int(declared) / 1048576:.1f} MB > "
+                                   f"{self.settings.max_download_mb:g} MB), not downloaded")
         chunks, size = [], 0
         for chunk in response.iter_bytes():
             size += len(chunk)
             if size > self.max_bytes:
-                raise ValueError(f"file larger than {self.settings.max_download_mb:g} MB, download stopped")
+                raise DownloadTooLarge(f"file larger than {self.settings.max_download_mb:g} MB, download stopped")
             chunks.append(chunk)
         return b"".join(chunks)
 
@@ -411,7 +425,7 @@ def parse_pdf(body: bytes, url: str, *, max_pages: int | None = None,
     title = meta.title.strip() if meta and meta.title else None
     return Outcome(EXTRACT_OK, text=text, published_at=published,
                    date_source="PDF creation date" if published else None,
-                   publisher=_host(url), title=title or None, final_url=url, content_type="pdf")
+                   publisher=_host(url), title=title or None, final_url=url, content_type="pdf", pages=pages)
 
 
 def _apply_memory_limit(max_bytes: int) -> None:
@@ -478,6 +492,183 @@ def parse_pdf_isolated(body: bytes, url: str, settings: ExtractSettings) -> Outc
     return value
 
 
+# ---------- links to the full report, and forms (full report B) ----------
+
+MAX_REPORT_LINKS = 5
+MAX_LINK_TEXT_CHARS = 120
+MAX_FORM_FIELDS = 20
+MAX_FORM_CTA = 5
+_CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.IGNORECASE)
+_NOT_FILLED_IN = ("hidden", "submit", "button", "image", "reset")      # input types a person does not fill in
+
+
+def _decode_html(body: bytes) -> str:
+    """The page as text: UTF-8 if it is valid UTF-8, else the charset the page names, else UTF-8 with the
+    undecodable bytes replaced. Never raises."""
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    named = _CHARSET.search(body[:4096])
+    if named:
+        try:
+            return body.decode(named.group(1).decode("ascii"))
+        except (LookupError, ValueError):       # unknown or unusable charset name, or bytes it cannot decode
+            pass
+    return body.decode("utf-8", errors="replace")
+
+
+def _html_tree(body: bytes):
+    """The parsed page, or None when there is nothing to parse. Comments are dropped; broken markup is repaired
+    by the parser. Raises only what lxml raises (the two callers catch everything)."""
+    from lxml import etree
+
+    text = _decode_html(body).replace("\x00", "")
+    if not text.strip():
+        return None
+    parser = etree.HTMLParser(recover=True, remove_comments=True, remove_pis=True, no_network=True,
+                              encoding="utf-8")
+    return etree.fromstring(text.encode("utf-8", errors="replace"), parser)
+
+
+def _one_line(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def _visible_text(element) -> str:
+    """The text of an element as one line (scripts and styles inside it left out)."""
+    return _one_line("".join(element.xpath(".//text()[not(ancestor::script or ancestor::style)]")))
+
+
+def _has_word(text: str, words: tuple[str, ...]) -> bool:
+    low = text.lower()
+    return any(word in low for word in words)
+
+
+def _own_page(base_url: str) -> str:
+    try:
+        return urldefrag(base_url)[0]
+    except ValueError:
+        return base_url
+
+
+def _link_target(href: str | None, base_url: str) -> str | None:
+    """An absolute http(s) URL without its fragment, or None for a link that cannot be followed (empty, another
+    scheme, no host, unparsable) or that only points back at the page itself."""
+    href = (href or "").strip()
+    if not href:
+        return None
+    try:
+        url = urldefrag(urljoin(base_url, href))[0]
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not host or any(c.isspace() for c in parts.netloc):
+        return None
+    return None if url == _own_page(base_url) else url
+
+
+def _is_pdf_path(url: str) -> bool:
+    return urlsplit(url).path.lower().endswith(".pdf")
+
+
+def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) -> list[dict]:
+    """Links on an HTML page that may lead to the full report, at most MAX_REPORT_LINKS:
+    [{"url", "text", "kind"}]. kind "pdf": the URL path ends in .pdf. kind "page": the link's text, title or
+    aria-label has one of settings.link_words. PDF links first, then pages, each in document order; the same URL
+    once. Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none)."""
+    try:
+        tree = _html_tree(body)
+        anchors = [] if tree is None else list(tree.iter("a"))
+    except Exception:  # noqa: BLE001 - a page that cannot be parsed has no links
+        return []
+    pdfs, pages, seen = [], [], set()
+    for a in anchors:
+        try:
+            url = _link_target(a.get("href"), base_url)
+            if url is None or url in seen:
+                continue
+            text = _visible_text(a)
+            if _is_pdf_path(url):
+                kind, bucket = "pdf", pdfs
+            elif _has_word(" ".join((text, a.get("title") or "", a.get("aria-label") or "")), settings.link_words):
+                kind, bucket = "page", pages
+            else:
+                continue
+            seen.add(url)
+            bucket.append({"url": url, "text": text[:MAX_LINK_TEXT_CHARS], "kind": kind})
+        except Exception:  # noqa: BLE001 - one odd link never costs the others
+            continue
+    return (pdfs + pages)[:MAX_REPORT_LINKS]
+
+
+def _is_search_form(form, inputs: list) -> bool:
+    described = " ".join((form.get(name) or "") for name in ("role", "class", "id", "action", "name")).lower()
+    return "search" in described or any((i.get("type") or "").lower() == "search" for i in inputs)
+
+
+def _is_email_input(element) -> bool:
+    return ((element.get("type") or "").lower() == "email"
+            or "email" in (element.get("name") or "").lower() or "email" in (element.get("id") or "").lower())
+
+
+def _field_name(element) -> str:
+    for attribute in ("name", "id", "aria-label", "placeholder"):
+        value = _one_line(element.get(attribute))
+        if value:
+            return value[:MAX_LINK_TEXT_CHARS]
+    return ""
+
+
+def _has_usable_href(element) -> bool:
+    href = (element.get("href") or "").strip().lower()
+    return bool(href) and not href.startswith(("#", "javascript:"))
+
+
+def detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
+    """What on an HTML page looks like "leave your details to get the report":
+    {"signals": [...], "fields": [...], "cta": [...]}, or None when all three are empty.
+    signals: the form services (settings.form_signals) whose marker is in the HTML, plus "form" for a <form>
+    with an email input that is not a search form. fields: the inputs a person fills in on such a form.
+    cta: texts of buttons, and of links that go nowhere, that have one of settings.link_words.
+    Only reads the bytes it is given: nothing is filled in, nothing is sent. Never raises."""
+    try:
+        return _detect_form(body, settings)
+    except Exception:  # noqa: BLE001 - a page that cannot be parsed shows no form
+        return None
+
+
+def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
+    low = _decode_html(body).lower()
+    signals = [name for name, markers in settings.form_signals.items() if any(m and m in low for m in markers)]
+    fields: list[str] = []
+    cta: list[str] = []
+    tree = _html_tree(body)
+    if tree is not None:
+        for form in tree.iter("form"):
+            inputs = list(form.iter("input", "select", "textarea"))
+            if _is_search_form(form, inputs) or not any(_is_email_input(i) for i in inputs):
+                continue
+            if "form" not in signals:
+                signals.append("form")
+            for element in inputs:
+                if element.tag == "input" and (element.get("type") or "text").lower() in _NOT_FILLED_IN:
+                    continue
+                name = _field_name(element)
+                if name and name not in fields:
+                    fields.append(name)
+        for element in tree.iter("button", "a"):
+            if element.tag == "a" and _has_usable_href(element):
+                continue                      # a real link is a candidate (find_report_links), not a button
+            text = _visible_text(element)[:MAX_LINK_TEXT_CHARS]
+            if text and text not in cta and _has_word(text, settings.link_words):
+                cta.append(text)
+    if not (signals or fields or cta):
+        return None
+    return {"signals": signals, "fields": fields[:MAX_FORM_FIELDS], "cta": cta[:MAX_FORM_CTA]}
+
+
 def _kind(content_type: str, body: bytes) -> str | None:
     ct = content_type.lower()
     if "pdf" in ct or body[:5] == b"%PDF-":
@@ -491,8 +682,12 @@ def _kind(content_type: str, body: bytes) -> str | None:
     return None
 
 
-def extract_url(url: str, fetcher: PoliteFetcher, today: date) -> Outcome:
-    """Fetch and parse one URL. Never raises: every problem becomes an Outcome."""
+def extract_url(url: str, fetcher: PoliteFetcher, today: date,
+                fullreport: FullReportSettings | None = None) -> Outcome:
+    """Fetch and parse one URL. Never raises: every problem becomes an Outcome.
+
+    With `fullreport` settings the outcome of a page that was read also carries the links that may lead to the
+    full report and the form on the page (report_links, form); a PDF lists itself."""
     try:
         early, body, final_url, content_type = fetcher.fetch(url)
         if early:
@@ -502,8 +697,13 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date) -> Outcome:
             outcome = parse_pdf_isolated(body, final_url, fetcher.settings)
             if outcome.status != EXTRACT_OK:
                 return outcome
+            if fullreport is not None:
+                outcome.report_links = [{"url": final_url, "text": "", "kind": "pdf"}]
         elif kind == "html":
             outcome = parse_html(body, final_url, today)
+            if fullreport is not None:
+                outcome.report_links = find_report_links(body, final_url, fullreport)
+                outcome.form = detect_form(body, fullreport)
         elif kind == "text":
             outcome = Outcome(EXTRACT_OK, text=_clean(body.decode("utf-8", errors="replace")),
                               publisher=_host(final_url), final_url=final_url, content_type="text")
@@ -526,7 +726,8 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date) -> Outcome:
                        f"(< {fetcher.settings.min_text_chars}); page may need JavaScript or be empty",
                        publisher=outcome.publisher, published_at=outcome.published_at,
                        date_source=outcome.date_source, final_url=outcome.final_url,
-                       content_type=outcome.content_type)
+                       content_type=outcome.content_type, report_links=outcome.report_links,
+                       form=outcome.form)
     return outcome
 
 
@@ -581,6 +782,9 @@ def _save(engine, report_id: int, outcome: Outcome, *, retry: bool = False,
         r.final_url = outcome.final_url
         if outcome.status == EXTRACT_OK:
             r.extracted_text = outcome.text
+        if outcome.report_links is not None:      # the page was read: what it offers replaces what was stored
+            r.report_links = json.dumps(outcome.report_links, ensure_ascii=False)
+            r.form_fields = json.dumps(outcome.form, ensure_ascii=False) if outcome.form else None
         if outcome.publisher:
             r.publisher = outcome.publisher
         if outcome.published_at and not r.published_at:
@@ -593,13 +797,15 @@ def _save(engine, report_id: int, outcome: Outcome, *, retry: bool = False,
 def run_extract(*, engine=None, settings: ExtractSettings | None = None,
                 fetcher: PoliteFetcher | None = None, ids: list[int] | None = None,
                 retry_failed: bool = False, max_retries: int = 3, limit: int | None = None,
-                today: date | None = None, run_id: str | None = None, echo=None) -> ExtractSummary:
+                today: date | None = None, run_id: str | None = None, echo=None,
+                fullreport_settings: FullReportSettings | None = None) -> ExtractSummary:
     engine = init_db(engine or get_engine())
     summary = ExtractSummary(run_id=run_id or new_run_id())
     echo = echo or (lambda *_: None)
     today = today or date.today()
     try:
         settings = settings or (fetcher.settings if fetcher else load_extract_settings())
+        fullreport_settings = fullreport_settings or load_fullreport_settings()
     except SettingsError as exc:
         log_activity(f"{STEP}_run", run_id=summary.run_id, error=str(exc), engine=engine)
         raise
@@ -612,7 +818,7 @@ def run_extract(*, engine=None, settings: ExtractSettings | None = None,
 
     try:
         for report_id, url, keyword_id, is_retry in todo:
-            outcome = extract_url(url, fetcher, today)
+            outcome = extract_url(url, fetcher, today, fullreport_settings)
             published, reason = _save(engine, report_id, outcome, retry=is_retry,
                                       max_retries=max_retries)
             summary.counts[outcome.status] += 1

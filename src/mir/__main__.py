@@ -2,6 +2,8 @@
 
   run      whole pipeline: keywords, search, extract, date check, filter, summary (costs money)
   quality  quality checks: number recheck, key data, competitor category, duplicates, 內容不足 (free)
+  fullreport [--ids 1,2] [--limit N] [--redo]   look for the free PDF of each relevant Full Report and keep it
+           (no AI cost; contacts the sites of the reports)
   scheduled-run --row N   the collection the weekly schedule or "run now" starts (costs money; the server starts it)
   process-upload --id N   relevance, summary and quality for one uploaded report (costs money; the server starts it)
   review   write output/review_stage1.md with every summary and a spot check (free)
@@ -12,7 +14,8 @@
 import sys
 
 COMMANDS = {"run": "mir.pipeline", "review": "mir.review", "quality": "mir.quality", "api": "mir.api.cli",
-            "scheduled-run": "mir.scheduled_run", "process-upload": "mir.process_upload"}
+            "scheduled-run": "mir.scheduled_run", "process-upload": "mir.process_upload",
+            "fullreport": "mir.fullreport"}
 
 
 def main(argv: list[str] | None = None) -> int:
