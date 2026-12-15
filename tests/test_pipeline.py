@@ -127,7 +127,8 @@ def test_new_report_goes_from_search_to_summary(engine):
 
     s = run(engine, tavily, client, fetcher)
 
-    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "摘要", "品質檢查"]
+    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "完整報告", "摘要",
+                                         "品質檢查"]
     assert all(x.error is None for x in s.steps) and s.failed == 0
     steps = {x.name: x for x in s.steps}
     assert steps["擷取"].count == 2 and "全文 1、付費 1" in steps["擷取"].detail
@@ -142,7 +143,7 @@ def test_new_report_goes_from_search_to_summary(engine):
     assert reports["https://dataintelo.com/b"].extracted_text is None     # paid page never downloaded
 
     logged = [row.step for row in db.recent_activity(run_id=s.run_id, engine=engine, limit=200)]
-    assert logged.count("pipeline_step") == 7 and "pipeline_run" in logged
+    assert logged.count("pipeline_step") == 8 and "pipeline_run" in logged
     for step in ("search_run", "extract_run", "date_check_run", "filter_run", "summarize_run", "quality_run"):
         assert step in logged
 
@@ -151,7 +152,7 @@ def test_no_new_reports_skips_paid_steps(engine):
     client = FakeLLM([], [])
     s = run(engine, FakeTavily([{"results": []}]), client, fake_fetcher({}))
     steps = {x.name: x for x in s.steps}
-    assert steps["篩選"].skipped and steps["摘要"].skipped and s.cost_usd == 0
+    assert steps["篩選"].skipped and steps["完整報告"].skipped and steps["摘要"].skipped and s.cost_usd == 0
     assert client.messages.calls == [] and client.beta.messages.calls == []
 
 
@@ -162,7 +163,7 @@ def test_failing_step_is_logged_and_later_steps_skipped(engine):
     s = run(engine, Broken(), FakeLLM([], []), fake_fetcher({}))
     steps = {x.name: x for x in s.steps}
     assert steps["搜尋"].error and "SearchError" in steps["搜尋"].error
-    assert all(steps[n].skipped for n in ("擷取", "日期檢查", "篩選", "摘要", "品質檢查"))
+    assert all(steps[n].skipped for n in ("擷取", "日期檢查", "篩選", "完整報告", "摘要", "品質檢查"))
     assert s.failed >= 1
     run_row = [r for r in db.recent_activity(run_id=s.run_id, engine=engine) if r.step == "pipeline_run"][0]
     assert run_row.status == "error"
@@ -270,8 +271,8 @@ def test_sampled_summary_picks_newest_full_text_and_flags_rest(engine):
                      summarize_min_relevance="高", summarize_max_per_topic=1, summarize_budget=0.5,
                      max_cost=1.0, max_searches=5)
 
-    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "品質檢查（摘要前）",
-                                         "摘要（抽樣）", "品質檢查"]
+    assert [x.name for x in s.steps] == ["讀關鍵字", "搜尋", "擷取", "日期檢查", "篩選", "完整報告",
+                                         "品質檢查（摘要前）", "摘要（抽樣）", "品質檢查"]
     assert all(x.error is None for x in s.steps), [x.error for x in s.steps]
     assert len(client.beta.messages.calls) == 1 and s.searches == 2
     with Session(engine) as session:
