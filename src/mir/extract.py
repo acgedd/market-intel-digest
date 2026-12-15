@@ -61,6 +61,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from itertools import islice
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -498,6 +499,12 @@ MAX_REPORT_LINKS = 5
 MAX_LINK_TEXT_CHARS = 120
 MAX_FORM_FIELDS = 20
 MAX_FORM_CTA = 5
+# Limits on the work done for one page. The page is someone else's and may be built to be slow to read: only its
+# first part is parsed, and only so many elements and so much text are looked at. A real report page is far below
+# all three (its download links and its form are not megabytes into the HTML).
+MAX_SCAN_HTML_BYTES = 2 * 1024 * 1024
+MAX_SCAN_ELEMENTS = 20000
+MAX_SCAN_TEXT_CHARS = 2_000_000
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.IGNORECASE)
 _NOT_FILLED_IN = ("hidden", "submit", "button", "image", "reset")      # input types a person does not fill in
 
@@ -531,13 +538,42 @@ def _html_tree(body: bytes):
     return etree.fromstring(text.encode("utf-8", errors="replace"), parser)
 
 
+def _scan_part(body: bytes) -> bytes:
+    """The first MAX_SCAN_HTML_BYTES of a page (all of a normal page). The cut never ends inside a UTF-8
+    character, so a long UTF-8 page still decodes as UTF-8."""
+    if len(body) <= MAX_SCAN_HTML_BYTES:
+        return body
+    cut = body[:MAX_SCAN_HTML_BYTES]
+    for back in (1, 2, 3):                  # a character cut in two has its first byte among the last three
+        byte = cut[-back]
+        if byte >= 0xC0:                    # first byte of a character of 2, 3 or 4 bytes
+            needs = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+            return cut[:-back] if needs > back else cut
+        if byte < 0x80:                     # ASCII: nothing was cut
+            return cut
+    return cut
+
+
+class _TextBudget:
+    """Counts the visible text read during one scan. Elements can be nested, so the texts of many elements can
+    add up to far more than the page itself: once MAX_SCAN_TEXT_CHARS were read the scan stops (`spent`)."""
+
+    def __init__(self) -> None:
+        self.read = 0
+
+    @property
+    def spent(self) -> bool:
+        return self.read >= MAX_SCAN_TEXT_CHARS
+
+    def text_of(self, element) -> str:
+        """The text of an element as one line (scripts and styles inside it left out)."""
+        parts = element.xpath(".//text()[not(ancestor::script or ancestor::style)]")
+        self.read += sum(len(part) for part in parts) + 1
+        return _one_line("".join(parts))
+
+
 def _one_line(text: str | None) -> str:
     return " ".join((text or "").split())
-
-
-def _visible_text(element) -> str:
-    """The text of an element as one line (scripts and styles inside it left out)."""
-    return _one_line("".join(element.xpath(".//text()[not(ancestor::script or ancestor::style)]")))
 
 
 def _has_word(text: str, words: tuple[str, ...]) -> bool:
@@ -577,24 +613,36 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) 
     """Links on an HTML page that may lead to the full report, at most MAX_REPORT_LINKS:
     [{"url", "text", "kind"}]. kind "pdf": the URL path ends in .pdf. kind "page": the link's text, title or
     aria-label has one of settings.link_words. PDF links first, then pages, each in document order; the same URL
-    once. Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none)."""
+    once. Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none).
+    The work is bounded whatever the page holds: only the first MAX_SCAN_HTML_BYTES are read, at most
+    MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added."""
     try:
-        tree = _html_tree(body)
-        anchors = [] if tree is None else list(tree.iter("a"))
+        tree = _html_tree(_scan_part(body))
+        anchors = iter(()) if tree is None else islice(tree.iter("a"), MAX_SCAN_ELEMENTS)
     except Exception:  # noqa: BLE001 - a page that cannot be parsed has no links
         return []
     pdfs, pages, seen = [], [], set()
-    for a in anchors:
+    budget = _TextBudget()
+    while len(pdfs) < MAX_REPORT_LINKS and not budget.spent:    # five PDF links: no later link can get in
+        try:
+            a = next(anchors, None)
+        except Exception:  # noqa: BLE001 - a tree that cannot be walked further has no more links
+            break
+        if a is None:
+            break
         try:
             url = _link_target(a.get("href"), base_url)
             if url is None or url in seen:
                 continue
-            text = _visible_text(a)
             if _is_pdf_path(url):
                 kind, bucket = "pdf", pdfs
-            elif _has_word(" ".join((text, a.get("title") or "", a.get("aria-label") or "")), settings.link_words):
-                kind, bucket = "page", pages
+            elif len(pages) >= MAX_REPORT_LINKS:
+                continue                      # a sixth page link is never returned: not worth reading its text
             else:
+                kind, bucket = "page", pages
+            text = budget.text_of(a)
+            if kind == "page" and not _has_word(
+                    " ".join((text, a.get("title") or "", a.get("aria-label") or "")), settings.link_words):
                 continue
             seen.add(url)
             bucket.append({"url": url, "text": text[:MAX_LINK_TEXT_CHARS], "kind": kind})
@@ -640,29 +688,45 @@ def detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
 
 
 def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
+    body = _scan_part(body)
     low = _decode_html(body).lower()
     signals = [name for name, markers in settings.form_signals.items() if any(m and m in low for m in markers)]
     fields: list[str] = []
     cta: list[str] = []
     tree = _html_tree(body)
     if tree is not None:
+        # every loop below stops at its cap and looks at MAX_SCAN_ELEMENTS elements at most (all loops together)
+        looked_at = 0
+        seen_fields: set[str] = set()
         for form in tree.iter("form"):
-            inputs = list(form.iter("input", "select", "textarea"))
+            looked_at += 1
+            if looked_at > MAX_SCAN_ELEMENTS or (len(fields) >= MAX_FORM_FIELDS and "form" in signals):
+                break
+            inputs = list(islice(form.iter("input", "select", "textarea"), MAX_SCAN_ELEMENTS - looked_at + 1))
+            looked_at += len(inputs)
             if _is_search_form(form, inputs) or not any(_is_email_input(i) for i in inputs):
                 continue
             if "form" not in signals:
                 signals.append("form")
             for element in inputs:
+                if len(fields) >= MAX_FORM_FIELDS:
+                    break
                 if element.tag == "input" and (element.get("type") or "text").lower() in _NOT_FILLED_IN:
                     continue
                 name = _field_name(element)
-                if name and name not in fields:
+                if name and name not in seen_fields:
+                    seen_fields.add(name)
                     fields.append(name)
-        for element in tree.iter("button", "a"):
+        budget = _TextBudget()
+        seen_cta: set[str] = set()
+        for element in islice(tree.iter("button", "a"), max(0, MAX_SCAN_ELEMENTS - looked_at)):
+            if len(cta) >= MAX_FORM_CTA or budget.spent:
+                break
             if element.tag == "a" and _has_usable_href(element):
                 continue                      # a real link is a candidate (find_report_links), not a button
-            text = _visible_text(element)[:MAX_LINK_TEXT_CHARS]
-            if text and text not in cta and _has_word(text, settings.link_words):
+            text = budget.text_of(element)[:MAX_LINK_TEXT_CHARS]
+            if text and text not in seen_cta and _has_word(text, settings.link_words):
+                seen_cta.add(text)
                 cta.append(text)
     if not (signals or fields or cta):
         return None
