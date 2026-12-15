@@ -25,11 +25,11 @@ function hanging(signals: AbortSignal[]) {
 }
 
 describe("CurateCounts (cleanup and logging)", () => {
-  it("leaving the page aborts the three requests that are still on their way, and logs nothing", async () => {
+  it("leaving the page aborts the four requests that are still on their way, and logs nothing", async () => {
     const signals: AbortSignal[] = [];
     installFetch({ [LIST_ROUTE]: hanging(signals) });
     const view = render(<CurateCounts refreshKey={0} onPick={() => {}} />);
-    await waitFor(() => expect(signals).toHaveLength(3));
+    await waitFor(() => expect(signals).toHaveLength(4));
     expect(signals.every((s) => !s.aborted)).toBe(true);
     view.unmount();
     expect(signals.every((s) => s.aborted)).toBe(true);
@@ -41,11 +41,11 @@ describe("CurateCounts (cleanup and logging)", () => {
     const signals: AbortSignal[] = [];
     installFetch({ [LIST_ROUTE]: hanging(signals) });
     const view = render(<CurateCounts refreshKey={0} onPick={() => {}} />);
-    await waitFor(() => expect(signals).toHaveLength(3));
+    await waitFor(() => expect(signals).toHaveLength(4));
     view.rerender(<CurateCounts refreshKey={1} onPick={() => {}} />);
-    await waitFor(() => expect(signals).toHaveLength(6));
-    expect(signals.slice(0, 3).every((s) => s.aborted)).toBe(true);
-    expect(signals.slice(3).every((s) => !s.aborted)).toBe(true);
+    await waitFor(() => expect(signals).toHaveLength(8));
+    expect(signals.slice(0, 4).every((s) => s.aborted)).toBe(true);
+    expect(signals.slice(4).every((s) => !s.aborted)).toBe(true);
     expect(errorSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId("count-undecided")).toHaveTextContent("—");
   });

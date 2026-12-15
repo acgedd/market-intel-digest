@@ -130,8 +130,8 @@ describe("CurateCounts (numbers)", () => {
     render(<CurateCounts refreshKey={0} onPick={() => {}} />);
     await waitFor(() => expect(thisWeek()).toHaveTextContent(/21/));
     const all = calls.filter((c) => c.url.pathname === ALL).map((c) => c.url.searchParams);
-    expect(all).toHaveLength(3); // 待挑選, 本週新增, 已採用 (UC-14 has its own test)
-    const asked = all.filter((q) => q.get("decision") !== "adopted");
+    expect(all).toHaveLength(4); // 待挑選, 本週新增, 已採用 (UC-14) and 待下載 (full report C, FG-06) have their own tests
+    const asked = all.filter((q) => q.get("decision") !== "adopted" && !q.has("download"));
     expect(asked).toHaveLength(2);
     for (const q of asked) {
       expect(q.get("page_size")).toBe("1");
