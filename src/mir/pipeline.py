@@ -248,6 +248,9 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         r.count, r.failed, r.cost_usd = len(res.rows), c["error"], res.cost_usd
         r.detail = f"通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}"
         r.params = {"ok": c[CHECK_OK], "needs_review": c[CHECK_NEEDS_REVIEW], "error": c["error"]}
+        if res.upgraded or res.full_text_waiting:      # summaries whose PDF arrived after them
+            r.detail += f"；改用全文重寫 {len(res.upgraded)} 篇，還有 {res.full_text_waiting} 篇等下次"
+            r.params |= {"upgraded": len(res.upgraded), "waiting": res.full_text_waiting}
         if sampled:
             r.detail += f"；待摘要 {s.pending} 篇"
             r.params["pending"] = s.pending
