@@ -31,13 +31,14 @@ from mir.coded import CodedError
 from mir.curation import (FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, SUMMARY_SOURCE_LABELS, effective_access,
                           effective_content_type, effective_value, summary_source)
 from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, CONTENT_FULL_REPORT,
-                    STATUS_EXCLUDED, Report, ReportCuration, has_pdf, summary_is_from_saved_pdf)
+                    PDF_SOURCE_UPLOAD, STATUS_EXCLUDED, Report, ReportCuration, has_pdf, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 UNCLASSIFIED = "未分類"
 METADATA_NAME = "metadata.csv"
 NO_LINK = "無可用的原文連結"
 EARLIER_PDF_LABEL = "前一版 PDF 全文"            # the saved PDF was replaced and the summary is not written again yet
+REGISTRATION_NOTE = "註冊取得"                  # full report C: the client registered, got the PDF and uploaded it
 UPLOAD_NO_LINK = "內部購買（無公開連結）"      # same words as the detail page and newsletter.UPLOAD_NO_LINK
 BAD_DATA = "資料格式錯誤，部分內容無法讀取"
 # full report B: the zip never holds a PDF, its text, its file name or a link to it; only this sentence
@@ -525,6 +526,8 @@ def _flags(r: Report, link: str | None, cited: list) -> list[str]:
         flags.append(f"需人工確認（{note}）" if note else "需人工確認")
     if (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY:
         flags.append("僅依搜尋摘要")
+    if has_pdf(r) and r.pdf_source == PDF_SOURCE_UPLOAD:       # public source, but the client gave personal data for it
+        flags.append(REGISTRATION_NOTE)
     if r.internal_only:
         flags.append("內部購買，僅限內部使用" if r.source_type == "upload" else "僅限內部使用")
     if link is None and r.source_type != "upload":     # an upload has no public link on purpose (D14)
