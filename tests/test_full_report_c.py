@@ -110,7 +110,9 @@ Every error body is {"detail": <text>, "code": <code>, ...}.
       browser sent is never used), and in one transaction the report gets pdf_sha256, pdf_bytes, pdf_pages,
       pdf_source="upload", pdf_url=NULL, pdf_fetched_at, report_text, report_error=NULL,
       report_upload_status="processing", report_processing_started_at. No other column of reports changes
-      (reports.updated_at aside): the summary, source_type, library, category, internal_only, report_access (the
+      (reports.updated_at aside), except that what was found out about an earlier PDF is cleared (pdf_title,
+      pdf_link_text, pdf_checked_sha256, full_text_tries, report_retries) and summary_pdf_sha256 gets the sha256 of the
+      replaced PDF when a report_pdf summary had none: the summary, source_type, library, category, internal_only, report_access (the
       automatic value), content_type, url. No row of
       report_curation or curation_history changes. No report is created. An activity row (status ok, its reason
       contains report_id=<id>) is written. Then the runner is called with the id.

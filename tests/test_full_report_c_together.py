@@ -8,6 +8,8 @@ with everything else that writes a report.
    at work; the cost cap of one report never holds for such a PDF; a failed one is picked up later.
 5. Two uploads to one report, the quality check at the same moment, a disk or a database that refuses.
 6. The form of a download page: what it asks for is shown.
+7. The check that a downloaded PDF is the report (part B, 6a): never about an uploaded PDF, and an upload wins over a
+   rejection that is going on.
 """
 
 from __future__ import annotations
@@ -105,6 +107,15 @@ def test_fg14_the_replaced_file_stays_while_another_report_uses_it(client, mir_d
     age(pdf_dir, shared)
     assert upload_pdf(client, 1, good_pdf("mine")).status_code == 202
     assert client.get("/api/reports/2/pdf").content == shared
+
+
+def test_fg14_a_wrong_file_that_is_replaced_at_once_does_not_stay(client, mir_db, pdf_dir):
+    """Seconds old, but nobody else has used it since this report saved it."""
+    seed(client, 1)
+    assert upload_pdf(client, 1, good_pdf("wrong")).status_code == 202
+    set_report(client, 1, report_upload_status="done")
+    assert upload_pdf(client, 1, good_pdf("right")).status_code == 202
+    assert stored_files(pdf_dir) == [f"{sha_of(good_pdf('right'))}.pdf"]
 
 
 def test_fg14_the_same_file_again_is_not_removed(client, mir_db, pdf_dir):
@@ -336,11 +347,11 @@ def test_fg10_the_rewrite_of_an_answer_is_not_capped_for_an_uploaded_pdf(engine)
 
 @pytest.mark.parametrize("had", ["nothing", "a web summary"])
 def test_fg23_a_report_whose_upload_failed_is_done_after_the_next_run_wrote_it(engine, had):
-    rid = uploaded(engine, report_upload_status="processing", full_text_tries=2,
+    rid = uploaded(engine, report_upload_status="processing",
                    **(OLD_WEB if had == "a web summary" else {}))
     process(engine, rid, FailingClient())
     r = fs.get(engine, rid)
-    assert r.report_upload_status == "failed" and "boom-ai-error" in r.report_error and not r.full_text_tries
+    assert r.report_upload_status == "failed" and "boom-ai-error" in r.report_error
     ai = ts.FakeClient(ts.output())
     s = fs.run(engine, ai, fs.over_cap_settings())                  # the cap of one report does not hold here either
     r = fs.get(engine, rid)
@@ -475,14 +486,17 @@ def test_fg10_a_paid_summary_waits_for_a_locked_database(engine, monkeypatch):
     assert len(tries) == 2 and fs.get(engine, rid).report_upload_status == "done"
 
 
-@pytest.mark.parametrize("broken", ["stage_pdf", "publish_pdf"])
+@pytest.mark.parametrize("broken", [1, 2], ids=["before the transaction", "inside it"])
 def test_fg23_a_disk_that_refuses_the_file_changes_nothing(client, mir_db, pdf_dir, monkeypatch, broken):
     seed(client, 1)
-    before = tables(mir_db)
+    before, real, calls = tables(mir_db), fullreport._write_pdf, []
 
-    def full(*_a, **_kw):
-        raise OSError(28, "No space left on device", str(pdf_dir))
-    monkeypatch.setattr(fullreport, broken, full)
+    def full(*args):
+        calls.append(1)
+        if len(calls) == broken:
+            raise OSError(28, "No space left on device", str(pdf_dir))
+        return real(*args)
+    monkeypatch.setattr(fullreport, "_write_pdf", full)
     body = assert_error(upload_pdf(client, 1), 500, "server.internal_error")
     assert "沒有改變" in body["detail"] and "store" not in str(body)
     assert tables(mir_db) == before and stored_files(pdf_dir) == []
@@ -620,3 +634,133 @@ def test_fg01_the_application_page_goes_when_the_report_no_longer_asks_for_data(
     run(engine, Web({PDF_URL: pdf(pdf_bytes("free now"))}), frs, redo=True)
     r = fs.get(engine, rid)
     assert r.report_access == "free" and r.form_page_url is None
+
+
+# ======================================================================
+# 7. the check that a downloaded PDF is the report
+# ======================================================================
+
+def verdict(value: str) -> str:
+    return json.dumps({"verdict": value, "reason": "這是產品型錄，不是報告"}, ensure_ascii=False)
+
+
+def downloaded(engine, **fields) -> int:
+    """A report whose downloaded PDF nobody has looked at yet."""
+    return fs.add(engine, web=ts.SOURCE + " " + fs.WEB_MARK, **({"pdf_checked_sha256": None} | fields))
+
+
+class AsksWhileTheClientUploads:
+    """An AI client (Haiku and Sonnet) during whose answer about the PDF something happens."""
+
+    def __init__(self, answer: str, happens):
+        from tests import test_pipeline as tp
+
+        self.real = tp.FakeLLM([answer], [ts.output()])
+        self.beta = self.real.beta
+
+        def create(**kwargs):
+            result = self.real.messages.create(**kwargs)
+            happens()
+            return result
+        self.messages = SimpleNamespace(create=create)
+
+
+def test_fg10_an_uploaded_pdf_is_never_asked_about(engine):
+    rid = uploaded(engine, report_upload_status="processing", pdf_checked_sha256=None)
+    ai = ts.FakeClient(ts.output())                                 # has no Haiku side: a question would fail
+    process(engine, rid, ai)
+    assert fs.get(engine, rid).report_upload_status == "done" and len(ai.calls) == 1
+    failed = uploaded(engine, "Failed before", report_upload_status="failed", report_error="x", pdf_checked_sha256=None)
+    s = fs.run(engine, ts.FakeClient(ts.output()))
+    assert fs.get(engine, failed).report_upload_status == "done" and not s.checks
+
+
+def test_fg14_a_rejection_never_takes_an_uploaded_pdf_away(engine, pdf_dir):
+    rid = uploaded(engine)
+    assert fullreport.reject_pdf(engine, rid, fs.SHA, "another document") is None
+    r = fs.get(engine, rid)
+    assert (r.pdf_sha256, r.pdf_source, r.report_error, r.report_upload_status) == (fs.SHA, "upload", None, "done")
+
+
+@pytest.mark.parametrize("answer", ["different", "unsure", "same"])
+@pytest.mark.parametrize("had", ["nothing", "a web summary"])
+def test_fg14_an_upload_during_the_question_wins(engine, pdf_dir, answer, had):
+    rid = downloaded(engine, **(OLD_WEB if had == "a web summary" else {}))
+    ai = AsksWhileTheClientUploads(verdict(answer), lambda: accept_another(engine, rid))
+    s = fs.run(engine, ai)
+    r = fs.get(engine, rid)
+    assert (r.pdf_sha256, r.pdf_source, r.report_text) == (NEW_SHA, "upload", PDF_TEXT)
+    assert (r.report_upload_status, r.report_error, r.pdf_checked_sha256) == ("processing", None, None)
+    assert r.summary == (OLD_WEB["summary"] if had == "a web summary" else None)
+    assert ai.real.beta.messages.calls == [] and s.counts["error"] == 0         # no summary is paid for and thrown away
+
+
+def test_fg14_the_upload_and_the_rejection_at_the_same_moment(client, mir_db, pdf_dir, monkeypatch):
+    """The client uploads the very file that is being rejected: the upload holds the write lock when the rejection
+    looks at the report. The rejection has to wait, and then finds the upload."""
+    data = good_pdf("the same bytes")
+    seed(client, 1, **saved_pdf_fields(pdf_dir, data), report_access="free")
+    age(pdf_dir, data)
+    engine, results, real = client.app.state.engine, [], fullreport._write_pdf
+    rejecting = threading.Thread(target=lambda: results.append(
+        fullreport.reject_pdf(engine, 1, sha_of(data), "another document")))
+    calls = []
+
+    def write(*args):
+        calls.append(1)
+        if len(calls) == 2:                                         # inside the transaction of the upload
+            rejecting.start()
+            time.sleep(0.5)
+            assert results == []
+        return real(*args)
+    monkeypatch.setattr(fullreport, "_write_pdf", write)
+    assert upload_pdf(client, 1, data).status_code == 202
+    rejecting.join(30)
+    row = get_report(client, 1)
+    assert results == [None] and (row.pdf_sha256, row.pdf_source) == (sha_of(data), "upload")
+    assert row.report_upload_status == "processing" and row.report_error is None
+    assert (pdf_dir / f"{sha_of(data)}.pdf").read_bytes() == data
+
+
+def test_fg14_a_file_that_a_rejection_removed_meanwhile_is_written_again(client, mir_db, pdf_dir, monkeypatch):
+    """The rejection is finished between the first write of the upload and its transaction."""
+    data = good_pdf("the same bytes")
+    seed(client, 1, **saved_pdf_fields(pdf_dir, data), report_access="free")
+    real = report_upload.write_file
+
+    def write_file(pdf):
+        written = real(pdf)
+        assert fullreport.reject_pdf(client.app.state.engine, 1, sha_of(data), "another document")
+        (pdf_dir / f"{sha_of(data)}.pdf").unlink(missing_ok=True)
+        return written
+    monkeypatch.setattr(report_upload, "write_file", write_file)
+    assert upload_pdf(client, 1, data).status_code == 202
+    assert (pdf_dir / f"{sha_of(data)}.pdf").read_bytes() == data
+    row = get_report(client, 1)
+    assert (row.pdf_sha256, row.pdf_source, row.report_error) == (sha_of(data), "upload", None)
+
+
+def test_fg13_a_report_whose_downloaded_pdf_was_rejected_takes_an_upload(client, mir_db, pdf_dir):
+    old, new = good_pdf("a catalogue"), good_pdf("the report")
+    seed(client, 1, **saved_pdf_fields(pdf_dir, old), report_access="free",
+         form_fields=json.dumps({"signals": ["Marketo"], "fields": ["email"], "cta": ["Get Your Copy Now"]}))
+    age(pdf_dir, old)
+    assert fullreport.reject_pdf(client.app.state.engine, 1, sha_of(old), "a catalogue")
+    body = detail(client, 1)
+    assert body["report_access"] == "form_required" and body["download_pending"] is True         # the client's turn
+    assert body["form_page_url"] == "https://example.com/r1" and body["form_fields"] == ["email"]
+    assert upload_pdf(client, 1, new).status_code == 202
+    assert stored_files(pdf_dir) == [f"{sha_of(new)}.pdf"]
+    body = detail(client, 1)
+    assert body["report_error"] is None and body["download_pending"] is False and body["registration_obtained"] is True
+
+
+def test_fg14_nothing_that_was_said_about_the_earlier_pdf_sticks_to_the_upload(client, mir_db, pdf_dir):
+    old = good_pdf("old")
+    seed(client, 1, **saved_pdf_fields(pdf_dir, old), report_access="free", pdf_checked_sha256=sha_of(old),
+         pdf_title="Old title", pdf_link_text="Download the study", full_text_tries=2, report_retries=2,
+         report_error="預估費用 US$0.72 超過單份上限 US$0.5，沒有讀全文")
+    assert upload_pdf(client, 1, good_pdf("new")).status_code == 202
+    row = get_report(client, 1)
+    assert (row.pdf_checked_sha256, row.pdf_title, row.pdf_link_text) == (None, None, None)
+    assert (row.full_text_tries, row.report_retries, row.report_error) == (None, None, None)
