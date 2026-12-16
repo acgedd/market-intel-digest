@@ -98,9 +98,9 @@ def stored_files(folder: Path) -> list[str]:
 # ---------- PDFs ----------
 
 def pdf_bytes(tag: str = "A", *, pages: int = 1, **kw) -> bytes:
-    """A small valid PDF with well over 200 characters of text; the bytes differ for each tag. It starts with words
-    of the title add_report gives a report, so the step takes it for that report."""
-    return make_pdf(pages=pages, text="OT security outlook. " + PDF_SENTENCE * 2 + f"{PDF_MARK} variant {tag}", **kw)
+    """A small valid PDF with well over 200 characters of text; the bytes differ for each tag. It starts with
+    the title add_report gives a report, so the step takes it for that report."""
+    return make_pdf(pages=pages, text="OT security white paper. " + PDF_SENTENCE * 2 + f"{PDF_MARK} variant {tag}", **kw)
 
 
 def sha256(data: bytes) -> str:
