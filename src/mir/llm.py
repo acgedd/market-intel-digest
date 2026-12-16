@@ -49,8 +49,8 @@ class LLMError(RuntimeError):
 
 
 class LLMUnavailable(LLMError):
-    """The service could not be used (no connection, too many requests, a server error, the key or the saved budget
-    limit): the request itself was not the reason, and the same request may work later."""
+    """The service could not be used (no connection, too many requests, a server error, the key, an account without
+    credit or the saved budget limit): the request itself was not the reason, and the same request may work later."""
 
 
 class MonthlyBudgetExceeded(LLMError):
@@ -263,7 +263,9 @@ def _call(
     except anthropic.APIError as exc:
         log_activity(step, source=model, error=exc, **log_ctx)
         code = getattr(exc, "status_code", None)        # None: no answer at all (connection, timeout)
-        kind = LLMUnavailable if code is None or code >= 500 or code in (401, 403, 408, 409, 429) else LLMError
+        no_credit = "credit balance" in str(exc).lower()        # an empty account answers with HTTP 400
+        unavailable = code is None or code >= 500 or code in (401, 403, 408, 409, 429) or no_credit
+        kind = LLMUnavailable if unavailable else LLMError
         raise kind(f"{model} 呼叫失敗：{type(exc).__name__}") from exc
 
     usage = response.usage

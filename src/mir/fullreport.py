@@ -136,6 +136,23 @@ def is_retryable(report_error: str | None) -> bool:
     return any(_MAY_GO_AWAY.match(x) for x in (report_error or "").split(REASON_SEPARATOR))
 
 
+MAX_REFUSED_FILES = 5           # after so many wrong files a report is not searched again without --redo
+
+
+def _refused_files(raw: str | None) -> tuple[list[dict], bool]:
+    """(the downloads that were not the report, newest last; whether the report is to be searched once more)."""
+    try:
+        data = json.loads(raw) if raw else {}
+        files = [x for x in data.get("files", []) if isinstance(x, dict) and isinstance(x.get("sha256"), str)]
+        return files, data.get("search_again") is True
+    except (ValueError, AttributeError, TypeError):
+        return [], False
+
+
+def _refused_json(files: list[dict], search_again: bool) -> str | None:
+    return json.dumps({"files": files, "search_again": search_again}, ensure_ascii=False) if files else None
+
+
 def worth_another_try(report_access: str | None, report_error: str | None, retries: int | None,
                       settings: FullReportSettings) -> bool:
     """A later run tries this report again without --redo: it got no PDF, also when a form was found meanwhile, for a
@@ -192,6 +209,7 @@ class Result:
     page_read: bool = False
     retries: int | None = None          # reports.report_retries after this try
     replaced_sha256: str | None = None  # set by _store: the PDF this one took the place of
+    forget_refused: bool = False        # --redo: the files that were refused before may be tried again
     needs_rewrite: bool = False         # set by _store: the summary that is there was not written from the saved PDF
 
 
@@ -220,6 +238,7 @@ class _Search:
     host: str = ""
     own_urls: frozenset[str] = frozenset()  # ... and its own addresses: a PDF found there is the report
     own_page_gated: bool = False            # its page asks for personal data (_needs_form)
+    refused: dict[str, str] = field(default_factory=dict)   # sha256 or shown URL of a file that is not the report -> why
     connections: int = 0
     failures: list[str] = field(default_factory=list)
     paid: str | None = None                 # evidence of the first candidate that was refused as paid
@@ -349,8 +368,11 @@ def storable(text: str) -> str:
 
 def lock_for_writing(session: Session) -> None:
     """Start the transaction of this session as the only writer. (Without it SQLite takes the lock at the first
-    change only, and what was looked up before it may be out of date.)"""
-    if session.get_bind().dialect.name == "sqlite":
+    change only, and what was looked up before it may be out of date.) Call it first in the transaction. Nothing to
+    do when SQLite says that a transaction is already open: the write engine of the API begins every one this way, and
+    the ordinary engine opens one only with a change, which takes the same lock."""
+    connection = session.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.dbapi_connection.in_transaction:
         session.execute(text("BEGIN IMMEDIATE"))
 
 
@@ -389,6 +411,10 @@ def remove_unreferenced_pdf(engine, sha256: str, *, report_id: int, run_id: str 
         return False
 
 
+def _other_document(url: str, why: str) -> str:
+    return f"{WHY_OTHER_DOCUMENT}：{_shown(url)}（{why}）"
+
+
 def _check_and_save(search: _Search, body: bytes, final_url: str, candidate: _Candidate) -> None:
     """Parse a downloaded PDF and, if it passes, save it (search.pdf). Otherwise one more failure.
     candidate: the link it was asked for with; final_url: where it came from after redirects."""
@@ -416,6 +442,9 @@ def _check_and_save(search: _Search, body: bytes, final_url: str, candidate: _Ca
         search.failures.append(f"{WHY_OTHER_DOCUMENT}：{_shown(final_url)}")
         return
     sha256 = hashlib.sha256(body).hexdigest()
+    if not is_own and sha256 in search.refused:         # the same file behind another address
+        search.failures.append(_other_document(final_url, search.refused[sha256]))
+        return
     try:
         written = _write_pdf(body, sha256)
     except OSError as exc:          # the path stays out of the reason: it is shown to the client
@@ -532,6 +561,9 @@ def _try_candidates(search: _Search, candidates: list[_Candidate]) -> None:
         if candidate.url in tried:
             continue
         tried.add(candidate.url)
+        if display_url(candidate.url) in search.refused:        # known not to be the report: not requested again
+            search.failures.append(_other_document(candidate.url, search.refused[display_url(candidate.url)]))
+            continue
         answer = _fetch(search, candidate.url)
         if answer is None:
             continue
@@ -572,6 +604,8 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
 
     search = _Search(fetcher, settings, title=report.title, publisher=report.publisher, host=_host(page_url),
                      own_urls=frozenset(urldefrag(url)[0] for url in (report.url, page_url)))
+    for file in _refused_files(report.pdf_refused)[0]:
+        search.refused |= {file["sha256"]: str(file.get("reason")), str(file.get("url")): str(file.get("reason"))}
     result = Result(ACCESS_UNKNOWN, EVIDENCE_NO_LINK)
     candidates = _stored_links(report.report_links)
     page_form = _stored_form(report.form_fields)
@@ -621,9 +655,9 @@ def select_report_ids(session: Session, settings: FullReportSettings, ids: list[
     """Relevant Full Reports (the type in use: the client's choice, else the AI's) that are not excluded and not
     uploads and not near duplicates of another report. With redo all of them, in id order. Without it those never
     tried: first the ones without a summary, in id order (it is written after this step, from the PDF if there is
-    one), then the others in curation.in_order_of_use(). Last the failed ones worth another try, the least often
-    tried first, then in id order."""
-    stmt = (select(Report.id, Report.report_access, Report.report_error, Report.report_retries,
+    one), then the others in curation.in_order_of_use(). Last the failed ones worth another try and those whose PDF
+    was refused while another candidate is left (reject_pdf), the least often tried first, then in id order."""
+    stmt = (select(Report.id, Report.report_access, Report.report_error, Report.report_retries, Report.pdf_refused,
                    Report.summary.is_not(None).label("summarized"))
             .outerjoin(ReportCuration, ReportCuration.report_id == Report.id)
             .outerjoin(NewsletterUse, NewsletterUse.report_id == Report.id)
@@ -641,8 +675,9 @@ def select_report_ids(session: Session, settings: FullReportSettings, ids: list[
                                Report.report_error.is_not(None))))
     found = session.execute(stmt.order_by(*curation.in_order_of_use())).all()
     first = [row for row in found if row.report_access is None]
-    again = [row for row in found if worth_another_try(row.report_access, row.report_error, row.report_retries,
-                                                       settings)]
+    again = [row for row in found if row.report_access is not None and (
+        _refused_files(row.pdf_refused)[1]
+        or worth_another_try(row.report_access, row.report_error, row.report_retries, settings))]
     return [row.id for row in (*sorted((row for row in first if not row.summarized), key=lambda row: row.id),
                                *(row for row in first if row.summarized),
                                *sorted(again, key=lambda row: (row.report_retries or 0, row.id)))]
@@ -660,6 +695,8 @@ def _store(engine, report_id: int, result: Result) -> tuple[str, bool]:
             r.form_fields = json.dumps(result.form, ensure_ascii=False) if result.form else None
         pdf = result.pdf
         r.report_retries = result.retries
+        # searched: what was refused stays known, and another search needs another refusal
+        r.pdf_refused = None if result.forget_refused else _refused_json(_refused_files(r.pdf_refused)[0], False)
         if pdf is None and has_pdf(r):          # a retry that found nothing never throws a saved PDF away
             return r.report_access or ACCESS_FREE, True
         note = redact(result.error)[:MAX_ERROR_CHARS] if result.error else None
@@ -695,15 +732,23 @@ def _store(engine, report_id: int, result: Result) -> tuple[str, bool]:
 
 def reject_pdf(engine, report_id: int, sha256: str, reason: str, *, run_id: str | None = None) -> str | None:
     """The saved PDF turned out not to be the report (identity.py): take it away as if it had never matched. The
-    report gets the reason, and "form_required" when its page asks for personal data, else "failed"; it is not looked
-    for again without --redo. A summary that is there stays. Returns report_error, or None (nothing changed) when the
-    report has another PDF by now, or one the client uploaded."""
+    report gets the reason, and "form_required" when its page asks for personal data, else "failed". The file is
+    remembered (pdf_refused). If the report has another candidate, the next run of this step searches once more
+    without the refused files, until MAX_REFUSED_FILES were wrong; else only --redo looks again. A summary that is
+    there stays. Returns report_error, or None (nothing changed) when the report has another PDF by now, or one the
+    client uploaded: this is looked at under the write lock."""
     with Session(engine) as session, session.begin():
+        lock_for_writing(session)
         r = session.get(Report, report_id)
         if r is None or r.pdf_sha256 != sha256 or r.pdf_source != PDF_SOURCE_DOWNLOAD:
             return None
         why = " ".join(reason.replace(REASON_SEPARATOR, "，").split())[:200]
-        error = redact(f"{WHY_OTHER_DOCUMENT}：{_shown(r.pdf_url or '')}（{why}）")[:MAX_ERROR_CHARS]
+        error = redact(_other_document(r.pdf_url or "", why))[:MAX_ERROR_CHARS]
+        files = [x for x in _refused_files(r.pdf_refused)[0] if x["sha256"] != sha256]
+        files = [*files, {"sha256": sha256, "url": (r.pdf_url or "")[:MAX_LINK_CHARS], "reason": redact(why)}]
+        urls = {x.get("url") for x in files}
+        others = any(display_url(x["url"]) not in urls for x in _stored_links(r.report_links) or [])
+        r.pdf_refused = _refused_json(files[-MAX_REFUSED_FILES:], others and len(files) < MAX_REFUSED_FILES)
         form, saved_at = _stored_form(r.form_fields), r.pdf_fetched_at
         if _needs_form(form):
             r.report_access, r.access_evidence = ACCESS_FORM, redact(_form_evidence(form, r.final_url or r.url))
@@ -745,21 +790,28 @@ def run_fullreport(*, engine=None, settings: FullReportSettings | None = None,
         for report_id in todo:
             with Session(engine, expire_on_commit=False) as session:
                 report = session.get(Report, report_id)
+            if redo:
+                report.pdf_refused = None           # only here, for the search; _store writes it
             try:
                 result = find_full_report(report, fetcher, settings)
             except Exception as exc:  # noqa: BLE001 - one report never stops the run; written as failed below
                 message = redact(f"{type(exc).__name__}: {exc}")
                 result = Result(ACCESS_FAILED, EVIDENCE_FAILED + message[:200], error=message)
+            result.forget_refused = redo
             if not redo and report.report_access is not None:       # --redo starts counting again
-                result.retries = (report.report_retries or 0) + 1
+                after_refusal = _refused_files(report.pdf_refused)[1]       # no failed download: not counted
+                result.retries = report.report_retries if after_refusal else (report.report_retries or 0) + 1
             try:
                 access, kept = _store(engine, report_id, result)
             except Exception as exc:  # noqa: BLE001 - a result that cannot be written is one failed report too
-                # only the first line of the error: the rest of a database error repeats the values it was given
-                first_line = (storable(str(exc)).strip().splitlines() or [""])[0]
-                message = redact(f"{WHY_STORE}（{type(exc).__name__}: {first_line[:200]}）")
+                if isinstance(exc, OSError) and result.pdf:     # the file; its path is in the error, not in the reason
+                    message = f"{WHY_WRITE}（{type(exc).__name__}）：{_shown(result.pdf.url)}"
+                else:
+                    # only the first line: the rest of a database error repeats the values it was given
+                    first_line = (storable(str(exc)).strip().splitlines() or [""])[0]
+                    message = redact(f"{WHY_STORE}（{type(exc).__name__}: {first_line[:200]}）")
                 unstored, result = result.pdf, Result(ACCESS_FAILED, EVIDENCE_FAILED + message, error=message,
-                                                      retries=result.retries)
+                                                      retries=result.retries, forget_refused=redo)
                 if unstored and unstored.written:
                     remove_unreferenced_pdf(engine, unstored.sha256, report_id=report_id, run_id=summary.run_id)
                 try:
@@ -824,6 +876,7 @@ def explain_unselected(engine, ids: list[int], selected: list[int], settings: Fu
             elif r.duplicate_of is not None:
                 why = f"和 #{r.duplicate_of} 近似重複，不處理"
             elif (r.report_access is not None and not redo
+                  and not _refused_files(r.pdf_refused)[1]
                   and not worth_another_try(r.report_access, r.report_error, r.report_retries, settings)):
                 why = f"已經試過（{ACCESS_LABELS.get(r.report_access, r.report_access)}）；要再試一次請加 --redo"
             else:

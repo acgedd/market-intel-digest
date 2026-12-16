@@ -225,6 +225,8 @@ class Report(Base):
     # pdf_sha256 of the downloaded PDF that was found to be the report itself (identity.py, or the report's own
     # address). NULL or another value: not checked yet
     pdf_checked_sha256: Mapped[str | None] = mapped_column(String(64))
+    # downloads that turned out not to be the report: JSON {"files": [{"sha256", "url", "reason"}], "search_again"}
+    pdf_refused: Mapped[str | None] = mapped_column(Text)
     full_text_tries: Mapped[int | None] = mapped_column(Integer)     # failed tries to write the summary again from this PDF
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC

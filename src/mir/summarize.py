@@ -36,7 +36,8 @@ relevance_levels (高 / 中) and that has no summary yet:
    its checks, then is replaced in one transaction (write_summary_from_pdf).
 8. Before the text of a downloaded PDF is used for the first time, the cheap
    model is asked whether it is the report at all (identity.py). If not, the
-   PDF is taken away and the report is treated as if it had none.
+   PDF is taken away and the report is treated as if it had none. A run
+   without --ids starts with this question for every unchecked PDF.
 
 Each AI call logs tokens, cache tokens and cost (llm.py, step "summarize");
 each report adds a "summarize_result" row; the run ends with "summarize_run".
@@ -155,6 +156,10 @@ class OutputError(ValueError):
 
 class ReportTooCostly(OutputError):
     """Reading the saved PDF would cost more than one report may; nothing was sent to the AI."""
+
+
+class PdfNotChecked(OutputError):
+    """Nobody has found out yet whether the downloaded PDF is the report at all (identity.py)."""
 
 
 class SummaryNotReplaced(OutputError):
@@ -892,6 +897,7 @@ class SummarizeSummary:
     checks: Counter = field(default_factory=Counter)    # downloaded PDFs asked about (identity.py): answer -> number
     check_cost_usd: float = 0.0            # ... and what that cost (in cost_usd too)
     unsettled: set[int] = field(default_factory=set)    # asked in vain: not asked again in this run
+    outages_in_a_row: int = 0
 
     @property
     def cost_usd(self) -> float:
@@ -1006,7 +1012,8 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         r.summary_basis = row.basis
         r.report_text_used_chars = row.used_chars
         r.summary_pdf_sha256 = row.pdf_sha256
-        r.full_text_tries = None
+        if row.basis == BASIS_REPORT_PDF:
+            r.full_text_tries = None
         if row.basis == BASIS_REPORT_PDF:
             if r.pdf_sha256 == row.pdf_sha256:
                 r.report_error = None      # the PDF was read: an earlier "not read" note no longer holds
@@ -1096,9 +1103,12 @@ class _SummaryWriter:
     def settle_pdf(self, r: Report, summary: SummarizeSummary, meanwhile: str) -> tuple[Report, bool]:
         """Make sure that a downloaded PDF is the report before it is read (identity.py). Returns the report as it is
         afterwards, and whether its PDF (if it still has one) may be used now. False: there was no answer, nothing is
-        decided; `meanwhile` says in the activity row what happens instead. Raises MonthlyBudgetExceeded."""
+        decided; `meanwhile` says in the activity row what happens instead. Each report is asked about once in a run.
+        Raises MonthlyBudgetExceeded."""
         if report_pdf_text(r) is None or identity.is_settled(r):
             return r, True
+        if r.id in summary.unsettled:
+            return r, False
 
         def note(answer: str, text: str, cost: float, error: str | None = None) -> None:
             summary.checks[answer] += 1
@@ -1116,16 +1126,27 @@ class _SummaryWriter:
             note(identity.NO_ANSWER, f"無法確認 PDF 是不是這份報告；{meanwhile}，下次再確認",
                  getattr(exc, "cost_usd", 0.0), error=str(exc))
             summary.unsettled.add(r.id)
+            if isinstance(exc, LLMUnavailable):
+                summary.outages_in_a_row += 1
+            else:                           # it would hold a place in front of the others for ever
+                _update_report(self.engine, r.id, full_text_tries=(r.full_text_tries or 0) + 1)
             return r, False
+        summary.outages_in_a_row = 0
         if answer.verdict == identity.SAME:
-            _update_report(self.engine, r.id, pdf_checked_sha256=r.pdf_sha256)
-            r.pdf_checked_sha256 = r.pdf_sha256
+            # tries so far were answers that could not be used: an unchecked PDF is never read
+            _update_report(self.engine, r.id, pdf_checked_sha256=r.pdf_sha256, full_text_tries=None)
+            r.pdf_checked_sha256, r.full_text_tries = r.pdf_sha256, None
             note(answer.verdict, answer.reason, result.cost_usd)
             return r, True
         error = reject_pdf(self.engine, r.id, r.pdf_sha256, answer.reason, run_id=self.run_id)
         note(answer.verdict, "PDF 不是這份報告，已移除" if error else "PDF 已經換成另一份，下次再確認", result.cost_usd,
              error=error)
-        return _load_report(self.engine, r.id), error is not None
+        r = _load_report(self.engine, r.id)
+        if error and r.summary and r.summary_basis == BASIS_REPORT_PDF:
+            # written from an earlier PDF that this one had replaced: both are gone, so it is written from the page
+            reset_summary([r.id], engine=self.engine, run_id=self.run_id)
+            r = _load_report(self.engine, r.id)
+        return r, error is not None
 
     def pdf_input(self, r: Report, row: SummaryRow) -> tuple[str, str] | None:
         """(basis, content) from the saved PDF, None when there is none. Raises ReportTooCostly (nothing was sent)
@@ -1203,6 +1224,8 @@ class _SummaryWriter:
         prepared = self.pdf_input(r, row)
         if prepared is None:
             raise OutputError("這篇報告沒有已保存的 PDF 全文")
+        if not identity.is_settled(r):
+            raise PdfNotChecked("還沒有確認下載的 PDF 是不是這份報告")
         self.write(r, row, prepared)
         if (row.check == CHECK_NEEDS_REVIEW and not accept_needs_review
                 and r.summary and r.summary_check != CHECK_NEEDS_REVIEW):
@@ -1215,9 +1238,8 @@ def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = Non
                            run_id: str | None = None, echo=None, per_report_cap: bool = True,
                            accept_needs_review: bool = False) -> SummaryRow:
     """Write the summary of ONE report from its saved PDF (reports.report_text) and replace the one it has, if any.
-    Relevance, duplicates and earlier refusals are not asked, and neither is whether the PDF really is the report:
-    that is the caller's choice. For a PDF the client uploaded there is no question; for a downloaded one
-    (identity.is_settled(r) is False) ask first, as summarize_reports does.
+    Relevance, duplicates and earlier refusals are not asked: that is the caller's choice. A downloaded PDF must have
+    been found to be the report (identity.is_settled); for one the client uploaded there is no question.
 
     Replace only on success: the old summary, its key points, numbers, readers, flags and English version stay as
     they are until the new summary is complete; then everything is replaced in one transaction. What the client chose
@@ -1228,7 +1250,7 @@ def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = Non
     other summary; otherwise it does not replace a summary that passed them.
 
     Returns the row that was saved (check, cost_usd, problems). Raises, with nothing changed in the report:
-    MonthlyBudgetExceeded; ReportTooCostly (cap of one report, nothing was sent); SummaryNotReplaced (the new one
+    MonthlyBudgetExceeded; PdfNotChecked and ReportTooCostly (nothing was sent); SummaryNotReplaced (the new one
     failed its checks); another OutputError (no such report, no PDF text, unusable answer) or LLMError. The caller
     records the failure."""
     engine = init_db(engine or get_engine())
@@ -1267,33 +1289,59 @@ def select_for_full_text(session: Session, settings: SummarizeSettings) -> list[
         .order_by(group, func.coalesce(Report.full_text_tries, 0), *newest)))
 
 
+MAX_OUTAGES_IN_A_ROW = 3            # then the service is down: no use in asking about the others in this run
+
+
+def select_unchecked_pdfs(session: Session) -> list[int]:
+    """Every report with a downloaded PDF nobody has asked about (identity.py), whatever else holds for it: its page
+    offers that file as the report. First those that wait for their summary, then the least often tried, then in the
+    order of curation.in_order_of_use()."""
+    return list(session.scalars(
+        select(Report.id)
+        .outerjoin(ReportCuration, ReportCuration.report_id == Report.id)
+        .outerjoin(NewsletterUse, NewsletterUse.report_id == Report.id)
+        .where(Report.pdf_source == identity.PDF_SOURCE_DOWNLOAD, Report.pdf_sha256.is_not(None),
+               func.coalesce(Report.pdf_checked_sha256, "") != Report.pdf_sha256,
+               func.trim(func.coalesce(Report.report_text, "")) != "")
+        .order_by(Report.summary.is_not(None), func.coalesce(Report.full_text_tries, 0), *in_order_of_use())))
+
+
+def _settle_all(writer: _SummaryWriter, summary: SummarizeSummary, limit: int | None) -> None:
+    """Ask about the PDFs that were not checked yet, before any summary is written and apart from the rewrites, inside
+    the cost caps of the run. Raises MonthlyBudgetExceeded."""
+    settings = writer.settings
+    with Session(writer.engine) as session:
+        unchecked = select_unchecked_pdfs(session)
+    most = settings.max_identity_checks_per_run
+    for report_id in unchecked[:min(most, limit) if limit else most]:
+        if summary.cost_usd >= settings.max_cost_usd_per_run or summary.outages_in_a_row >= MAX_OUTAGES_IN_A_ROW:
+            break
+        r = _load_report(writer.engine, report_id)
+        writer.settle_pdf(r, summary, "保留原本的摘要" if r.summary else "先用網頁內容摘要")
+
+
 def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, limit: int | None) -> None:
     """After the reports without a summary: write some summaries again from a PDF that arrived after them, inside the
     cost caps of the run. Reaching the cap of the run here is no error: the rest is simply left for the next run."""
     settings, engine = writer.settings, writer.engine
     with Session(engine) as session:
-        waiting = [x for x in select_for_full_text(session, settings) if x not in summary.unsettled]
+        waiting = select_for_full_text(session, settings)
     left = settings.max_full_text_upgrades_per_run
     if limit:
         left = min(left, limit - len(summary.rows))
     for report_id in waiting:
         if left <= 0 or summary.cost_usd >= settings.max_cost_usd_per_run:
             break
-        r, row = _load_report(engine, report_id), None
+        r = _load_report(engine, report_id)
+        if not identity.is_settled(r):      # no answer yet, or beyond the number of questions: its turn comes later
+            continue
+        row = SummaryRow(report_id=r.id, title=r.title or "")
+        summary.rows.append(row)
         try:
-            r, may_read = writer.settle_pdf(r, summary, "保留原本的摘要")
-            if not may_read:
-                left -= 1                   # asked in vain: an outage must not ask for the whole backlog
-                continue
-            if report_pdf_text(r) is None:  # it was not the report: the next one takes its turn
-                continue
-            row = SummaryRow(report_id=r.id, title=r.title or "")
-            summary.rows.append(row)
             writer.from_pdf(r, row, accept_needs_review=False)
             summary.upgraded.append(r.id)
         except MonthlyBudgetExceeded as exc:
-            if row is not None:
-                summary.rows.pop()
+            summary.rows.pop()
             _stop_for_month(writer, summary, exc, len(waiting) - len(summary.upgraded))
             break
         except ReportTooCostly as exc:      # costs nothing: the next one takes its turn
@@ -1348,8 +1396,17 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
     version = settings.prompt_version
     writer = _SummaryWriter(config or load_keyword_config(), settings, engine, client, summary.run_id, echo)
 
-    with Session(engine, expire_on_commit=False) as session:
-        reports = select_for_summary(session, settings.relevance_levels, ids, limit)
+    if ids is None:
+        try:
+            _settle_all(writer, summary, limit)
+        except MonthlyBudgetExceeded as exc:
+            with Session(engine) as session:
+                left = len(select_for_summary(session, settings.relevance_levels, ids, limit))
+            _stop_for_month(writer, summary, exc, left)
+    reports: list[Report] = []
+    if not summary.monthly_budget_stop:
+        with Session(engine, expire_on_commit=False) as session:
+            reports = select_for_summary(session, settings.relevance_levels, ids, limit)
 
     for r in reports:
         if summary.cost_usd >= settings.max_cost_usd_per_run:
