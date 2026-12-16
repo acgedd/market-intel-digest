@@ -115,8 +115,10 @@ SUMMARY_SOURCE_LABELS = {SOURCE_REPORT_PDF: "全文", SOURCE_WEB_INTRO: "僅網�
 def summary_source(report: Report, row: ReportCuration | None) -> str | None:
     """"report_pdf": the saved summary was written from the PDF. "web_intro": the type in use is Full Report, it
     has a summary, and that summary was not written from the PDF. None: everything else (News, Short Article,
-    not judged, no summary yet), shown as before. The one place this is decided, for the API, the export and the
-    newsletter."""
+    not judged, no summary yet, and an internal upload: its summary is written from the uploaded file, there is no
+    web page), shown as before. The one place this is decided, for the API, the export and the newsletter."""
+    if report.source_type == "upload":
+        return None
     if report.summary_basis == BASIS_REPORT_PDF:
         return SOURCE_REPORT_PDF
     if report.summary and effective_content_type(report, row) == CONTENT_FULL_REPORT:
