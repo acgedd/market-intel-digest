@@ -15,8 +15,18 @@ max_reports_per_run = 40
 max_retries = 2
 
 # A link or button whose text has one of these words is treated as the way to the full report.
-# Lower case. A link that ends in .pdf is always a candidate, with or without these words.
-link_words = ["download", "get your copy", "white paper", "whitepaper", "e-book", "ebook", "下載", "白皮書"]
+# Lower case. A word counts at the beginning of a word of the text ("download" in "Downloads", not "ebook" in
+# "Facebook"). A link that ends in .pdf is always a candidate, with or without these words.
+link_words = [
+  "download", "get your copy", "white paper", "whitepaper", "e-book", "ebook", "read the report",
+  "read the full report", "full report", "get the report", "access the report", "view the report",
+  "download the report", "get access", "下載", "白皮書", "完整報告", "取得報告", "閱讀報告", "索取報告",
+]
+# Links to these sites (and their subdomains) are share and follow buttons, never the way to a report.
+ignored_link_hosts = [
+  "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",
+  "pinterest.com", "reddit.com", "t.me", "wa.me", "line.me", "social-plugins.line.me", "threads.net", "tiktok.com",
+]
 
 # Only Full Reports with these relevance levels are looked for (高 / 中 / 低).
 relevance_levels = ["高", "中"]
@@ -26,11 +36,13 @@ min_pdf_text_chars = 200
 # A PDF with more text than this (characters) is not kept either.
 max_pdf_text_chars = 3000000
 
-# Is the downloaded PDF really the report? A page also links to other files (terms, brochures). The words of the
-# report's title are looked for in the link text, the file name, the title inside the PDF and the first 3,000
-# characters of its text. At least this many different words must be there (or half of them, when the title has
-# fewer than four). Words have three letters or more; Chinese is compared two characters at a time.
+# Is the downloaded PDF really the report? A page also links to other files (a brief, a cited paper), and calling
+# one of them the report is worse than missing the report. The report's title is compared with the link text, the
+# file name, the title inside the PDF and the first 3,000 characters of its text (the rules: src/mir/title_match.py).
+# Link, file name and PDF title together need this many words of the title ...
 min_title_match_words = 2
+# ... and with the text this share (0 to 1) of the words about its subject (no years, no words of the lists below).
+min_title_match_share = 0.6
 # Never compared: they say nothing about the subject.
 title_stop_words = [
   "the", "and", "for", "with", "from", "new", "how", "why", "what", "your", "our", "its", "into", "are",
@@ -44,15 +56,21 @@ title_generic_words = [
   "insights", "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望",
   "調查", "研究", "分析", "指南", "最新", "發布",
 ]
-# A file whose name (or link text) has one of these is another document, unless the report's title has the word too.
+# A file or link named like this is another document (terms, a sample, a brochure), unless the report's title has the
+# word too. Such links and buttons are ignored.
 other_document_words = [
   "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
   "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-  "order form", "條款", "隱私", "型錄",
+  "order form", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+  "條款", "隱私", "型錄", "樣本", "試閱", "目錄",
 ]
+
+# Markers of the list below that only say who counts the visitors: alone they never mean that a page asks for data.
+tracker_markers = ["munchkin", "pardot", "eloqua"]
 
 # Form services. If one of the markers is in the page's HTML, the page has a form of that service.
 # "name" = ["marker", ...]; letter case does not matter.
+# Markers in tracker_markers (above) are also on pages that only count their visitors.
 [form_signals]
 Marketo = ["mktoform", "munchkin"]
 HubSpot = ["hsforms", "hbspt.forms"]
