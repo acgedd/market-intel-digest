@@ -208,6 +208,7 @@ class Report(Base):
     form_fields: Mapped[str | None] = mapped_column(Text)
     access_evidence: Mapped[str | None] = mapped_column(Text)        # one sentence: why report_access has its value
     report_error: Mapped[str | None] = mapped_column(Text)           # why the full report was not obtained or not read
+    report_retries: Mapped[int | None] = mapped_column(Integer)      # further tries after a failure worth another one
     pdf_url: Mapped[str | None] = mapped_column(Text)                # where the saved PDF came from (final URL)
     pdf_sha256: Mapped[str | None] = mapped_column(String(64))       # the file is <MIR_PDF_DIR>/<pdf_sha256>.pdf
     pdf_bytes: Mapped[int | None] = mapped_column(Integer)
