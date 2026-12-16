@@ -331,7 +331,9 @@ def test_fp05_a_form_with_a_button_wins_over_a_failed_or_paid_link(engine, frs, 
     rid = add_report(engine, links=[link()], form_fields=form())
     run(engine, Web({PDF_URL: status(code)}), frs)
     r = get(engine, rid)
-    assert r.report_access == "form_required" and r.report_error is None and "Marketo" in r.access_evidence
+    assert r.report_access == "form_required" and "Marketo" in r.access_evidence
+    # what was tried and failed stays visible; a link behind a paywall is not a failed attempt
+    assert r.report_error == (None if code == 402 else f"HTTP {code}：{PDF_URL}")
 
 
 def test_fp05_a_pdf_that_can_be_downloaded_wins_over_a_form(engine, frs, pdf_dir):
@@ -403,7 +405,7 @@ def test_fp07_paid_is_reported_before_another_links_failure(engine, frs, pdf_dir
     rid = add_report(engine, links=[link(gone), link(wall)])
     run(engine, Web({wall: status(402)}), frs)
     r = get(engine, rid)
-    assert r.report_access == "paid" and "HTTP 402" in r.access_evidence and r.report_error is None
+    assert r.report_access == "paid" and "HTTP 402" in r.access_evidence and r.report_error == f"HTTP 404：{gone}"
 
 
 def test_fp07_a_free_copy_after_a_paid_link_is_still_free(engine, frs, pdf_dir):
@@ -580,7 +582,7 @@ def test_a_scanned_pdf_without_text_is_not_saved(engine, frs, pdf_dir):
 
 
 def test_the_text_limit_comes_from_the_settings(engine, tmp_path, pdf_dir):
-    data = make_pdf(text="Cover page only")
+    data = make_pdf(text="Security: cover page only")
     rid = add_report(engine, links=[link()])
     run(engine, Web({PDF_URL: pdf(data)}), fr_settings(tmp_path, min_pdf_text_chars=5))
     assert get(engine, rid).report_access == "free" and stored_files(pdf_dir) == [f"{sha256(data)}.pdf"]
@@ -905,7 +907,7 @@ def test_fp28_redo_tries_a_failed_report_again(engine, frs, pdf_dir):
     assert r.access_evidence == f"下載成功：{PDF_URL}" and r.pdf_sha256 == sha256(data)
 
 
-def test_fp28_redo_replaces_the_old_pdf_columns_and_keeps_the_old_file(engine, frs, pdf_dir):
+def test_fp28_redo_replaces_the_old_pdf_columns_and_removes_the_old_file(engine, frs, pdf_dir):
     old, new = pdf_bytes("old-edition"), pdf_bytes("new-edition", pages=2)
     rid = add_report(engine, links=[link()])
     run(engine, Web({PDF_URL: pdf(old)}), frs)
@@ -914,7 +916,7 @@ def test_fp28_redo_replaces_the_old_pdf_columns_and_keeps_the_old_file(engine, f
     r = get(engine, rid)
     assert (r.pdf_sha256, r.pdf_bytes, r.pdf_pages) == (sha256(new), len(new), 2)
     assert "variant new-edition" in r.report_text and "variant old-edition" not in r.report_text
-    assert stored_files(pdf_dir) == sorted([f"{sha256(old)}.pdf", f"{sha256(new)}.pdf"])
+    assert stored_files(pdf_dir) == [f"{sha256(new)}.pdf"]
 
 
 def test_fp28_redo_still_only_takes_relevant_full_reports(engine, frs, pdf_dir):
