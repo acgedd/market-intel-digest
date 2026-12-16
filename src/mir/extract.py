@@ -62,6 +62,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from functools import lru_cache
 from itertools import islice
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
@@ -73,8 +74,9 @@ from sqlalchemy.orm import Session
 
 from mir.db import (EXTRACT_BLOCKED, EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRICTED, Report,
                     get_engine, init_db, log_activity, new_run_id)
-from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, load_extract_settings,
+from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, domain_matches, load_extract_settings,
                           load_fullreport_settings)
+from mir.title_match import file_names_report, names_another_document, url_words
 
 STEP = "extract"
 MAX_REDIRECTS = 5
@@ -613,9 +615,26 @@ def _one_line(text: str | None) -> str:
     return " ".join((text or "").split())
 
 
+@lru_cache(maxsize=8)
+def _word_pattern(words: tuple[str, ...]) -> re.Pattern | None:
+    """One of `words` at the beginning of a word ("ebook" is in "Our ebooks", not in "Facebook"). Chinese words have
+    no spaces around them: they count anywhere."""
+    parts = [(r"(?<![a-z0-9])" if word[0].isascii() else "") + re.escape(word) for word in words if word]
+    return re.compile("|".join(parts)) if parts else None
+
+
 def _has_word(text: str, words: tuple[str, ...]) -> bool:
-    low = text.lower()
-    return any(word in low for word in words)
+    pattern = _word_pattern(words)
+    return pattern is not None and pattern.search(text.lower()) is not None
+
+
+def offers_another_document(text: str, url: str | None, title: str | None, settings: FullReportSettings) -> bool:
+    """A link or button to a sample, a brochure, the terms: its text or the path of its URL says so, and the title
+    of the report does not have the word. A file that is named like the report is not refused for its link text
+    ("The report. See also our privacy policy")."""
+    if url and names_another_document(url_words(url), title, settings):
+        return True
+    return names_another_document(text, title, settings) and not (url and file_names_report(url, title, settings))
 
 
 def _own_page(base_url: str) -> str:
@@ -652,29 +671,38 @@ def _is_pdf_path(url: str) -> bool:
     return urlsplit(url).path.lower().endswith(".pdf")
 
 
-_FRAME_TAGS = ("header", "nav", "footer")
-_FRAME_ROLES = {"banner", "navigation", "contentinfo"}
+_MENU, _EDGE, _CONTENT = {"nav", "navigation"}, {"header", "footer", "banner", "contentinfo"}, {"main", "article"}
 
 
 def _content_links(tree):
-    """The <a> elements of the page's content, in document order. What is inside <header>, <nav>, <footer> (or an
-    element with such a role) is the frame every page of the site has: its files are not this page's report."""
+    """The <a> elements of the page's content, in document order. The menus, the header and the footer are the frame
+    every page of the site has: its files are not this page's report. The nearest element decides, because broken
+    HTML often has the whole content inside a <header> that was never closed. A <header> or <footer> inside <main>
+    or <article> belongs to the content; a menu never does."""
     from lxml import etree
 
-    walker = etree.iterwalk(tree, events=("start",))
-    for _event, element in walker:
-        roles = (element.get("role") or "").lower().split()
-        if element.tag in _FRAME_TAGS or _FRAME_ROLES.intersection(roles):
-            walker.skip_subtree()
-        elif element.tag == "a":
+    in_frame, in_content, opened = False, False, []     # opened: (element, what held outside of it)
+    for event, element in etree.iterwalk(tree, events=("start", "end")):
+        if event == "end":
+            if opened and opened[-1][0] is element:
+                _, in_frame, in_content = opened.pop()
+            continue
+        kinds = {element.tag, *(element.get("role") or "").lower().split()}
+        if kinds & _CONTENT or kinds & _MENU or (kinds & _EDGE and not in_content):
+            opened.append((element, in_frame, in_content))
+            in_frame = not kinds & _CONTENT
+            in_content = in_content or not in_frame
+        if element.tag == "a" and not in_frame:
             yield element
 
 
-def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) -> list[dict]:
+def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, title: str | None = None) -> list[dict]:
     """Links on an HTML page that may lead to the full report, at most MAX_REPORT_LINKS:
     [{"url", "text", "kind"}]. kind "pdf": the URL path ends in .pdf. kind "page": the link's text, title or
     aria-label has one of settings.link_words. PDF links first, then pages, each in document order; the same URL
-    once. Links in the header, the menus and the footer of the page are left out (_content_links).
+    once. Left out: links in the header, the menus and the footer of the page (_content_links), links to
+    settings.ignored_link_hosts, and links to a sample, a brochure or the like (offers_another_document; `title` is
+    the report's title, which may have such a word itself).
     Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none).
     The work is bounded whatever the page holds: only the first MAX_SCAN_HTML_BYTES are read, at most
     MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added."""
@@ -694,7 +722,7 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) 
             break
         try:
             url = _link_target(a.get("href"), base_url)
-            if url is None or url in seen:
+            if url is None or url in seen or domain_matches(_host(url), settings.ignored_link_hosts):
                 continue
             if _is_pdf_path(url):
                 kind, bucket = "pdf", pdfs
@@ -705,6 +733,8 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) 
             text = budget.text_of(a)
             if kind == "page" and not _has_word(
                     " ".join((text, a.get("title") or "", a.get("aria-label") or "")), settings.link_words):
+                continue
+            if offers_another_document(text, url, title, settings):
                 continue
             seen.add(url)
             bucket.append({"url": url, "text": text[:MAX_LINK_TEXT_CHARS], "kind": kind})
@@ -736,20 +766,29 @@ def _has_usable_href(element) -> bool:
     return bool(href) and not href.startswith(("#", "javascript:"))
 
 
-def detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
+def has_form_script(body: bytes, settings: FullReportSettings) -> bool:
+    """The page loads a form of one of the form services (settings.form_signals); a marker that is also there when
+    the service only counts visitors (settings.tracker_markers) is not enough."""
+    low = _decode_html(_scan_part(body)).lower()
+    return any(m and m in low for markers in settings.form_signals.values() for m in markers
+               if m not in settings.tracker_markers)
+
+
+def detect_form(body: bytes, settings: FullReportSettings, title: str | None = None) -> dict | None:
     """What on an HTML page looks like "leave your details to get the report":
     {"signals": [...], "fields": [...], "cta": [...]}, or None when all three are empty.
     signals: the form services (settings.form_signals) whose marker is in the HTML, plus "form" for a <form>
     with an email input that is not a search form. fields: the inputs a person fills in on such a form.
-    cta: texts of buttons, and of links that go nowhere, that have one of settings.link_words.
+    cta: texts of buttons, and of links that go nowhere or to a place on the same page (#form), that have one of
+    settings.link_words; not the ones that offer a sample or a brochure (`title`: as in find_report_links).
     Only reads the bytes it is given: nothing is filled in, nothing is sent. Never raises."""
     try:
-        return _detect_form(body, settings)
+        return _detect_form(body, settings, title)
     except Exception:  # noqa: BLE001 - a page that cannot be parsed shows no form
         return None
 
 
-def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
+def _detect_form(body: bytes, settings: FullReportSettings, title: str | None) -> dict | None:
     body = _scan_part(body)
     low = _decode_html(body).lower()
     signals = [name for name, markers in settings.form_signals.items() if any(m and m in low for m in markers)]
@@ -787,7 +826,8 @@ def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
             if element.tag == "a" and _has_usable_href(element):
                 continue                      # a real link is a candidate (find_report_links), not a button
             text = budget.text_of(element)[:MAX_LINK_TEXT_CHARS]
-            if text and text not in seen_cta and _has_word(text, settings.link_words):
+            if (text and text not in seen_cta and _has_word(text, settings.link_words)
+                    and not offers_another_document(text, None, title, settings)):
                 seen_cta.add(text)
                 cta.append(text)
     if not (signals or fields or cta):
@@ -828,8 +868,8 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date,
         elif kind == "html":
             outcome = parse_html(body, final_url, today)
             if fullreport is not None:
-                outcome.report_links = find_report_links(body, final_url, fullreport)
-                outcome.form = detect_form(body, fullreport)
+                outcome.report_links = find_report_links(body, final_url, fullreport, title=outcome.title)
+                outcome.form = detect_form(body, fullreport, title=outcome.title)
         elif kind == "text":
             outcome = Outcome(EXTRACT_OK, text=_clean(body.decode("utf-8", errors="replace")),
                               publisher=_host(final_url), final_url=final_url, content_type="text")

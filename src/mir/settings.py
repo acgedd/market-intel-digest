@@ -110,6 +110,8 @@ class SummarizeSettings:
     max_report_chars: int = 300000            # only the first N characters of the PDF text are sent to the AI
     max_cost_usd_per_report: float = 0.5      # estimated input cost above this: the PDF is not read
     chars_per_token: float = 2.5              # for that estimate
+    max_full_text_upgrades_per_run: int = 5   # summaries written again from a PDF that arrived after them
+    max_full_text_tries: int = 2              # tries of one such rewrite before it is left alone
 
 
 # Is a downloaded PDF the report? Its words are compared with the words of the report's title (title_match.py).
@@ -123,10 +125,15 @@ TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (
     "technologies", "trend", "trends", "outlook", "survey", "study", "research", "analysis", "insight", "insights",
     "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望", "調查",
     "研究", "分析", "指南", "最新", "發布")
-OTHER_DOCUMENT_WORDS = (   # a file with one of these in its name is another document (unless the title has it too)
+OTHER_DOCUMENT_WORDS = (   # a file or link named like this is another document (unless the title has the word too)
     "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
     "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-    "order form", "條款", "隱私", "型錄")
+    "order form", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+    "條款", "隱私", "型錄", "樣本", "試閱", "目錄")
+IGNORED_LINK_HOSTS = (     # share and follow buttons: never the way to a report (subdomains included)
+    "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",
+    "pinterest.com", "reddit.com", "t.me", "wa.me", "line.me", "social-plugins.line.me", "threads.net", "tiktok.com")
+TRACKER_MARKERS = ("munchkin", "pardot", "eloqua")     # markers of form_signals that only say who counts the visitors
 
 
 @dataclass(frozen=True)
@@ -144,6 +151,9 @@ class FullReportSettings:
     title_stop_words: tuple[str, ...] = TITLE_STOP_WORDS           # lower case, like the next two
     title_generic_words: tuple[str, ...] = TITLE_GENERIC_WORDS
     other_document_words: tuple[str, ...] = OTHER_DOCUMENT_WORDS
+    min_title_match_share: float = 0.6            # ... and this share of the title's subject words
+    ignored_link_hosts: tuple[str, ...] = IGNORED_LINK_HOSTS
+    tracker_markers: tuple[str, ...] = TRACKER_MARKERS
 
 
 @dataclass(frozen=True)
@@ -375,6 +385,9 @@ def _full_report_limits(data: dict, path: Path) -> dict:
     limits: dict = {}
     if "max_report_chars" in table:
         limits["max_report_chars"] = _whole_number(table, "max_report_chars", 1, path)
+    for key, minimum in (("max_full_text_upgrades_per_run", 0), ("max_full_text_tries", 1)):
+        if key in table:
+            limits[key] = _whole_number(table, key, minimum, path)
     for key in ("max_cost_usd_per_report", "chars_per_token"):
         if key in table:
             limits[key] = _positive(table, key, path)
@@ -406,9 +419,15 @@ def _newer_fullreport_keys(data: dict, path: Path) -> dict:
     """Keys added to config/fullreport.toml later. One that is not there keeps its default, so an older file loads."""
     minimums = {"max_pdf_text_chars": 1, "max_retries": 0, "max_reports_per_run": 1, "min_title_match_words": 1}
     found: dict = {key: _whole_number(data, key, minimum, path) for key, minimum in minimums.items() if key in data}
-    for key in ("title_stop_words", "title_generic_words", "other_document_words"):
+    for key in ("title_stop_words", "title_generic_words", "other_document_words", "tracker_markers"):
         if key in data:
             found[key] = tuple(word.lower() for word in _str_list(data, key, path, allow_empty=True))
+    if "ignored_link_hosts" in data:
+        found["ignored_link_hosts"] = _domain_list(data, "ignored_link_hosts", path)
+    if "min_title_match_share" in data:
+        found["min_title_match_share"] = _positive(data, "min_title_match_share", path)
+        if found["min_title_match_share"] > 1:
+            raise SettingsError(f"{path.name}：min_title_match_share 不能大於 1")
     return found
 
 
