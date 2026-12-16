@@ -9,6 +9,7 @@ import {
   TEXT_EN,
   TEXT_ZH,
   UPLOADED,
+  curationServer,
   fgCuration,
   fgDetail,
   fieldsEn,
@@ -41,12 +42,15 @@ afterEach(() => vi.unstubAllGlobals());
 async function open(change: Record<string, unknown> = {}, lang: "zh-Hant" | "en" = "zh-Hant", extra: Record<string, FakeHandler> = {}): Promise<FakeCall[]> {
   localStorage.setItem("mir.lang", lang);
   const report = fgDetail(ID, { title: TITLE, ...change }) as unknown as Record<string, unknown>;
-  const state = fgCuration(ID, Boolean(report.skip_download), report.report_access as string | null, report.content_type as string | null);
+  const server = curationServer(
+    fgCuration(ID, Boolean(report.skip_download), report.report_access as string | null, report.content_type as string | null),
+  );
   const calls = installFetch({
     "GET /api/auth/me": () => json(200, ME),
     "GET /api/reports/filters": () => json(200, OPTIONS),
     "GET /api/curation/reports": () => json(200, curationPage([curationItem(ID)])),
-    [`GET /api/reports/${ID}/curation`]: () => json(200, { curation: state, history: [] }),
+    [`GET /api/reports/${ID}/curation`]: server.get,
+    [`PUT /api/reports/${ID}/classification`]: server.put,
     [`GET /api/reports/${ID}`]: () => json(200, report),
     ...extra,
   });
@@ -254,9 +258,7 @@ describe("report detail page: 不下載 in the curation panel", () => {
   const putBodies = (calls: FakeCall[]) => calls.filter((c) => c.method === "PUT").map((c) => JSON.parse(String(c.init.body)));
 
   it("FG-09 a waiting report has the button; a click saves it and shows the pressed button, the tick and one toast", async () => {
-    const calls = await open({}, "zh-Hant", {
-      [PUT]: () => json(200, { curation: fgCuration(ID, true), changed: true, warnings: [] }),
-    });
+    const calls = await open();
     const toggle = await panel().findByTestId("skip-download-toggle");
     expect(toggle).toHaveTextContent(new RegExp(`^${TEXT_ZH.skipToggle}$`));
     expect(toggle).toHaveAttribute("aria-pressed", "false");
@@ -268,9 +270,7 @@ describe("report detail page: 不下載 in the curation panel", () => {
   });
 
   it("FG-09 a report already marked 不下載 shows the button pressed and a click takes it back", async () => {
-    const calls = await open({ skip_download: true, download_pending: false }, "zh-Hant", {
-      [PUT]: () => json(200, { curation: fgCuration(ID, false), changed: true, warnings: [] }),
-    });
+    const calls = await open({ skip_download: true, download_pending: false });
     const toggle = await panel().findByTestId("skip-download-toggle");
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(toggle);

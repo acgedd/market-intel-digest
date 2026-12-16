@@ -45,10 +45,6 @@ export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { repo
   const { pushError } = useNotices();
   const seq = useRef(0); // one number per request; only the newest answer is used
   const acRef = useRef<AbortController | null>(null);
-  // the state on screen, and the one that was on screen when the last save answered
-  const shown = useRef<Curation | null>(null);
-  const beforeSave = useRef<Curation | null>(null);
-  shown.current = load.status === "ok" ? load.curation : null;
 
   /** Load (first time: shows loading) or refresh (after a save: quiet). A newer request cancels the older one. */
   const fetchCuration = useCallback(
@@ -60,15 +56,7 @@ export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { repo
       apiFetch<ReportCuration>(`/api/reports/${reportId}/curation`, { signal: ac.signal })
         .then((data) => {
           if (mine !== seq.current) return;
-          // The refresh after a save is for the history. An answer that is exactly the state from before that save
-          // was read before the save landed: it never undoes what the save answered (any real change, also one from
-          // another tab, has a new `updated_at` and is taken).
-          const stale = quiet && beforeSave.current !== null && JSON.stringify(data.curation) === JSON.stringify(beforeSave.current);
-          setLoad((s) =>
-            stale && s.status === "ok"
-              ? { ...s, history: data.history, historyError: false }
-              : { status: "ok", curation: data.curation, history: data.history, historyError: false },
-          );
+          setLoad({ status: "ok", curation: data.curation, history: data.history, historyError: false });
         })
         .catch((err) => {
           if (isAbort(err) || mine !== seq.current) return;
@@ -88,7 +76,6 @@ export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { repo
 
   useEffect(() => {
     setLoad({ status: "loading" });
-    beforeSave.current = null;
     fetchCuration(false);
     return () => {
       seq.current++; // nothing that is still on its way may change the screen
@@ -99,7 +86,6 @@ export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { repo
   // after a save: show the new state at once, then fetch it again with the history (quietly, no loading flash)
   const saved = useCallback(
     (curation: Curation) => {
-      beforeSave.current = shown.current;
       setLoad((s) => (s.status === "ok" ? { ...s, curation } : s));
       fetchCuration(true);
     },
