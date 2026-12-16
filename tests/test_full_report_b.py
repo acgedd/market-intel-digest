@@ -10,6 +10,7 @@ columns and migrate, the PDF folder, the command line, the deploy bundle. The ot
     tests/test_full_report_b_pipeline.py  the new pipeline step
     tests/test_full_report_b_hardening.py bounded work on hostile pages and PDFs, text-aware cost estimate
     tests/test_full_report_b_review.py    the rules added after the code and security reviews (marked [R] below)
+    tests/test_fetch_hardening.py         hostile servers, addresses, pages and texts (marked [S] below)
     tests/full_report_b_support.py        builders shared by these files (not a test module)
 
 INTERFACE CONTRACT (what these tests check; the implementation follows it)
@@ -119,9 +120,29 @@ load_fullreport_settings(). When the report's own URL is a PDF, report_links is
 [{"url": <final url>, "text": "", "kind": "pdf"}]. Nothing else about the extract step changes (statuses, reasons,
 activity rows, extracted_text).
 
-[R] PoliteFetcher: one answer may take max_download_seconds as a whole, counted on the bytes as they arrive; then it
-is a timeout ("timeout after <N>s" in the extract step, 逾時（<N> 秒）in the full-report step). A host written with a
-trailing dot (gartner.com.) is the same host, for _host and for the restricted list.
+[R] PoliteFetcher: one fetch may take max_download_seconds as a whole: connecting, headers, robots.txt, redirects and
+body together [S], without the pauses the fetcher itself makes between two requests; then it is a timeout ("timeout
+after <N>s" in the extract step, 逾時（<N> 秒）in the full-report step). A host written with a trailing dot
+(gartner.com.) is the same host, for _host and for the restricted list.
+
+[S] What the fetcher and the extract step refuse, for pages, files, redirects and robots.txt alike. Nothing is sent to
+such an address; the reason is final (is_retryable is False) unless it says otherwise:
+- compression: "Accept-Encoding: gzip" is sent, one layer of gzip is read (several members are one text). Any other or
+  a second Content-Encoding -> UnsupportedEncoding, "unsupported Content-Encoding: <value>". max_download_mb holds for
+  the bytes that arrive and for what they expand to. Gzip data that is cut or broken is a network error (retryable).
+- restricted list: checked against the host httpx really contacts (also with another character for the dot). A
+  robots.txt that redirects to a restricted site: nobody is contacted, the page counts as forbidden by robots.txt.
+- an address with a user name or password -> extract_status blocked, "address with a user name or password ...".
+- an address that cannot be read (port, host name, characters, two readers see different hosts, over 8,000
+  characters) -> MalformedUrl, extract_status failed.
+- a page with a tag of more than 64 KB (quoted values, such as an inline image, not counted) or an absurd number of
+  attributes -> PageRefused, "page refused: ...", before any parser sees it; find_report_links gives [] and
+  detect_form None. A page of more than 1 MB or 10,000 tags is read in its own process, at most 60 seconds (then "page
+  refused: reading it took longer than 60s, stopped"). Only the first 5 MB of a page are read (the activity row says
+  so).
+- the reason for an internal address names the host, never the address it resolves to.
+final_url and the report's own PDF in report_links: the address before the redirect when the one after it is signed for
+a short time (signature, token, credential ... among its parameters).
 
 4. Full-report step (new module src/mir/fullreport.py)
 ------------------------------------------------------
@@ -206,7 +227,10 @@ For each report, in this order:
          write error                      寫入失敗
          [R] too much text                文字過長
          [R] another document             PDF 與報告不符
-         [R] user name in the URL         連結含帳號密碼
+         [R] user name in the URL         連結含帳號密碼 (also when a redirect leads to one)
+         [S] not a valid address          連結格式不正確 (also a link over 2,000 characters; not a connection)
+         [S] compression not read         不支援的壓縮格式（<Content-Encoding>）
+         [S] page refused                 網頁無法讀取（<why>）
      Evidence: 取得失敗：<first reason>.
    - unknown: no candidate and no qualifying form. Evidence: 沒有找到下載連結.
    [R] report_error lists the failed attempts for form_required and paid too (NULL when none failed; unknown has
@@ -220,6 +244,9 @@ For each report, in this order:
    raises and never stops the run; an unexpected exception for one report is caught, written as failed with the
    exception text in report_error, and the run goes on. Anything that looks like an API key is masked (db.redact)
    in report_error and access_evidence too: both are shown on the page.
+   [S] No evidence, reason, log row or pdf_url holds a password or a temporary key: an address with a signature-like
+   parameter is written without its parameters (extract.display_url), and pdf_url is the address before the redirect
+   when the final one is signed. report_text holds at most 100 spaces and 40 digits in a row (fullreport.storable).
 
 5. Pipeline (src/mir/pipeline.py)
 ---------------------------------

@@ -256,7 +256,7 @@ def test_redirect_hop_is_pinned_too():
             out = extract_url("http://first.example/redir", fetcher, TODAY)
         finally:
             fetcher.close()
-    assert out.status == "blocked" and "127.0.0.1" in out.reason
+    assert out.status == "blocked" and "second.example" in out.reason and "127.0.0.1" not in out.reason
     assert PUBLIC_IP in backend.hosts and "127.0.0.1" not in backend.hosts
     assert [p for p, _ in server.requests if p != "/robots.txt"] == ["/redir"]
 
