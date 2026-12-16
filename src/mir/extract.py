@@ -181,8 +181,11 @@ def timeout_seconds_of(exc: httpx.TimeoutException, settings: ExtractSettings) -
 # Parameters that let anybody who has the address in (for a while): signatures of file stores, tokens, sessions.
 _SECRET_PARAMETER = re.compile(
     r"signature|token|credential|secret|passw"
-    r"|^(?:sig|auth|jwt|hdnea|hdnts|hdntl|policy|key-pair-id|awsaccesskeyid|googleaccessid|api_?key|(?:j|php)?sess(?:ion)?id)$",
+    r"|^(?:key|ticket|code|hash|sig|auth|jwt|hdnea|hdnts|hdntl|policy|key-pair-id|awsaccesskeyid|googleaccessid|api_?key|(?:j|php)?sess(?:ion)?id)$",
     re.IGNORECASE)
+
+
+_SESSION_IN_PATH = re.compile(r";jsessionid=[^/?#;]*", re.IGNORECASE)
 
 
 def _is_signed(url: str) -> bool:
@@ -192,15 +195,16 @@ def _is_signed(url: str) -> bool:
 
 
 def display_url(url: str) -> str:
-    """The address as it may be shown, logged and stored: without a user name or password, and without its
-    parameters when one of them is a temporary key to the file. Any other address is returned as it is.
-    Never raises."""
+    """The address as it may be shown, logged and stored: without a user name or password, without a session id in
+    its path, and without its parameters when one of them is a temporary key to the file. Any other address is
+    returned as it is. Never raises."""
     scheme, separator, rest = url.partition("://")
     if separator:
         end = re.search(r"[/?#]", rest)
         netloc, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
         if "@" in netloc:
             url = scheme + separator + netloc.rpartition("@")[2] + tail
+    url = _SESSION_IN_PATH.sub("", url)
     return re.split(r"[?#]", url, maxsplit=1)[0] if _is_signed(url) else url
 
 
@@ -276,20 +280,35 @@ class _DeadlineStream(httpcore.NetworkStream):
 
 # ---------- what an answer may be compressed with ----------
 
-# Labels some servers send although nothing is compressed.
+# Labels some servers send although nothing is compressed, and the ways to compress that are not read here. Any other
+# label (aws-chunked, pdf) is no compression at all: the body itself then has to show that it can be read.
 _NOT_COMPRESSED = {"", "identity", "none", "binary", "utf-8", "utf8"}
+_GZIP = {"gzip", "x-gzip"}
+_OTHER_COMPRESSIONS = {"br", "zstd", "deflate", "compress", "x-compress", "exi", "pack200-gzip", "dcb", "dcz", "lzma",
+                       "xz", "bzip2", "lz4", "snappy"}
+_READABLE_STARTS = (b"%PDF-", b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")      # a PDF, a page, a byte order mark
 MAX_GZIP_MEMBERS = 10_000
 
 
-def _is_gzip(response: httpx.Response) -> bool:
-    """True for exactly one layer of gzip, False for a plain answer; anything else raises UnsupportedEncoding."""
+def _codings(response: httpx.Response) -> list[str]:
     named = response.headers.get("content-encoding", "")
-    codings = [c for c in (part.strip().lower() for part in named.split(",")) if c not in _NOT_COMPRESSED]
-    if not codings:
-        return False
-    if codings in (["gzip"], ["x-gzip"]):
-        return True
-    raise UnsupportedEncoding(named)
+    return [c for c in (part.strip().lower() for part in named.split(",")) if c not in _NOT_COMPRESSED]
+
+
+def _is_gzip(response: httpx.Response) -> bool:
+    """True for exactly one layer of gzip, False for an answer that is not compressed; another compression, or more
+    than one, raises UnsupportedEncoding."""
+    codings = [c for c in _codings(response) if c in _GZIP or c in _OTHER_COMPRESSIONS]
+    if len(codings) > 1 or any(c in _OTHER_COMPRESSIONS for c in codings):
+        raise UnsupportedEncoding(response.headers.get("content-encoding", ""))
+    return bool(codings)
+
+
+def _check_label(response: httpx.Response, body: bytes) -> None:
+    """An answer with a label nobody knows is taken as it is when it begins like a PDF or a page."""
+    unknown = [c for c in _codings(response) if c not in _GZIP and c not in _OTHER_COMPRESSIONS]
+    if unknown and body and not body[:100].lstrip().startswith(_READABLE_STARTS):
+        raise UnsupportedEncoding(response.headers.get("content-encoding", ""))
 
 
 class _Gunzip:
@@ -301,7 +320,7 @@ class _Gunzip:
         self._decoder = None
         self._members = self._size = self._member_size = 0
         self._ended = False
-        self.chunks: list[bytes] = []
+        self._out = bytearray()         # one buffer: a list of two-byte pieces would cost twenty times their size
 
     def feed(self, data: bytes) -> None:
         while data and not self._ended:
@@ -325,7 +344,7 @@ class _Gunzip:
             self._member_size += len(piece)
             if self._size > self._max:
                 raise self._too_large()
-            self.chunks.append(piece)
+            self._out.extend(piece)
             if self._decoder.eof:
                 data, self._decoder = self._decoder.unused_data, None
             else:
@@ -337,7 +356,7 @@ class _Gunzip:
     def finish(self) -> bytes:
         if self._decoder is not None and not self._ended and not self._is_trailing_garbage():
             raise httpx.RemoteProtocolError("the compressed answer ended before it was complete")
-        return b"".join(self.chunks)
+        return bytes(self._out)
 
 
 GAVE_UP_NOTE = "（永久失敗：已重試 {n} 次）"
@@ -355,6 +374,9 @@ def is_retryable(reason: str | None) -> bool:
 
 # ---------- pinned DNS (anti DNS rebinding) ----------
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")      # a gateway turns these into the IPv4 address in their last 32 bits
+
+
 def public_addresses(resolver, host: str, port: int) -> list[str]:
     """Resolve host and return its addresses; all of them must be public.
 
@@ -365,7 +387,7 @@ def public_addresses(resolver, host: str, port: int) -> list[str]:
     for info in infos:
         raw = str(info[4][0])
         ip = ipaddress.ip_address(raw.split("%")[0])
-        if not ip.is_global or ip.is_multicast:
+        if not ip.is_global or ip.is_multicast or (ip.version == 6 and ip in _NAT64):
             raise UnsafeAddress(f"{host} resolves to a non-public address; not contacted")
         if raw not in found:
             found.append(raw)
@@ -544,17 +566,19 @@ class PoliteFetcher:
             raise DownloadTooLarge(f"file too large ({int(declared[:20]) / 1048576:.1f} MB > "
                                    f"{self.settings.max_download_mb:g} MB), not downloaded")
         deadline = _DEADLINE.get() or _Deadline(self.settings.max_download_seconds, self.clock)
-        chunks, size = [], 0
+        plain, size = bytearray(), 0
         for piece in response.stream:           # the bytes of the wire: httpx would undo any number of compressions
             deadline.check()
             size += len(piece)
             if size > self.max_bytes:
                 raise too_large()
             if gunzip is None:
-                chunks.append(piece)
+                plain.extend(piece)
             else:
                 gunzip.feed(piece)
-        return b"".join(chunks) if gunzip is None else gunzip.finish()
+        body = bytes(plain) if gunzip is None else gunzip.finish()
+        _check_label(response, body)
+        return body
 
     def robots_check(self, url: str) -> str | None:
         """None if allowed; otherwise why it is blocked. Network errors propagate."""
@@ -670,6 +694,7 @@ def _to_date(value) -> date | None:
 
 MAX_PARSE_HTML_BYTES = 5 * 1024 * 1024      # of a page; the rest is not read (and the activity row says so)
 MAX_PARSE_HTML_SECONDS = 60                 # for a page that is read in its own process
+MAX_SUSPICIOUS_PAGE_SECONDS = 20            # for one whose absurd tag stands in a script or a comment (page_risk)
 MAX_TAG_MARKUP_CHARS = 64 * 1024            # one tag without its quoted values (an inline image is a long value)
 MAX_ATTRIBUTE_WORK = 50_000_000             # attributes of a tag x different ones, summed over the page: below 1 s
 _LARGE_PAGE_CHARS = 1024 * 1024             # a page with more text or more tags than this gets its own process
@@ -718,12 +743,51 @@ def page_problem(text: str) -> str | None:
     return None
 
 
+_RAW_TEXT = re.compile(r"<!--|<(script|style|title|textarea)(?=[ \t\n\r\f/>])", re.IGNORECASE)
+
+
+def _without_raw_text(text: str) -> str:
+    """The page without its comments and without what stands between <script> and </script> (style, title, textarea).
+    One pass: whatever has no end stays."""
+    out, done = [], 0
+    while (m := _RAW_TEXT.search(text, done)):
+        if m.group(1) is None:
+            begin, end = m.start(), text.find("-->", m.end())
+            end = end + 3 if end >= 0 else -1
+        else:
+            begin = text.find(">", m.end()) + 1
+            closing = re.compile(rf"</{m.group(1)}", re.IGNORECASE).search(text, begin) if begin else None
+            end = closing.start() if closing else -1
+        if end < 0:
+            break
+        out.append(text[done:begin])
+        done = end
+    return "".join(out) + text[done:]
+
+
+def page_risk(text: str) -> tuple[str | None, str | None]:
+    """(why this HTML must not be parsed, why it may only be parsed in a process of its own); both None for a normal
+    page. An "e<t" in a script with much data after it looks like an absurd tag. The parser does not read it as one,
+    but what is a script for this program could be something else for the parser, so such a page is not trusted: it
+    is read in a child process that is stopped after MAX_SUSPICIOUS_PAGE_SECONDS."""
+    problem = page_problem(text)
+    if problem is None:
+        return None, None
+    without = _without_raw_text(text)
+    return (problem, None) if without == text or page_problem(without) else (None, problem)
+
+
+# Set in a child process: the page was looked at by page_risk() and the process has a time limit.
+_IN_CHILD = False
+
+
 # Characters that are not allowed in HTML. The text library drops them before it parses, so they go before the check.
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
-def _page_to_parse(body: bytes) -> tuple[bytes, bool]:
-    """(the page as UTF-8 exactly as the text library will parse it, whether it was cut). Raises PageRefused.
+def _page_to_parse(body: bytes) -> tuple[bytes, bool, str | None]:
+    """(the page as UTF-8 exactly as the text library will parse it, whether it was cut, why it needs a process of
+    its own). Raises PageRefused.
 
     The library unpacks and decodes what it is given by itself, so that is done here first, with its own function:
     otherwise a compressed or UTF-16 page would pass the check unseen. The result is bytes, never str: htmldate
@@ -737,15 +801,17 @@ def _page_to_parse(body: bytes) -> tuple[bytes, bool]:
     text = data.decode("utf-8", errors="replace")
     if decode_file(data) != text:
         raise PageRefused("compressed data inside compressed data")
-    problem = page_problem(text)
+    problem, suspicious = page_risk(text)
     if problem:
         raise PageRefused(problem)
-    return data, cut
+    return data, cut, suspicious
 
 
 def parse_html(body: bytes, url: str, today: date) -> Outcome:
-    """The text, publisher, date and title of a page. Raises PageRefused for a page that is not safe to parse."""
-    data, cut = _page_to_parse(body)
+    """The text, publisher, date and title of a page. Raises PageRefused for a page that is not safe to parse here."""
+    data, cut, suspicious = _page_to_parse(body)
+    if suspicious:
+        raise PageRefused(suspicious)
     return _parse_checked_html(data, url, today, cut)
 
 
@@ -789,16 +855,21 @@ def _html_child(conn, body: bytes, url: str, today: date, cut: bool, max_memory_
 
 
 def parse_html_limited(body: bytes, url: str, today: date, settings: ExtractSettings) -> Outcome:
-    """parse_html with a time limit. A page of normal size is read here; a large one in a separate process that is
-    stopped after MAX_PARSE_HTML_SECONDS. Raises PageRefused."""
-    data, cut = _page_to_parse(body)
-    if len(data) <= _LARGE_PAGE_CHARS and data.count(b"<") <= _LARGE_PAGE_TAGS:
+    """parse_html with a time limit. A normal page is read here; a large or suspicious one (page_risk) in a separate
+    process that is stopped after MAX_PARSE_HTML_SECONDS or MAX_SUSPICIOUS_PAGE_SECONDS. Raises PageRefused."""
+    data, cut, suspicious = _page_to_parse(body)
+    if not suspicious and len(data) <= _LARGE_PAGE_CHARS and data.count(b"<") <= _LARGE_PAGE_TAGS:
         return _parse_checked_html(data, url, today, cut)
-    kind, value = _run_child(_html_child, (data, url, today, cut, int(settings.pdf_max_memory_mb * 1024 * 1024)),
-                             MAX_PARSE_HTML_SECONDS)
+    return _in_child(_html_child, (data, url, today, cut), settings,
+                     MAX_SUSPICIOUS_PAGE_SECONDS if suspicious else MAX_PARSE_HTML_SECONDS)
+
+
+def _in_child(job, args: tuple, settings: ExtractSettings, seconds: float):
+    """What job() sends back from a child process with the memory limit of the settings. Raises PageRefused."""
+    kind, value = _run_child(job, (*args, int(settings.pdf_max_memory_mb * 1024 * 1024)), seconds)
     if kind == "ok":
         return value
-    raise PageRefused({"timeout": f"reading it took longer than {MAX_PARSE_HTML_SECONDS:g}s, stopped",
+    raise PageRefused({"timeout": f"reading it took longer than {seconds:g}s, stopped",
                        "memory": "reading it needs too much memory",
                        "died": f"the reader stopped unexpectedly (exit code {value}), possibly out of memory",
                        }.get(kind, value))
@@ -942,6 +1013,7 @@ MAX_FORM_CTA = 5
 MAX_SCAN_HTML_BYTES = 2 * 1024 * 1024
 MAX_SCAN_ELEMENTS = 20000
 MAX_SCAN_TEXT_CHARS = 2_000_000
+MAX_SCORED_LINKS = 2000             # candidates of one page that are compared with the title
 MAX_FORM_VISITS = 300_000           # elements passed while the fields of all forms are looked for
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.IGNORECASE)
 _NOT_FILLED_IN = ("hidden", "submit", "button", "image", "reset")      # input types a person does not fill in
@@ -976,7 +1048,7 @@ def _html_tree(body: bytes):
     text = _text_to_parse(body)
     if not text.strip():
         return None
-    problem = page_problem(text)
+    problem = None if _IN_CHILD else page_problem(text)
     if problem:
         raise PageRefused(problem)
     parser = etree.HTMLParser(recover=True, remove_comments=True, remove_pis=True, no_network=True,
@@ -1141,7 +1213,9 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, 
     pdfs, pages, seen = [], [], set()
     budget = _TextBudget()
     score = link_scorer(title, settings, _host(base_url))
-    while (score or len(pdfs) < MAX_REPORT_LINKS) and not budget.spent:    # no title, five PDFs: no later link gets in
+    # with a title a later link can be the better one; without one nothing can be added after five PDFs
+    most = MAX_SCORED_LINKS if score else None
+    while (len(pdfs) + len(pages) < most if score else len(pdfs) < MAX_REPORT_LINKS) and not budget.spent:
         try:
             a = next(anchors, None)
         except Exception:  # noqa: BLE001 - a tree that cannot be walked further has no more links
@@ -1169,7 +1243,7 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, 
         except Exception:  # noqa: BLE001 - one odd link never costs the others
             continue
     found = pdfs + pages
-    if score is not None:
+    if score is not None:           # at most MAX_SCORED_LINKS
         found.sort(key=lambda x: -score(x["text"], x["url"]))       # stable: equals stay in the order above
     return found[:MAX_REPORT_LINKS]
 
@@ -1219,9 +1293,32 @@ def detect_form(body: bytes, settings: FullReportSettings, title: str | None = N
         return None
 
 
-def html_page_problem(body: bytes) -> str | None:
-    """Why find_report_links and detect_form will not look at this page, or None."""
-    return page_problem(_text_to_parse(body))
+def _links_child(conn, body: bytes, url: str, settings: FullReportSettings, title: str | None,
+                 max_memory_bytes: int = 0) -> None:
+    """Runs in a child process: the links and the form of a page that is not trusted (page_risk)."""
+    global _IN_CHILD
+    _IN_CHILD = True
+    try:
+        _apply_memory_limit(max_memory_bytes)
+        conn.send(("ok", (find_report_links(body, url, settings, title=title), detect_form(body, settings, title=title))))
+    except MemoryError:
+        conn.send(("memory", ""))
+    except Exception as exc:  # noqa: BLE001 - reported back to the parent as a failure reason
+        conn.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        conn.close()
+
+
+def read_links_and_form(body: bytes, url: str, settings: FullReportSettings, limits: ExtractSettings,
+                        title: str | None = None) -> tuple[list[dict], dict | None]:
+    """find_report_links and detect_form of one page: here for a normal page, in a child process with a time limit for
+    one that only might be absurd (page_risk). Raises PageRefused for a page that is not read at all."""
+    problem, suspicious = page_risk(_text_to_parse(body))
+    if problem:
+        raise PageRefused(problem)
+    if suspicious:
+        return _in_child(_links_child, (body, url, settings, title), limits, MAX_SUSPICIOUS_PAGE_SECONDS)
+    return find_report_links(body, url, settings, title=title), detect_form(body, settings, title=title)
 
 
 def _visited(root, tags: tuple[str, ...], visits):
@@ -1314,8 +1411,11 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date,
         elif kind == "html":
             outcome = parse_html_limited(body, final_url, today, fetcher.settings)
             if fullreport is not None:
-                outcome.report_links = find_report_links(body, final_url, fullreport, title=outcome.title)
-                outcome.form = detect_form(body, fullreport, title=outcome.title)
+                try:
+                    outcome.report_links, outcome.form = read_links_and_form(
+                        body, final_url, fullreport, fetcher.settings, title=outcome.title)
+                except PageRefused as exc:      # the text is there: only the links stay unknown, and the row says so
+                    outcome.reason = outcome.reason or f"links not read: {exc.problem}"
         elif kind == "text":
             outcome = Outcome(EXTRACT_OK, text=_clean(body.decode("utf-8", errors="replace")),
                               publisher=_host(final_url), final_url=final_url, content_type="text")
