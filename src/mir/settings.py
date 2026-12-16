@@ -113,6 +113,7 @@ class SummarizeSettings:
     max_full_text_upgrades_per_run: int = 3   # summaries written again from a PDF that arrived after them
     max_full_text_tries: int = 2              # tries of one such rewrite before it is left alone
     identity_prompt_version: str = "report_identity_v1"   # the question whether a downloaded PDF is the report
+    max_identity_checks_per_run: int = 40     # ... asked before the summaries of a run over everything that waits
 
 
 # Is a downloaded PDF the report? Its words are compared with the words of the report's title (title_match.py).
@@ -388,7 +389,8 @@ def _full_report_limits(data: dict, path: Path) -> dict:
     limits: dict = {}
     if "max_report_chars" in table:
         limits["max_report_chars"] = _whole_number(table, "max_report_chars", 1, path)
-    for key, minimum in (("max_full_text_upgrades_per_run", 0), ("max_full_text_tries", 1)):
+    for key, minimum in (("max_full_text_upgrades_per_run", 0), ("max_full_text_tries", 1),
+                         ("max_identity_checks_per_run", 0)):
         if key in table:
             limits[key] = _whole_number(table, key, minimum, path)
     if "identity_prompt_version" in table:

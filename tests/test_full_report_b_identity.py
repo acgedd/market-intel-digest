@@ -234,7 +234,74 @@ def test_fp18_without_an_answer_an_old_summary_is_not_written_again(engine):
     client = ai("not json", summaries=0)
     s = fs.run(engine, client)
     assert written(client) == [] and snapshot(engine, rid) == before and s.full_text_waiting == 1
-    assert not fs.get(engine, rid).full_text_tries and s.counts["error"] == 0
+    assert fs.get(engine, rid).full_text_tries == 1 and s.counts["error"] == 0      # an answer that cannot be used
+
+
+def test_fp18_answers_that_can_never_be_used_hold_no_place(engine):
+    """Three adopted reports come first every week, and the question about them never gets a usable answer."""
+    good = [waiting(engine, i) for i in range(3)]
+    bad = [waiting(engine, 10 + i, pdf_checked_sha256=None) for i in range(3)]
+    for rid in bad:
+        curate(engine, rid, decision="adopted")
+    s = fs.run(engine, ai(*["not json"] * 3, summaries=3))
+    assert s.checks == {"no_answer": 3} and sorted(s.upgraded) == good
+    s = fs.run(engine, ai(*["not json"] * 3, summaries=0))
+    assert [fs.get(engine, rid).full_text_tries for rid in bad] == [2, 2, 2] and s.full_text_waiting == 0
+    s = fs.run(engine, ai(*[verdict()] * 3, summaries=3))                      # still asked; the answer frees them
+    assert s.checks == {"same": 3} and sorted(s.upgraded) == bad
+
+
+def test_fp18_an_outage_of_the_check_is_no_try_and_ends_the_asking(engine):
+    ids = [waiting(engine, i, pdf_checked_sha256=None) for i in range(6)]
+    client, calls = ai(summaries=0), []
+
+    def down(**_):
+        calls.append(1)
+        raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://x.example"))
+    client.messages.create = down
+    s = fs.run(engine, client)
+    assert len(calls) == 3 == s.checks["no_answer"] and s.full_text_waiting == 6
+    assert not any(fs.get(engine, rid).full_text_tries for rid in ids)
+
+
+def test_fp17_every_unchecked_pdf_is_settled_first_whatever_else_waits(engine, pdf_dir):
+    """Not only the three that would be written again: an unchecked PDF is offered as the report on its page."""
+    old = [waiting(engine, i, pdf_checked_sha256=None) for i in range(5)]
+    tired = waiting(engine, 6, pdf_checked_sha256=None, full_text_tries=2)
+    costly = waiting(engine, 7, pdf_checked_sha256=None, report_error="預估費用 US$0.72 超過單份上限 US$0.5，沒有讀全文")
+    low = waiting(engine, 8, pdf_checked_sha256=None, relevance_level="低")
+    upload = waiting(engine, 9, pdf_checked_sha256=None, pdf_source="upload", relevance_level="低")
+    one = dataclasses.replace(ts.SETTINGS, max_full_text_upgrades_per_run=1)
+    s = fs.run(engine, ai(*[verdict()] * 8, summaries=1), one)
+    assert s.checks == {"same": 8} and len(s.upgraded) == 1
+    assert all(identity.is_settled(fs.get(engine, rid)) for rid in (*old, tired, costly, low, upload))
+    assert "沒有讀全文" in fs.get(engine, costly).report_error
+    assert fs.run(engine, ai(summaries=1), one).checks == {}
+
+
+def test_fp17_at_most_so_many_questions_per_run_the_reports_without_a_summary_first(engine):
+    old = [waiting(engine, i, pdf_checked_sha256=None) for i in range(3)]
+    new = unchecked(engine, 9)
+    two = dataclasses.replace(ts.SETTINGS, max_identity_checks_per_run=2, max_full_text_upgrades_per_run=5)
+    s = fs.run(engine, ai(verdict(), verdict(), summaries=2), two)
+    assert s.checks == {"same": 2} and fs.get(engine, new).summary_basis == "report_pdf"
+    assert s.upgraded == [old[2]] and s.full_text_waiting == 2                 # an unchecked one is never read
+    assert load_summarize_settings().max_identity_checks_per_run == 40
+
+
+def test_fp17_the_questions_stay_inside_the_cap_of_the_run(engine):
+    for i in range(3):
+        waiting(engine, i, pdf_checked_sha256=None)
+    tight = dataclasses.replace(ts.SETTINGS, max_cost_usd_per_run=0.0000001)
+    s = fs.run(engine, ai(*[verdict()] * 3, summaries=0), tight)
+    assert s.checks == {"same": 1} and s.upgraded == []
+
+
+def test_fp17_asking_for_reports_by_id_settles_no_others(engine):
+    waiting(engine, 1, pdf_checked_sha256=None)
+    rid = unchecked(engine, 2)
+    s = fs.run(engine, ai(verdict()), ids=[rid])
+    assert s.checks == {"same": 1} and fs.get(engine, rid).summary_basis == "report_pdf"
 
 
 def test_fp22_the_monthly_cap_stops_the_check_too(engine):
@@ -298,14 +365,67 @@ def test_fp21_the_check_comes_before_the_cost_cap(engine, pdf_dir):
     assert fs.get(engine, rid).pdf_sha256 is None and "PDF 與報告不符" in fs.get(engine, rid).report_error
 
 
+def test_a_client_upload_that_arrives_while_the_pdf_is_refused_is_kept(engine, project, pdf_dir, monkeypatch):
+    """The lock is taken before the row is read: whoever comes in between has to wait."""
+    import sqlite3
+
+    rid = add_report(engine, links=[link()])
+    run(engine, Web({PDF_URL: pdf(pdf_bytes("R"))}), project)
+    real, refused = fullreport._stored_form, []
+
+    def between(raw):
+        con = sqlite3.connect(engine.url.database, timeout=0)
+        try:
+            con.execute("UPDATE reports SET pdf_source = 'upload', report_text = 'client file'")
+        except sqlite3.OperationalError as exc:
+            refused.append(str(exc))
+        finally:
+            con.close()
+        return real(raw)
+    monkeypatch.setattr(fullreport, "_stored_form", between)
+    assert fullreport.reject_pdf(engine, rid, sha256(pdf_bytes("R")), "型錄")
+    assert refused == ["database is locked"]
+    set_fields(engine, rid, pdf_sha256=sha256(pdf_bytes("R")), pdf_source="upload", report_text="client file")
+    assert fullreport.reject_pdf(engine, rid, sha256(pdf_bytes("R")), "型錄") is None       # an upload is not refused
+    assert get(engine, rid).report_text == "client file"
+
+
+def test_the_lock_also_works_on_the_write_engine_of_the_api(engine, project, pdf_dir):
+    from mir.api.database import make_write_engine
+
+    rid = add_report(engine, links=[link()])
+    run(engine, Web({PDF_URL: pdf(pdf_bytes("api"))}), project)
+    writer = make_write_engine(engine, 1)
+    try:
+        with Session(writer) as session, session.begin():
+            fullreport.lock_for_writing(session)
+            fullreport.lock_for_writing(session)                               # asking twice is harmless
+            session.get(db.Report, rid).title = "locked and written"
+        assert get(engine, rid).title == "locked and written"
+        assert fullreport.reject_pdf(writer, rid, sha256(pdf_bytes("api")), "型錄") and stored_files(pdf_dir) == []
+    finally:
+        writer.dispose()
+
+
 def test_a_pdf_that_was_replaced_while_it_was_checked_is_not_taken_away(engine, pdf_dir):
     rid = unchecked(engine, pdf_sha256="cd" * 32)
     assert fullreport.reject_pdf(engine, rid, fs.SHA, "型錄", run_id="x") is None
     assert fs.get(engine, rid).pdf_sha256 == "cd" * 32
 
 
+def test_write_summary_from_pdf_refuses_a_pdf_nobody_asked_about(engine):
+    rid = unchecked(engine)
+    client = ai()
+    kw = dict(config=ts.CONFIG, settings=ts.SETTINGS, engine=engine, client=client, run_id="u")
+    with pytest.raises(summarize.PdfNotChecked):
+        summarize.write_summary_from_pdf(rid, **kw)
+    assert asked(client) == written(client) == [] and fs.get(engine, rid).status == "new"
+    set_fields(engine, rid, pdf_checked_sha256=fs.SHA)
+    assert summarize.write_summary_from_pdf(rid, **kw).check == "ok"
+
+
 def test_write_summary_from_pdf_asks_nothing_itself(engine):
-    """Its caller decides whether the PDF is the report (an upload is the client's own choice)."""
+    """An upload is the client's own choice: there is no question."""
     rid = unchecked(engine, pdf_source="upload")
     client = ai()
     summarize.write_summary_from_pdf(rid, config=ts.CONFIG, settings=ts.SETTINGS, engine=engine, client=client, run_id="u")
@@ -605,6 +725,113 @@ def test_a_session_id_in_the_path_is_not_shown():
                        (f"{SITE}/a/r.pdf?v=2", f"{SITE}/a;JSESSIONID=T0KEN.node1/r.pdf;jsessionid=T0KEN?v=2")):
         assert extract.display_url(url) == shown
     assert extract.stored_url(f"{SITE}/go", f"{SITE}/r.pdf;jsessionid=T0KEN") == f"{SITE}/go"
+
+
+COMPANION, WP = f"{SITE}/files/ot-security-white-paper-companion.pdf", f"{SITE}/files/wp.pdf"
+
+
+def test_fp28_after_a_refusal_the_next_candidate_gets_its_turn(engine, project, pdf_dir):
+    rid = add_report(engine, links=[link(COMPANION, text="OT security"), link(WP, text="Download the white paper")])
+    web = Web({COMPANION: pdf(pdf_bytes("a")), WP: pdf(pdf_bytes("b"))})
+    run(engine, web, project)
+    assert web.fetched() == [COMPANION] and get(engine, rid).pdf_url == COMPANION
+    fs.run(engine, ai(verdict("different", "這是附錄"), summaries=2))
+    assert run(engine, web, project).report_ids == [rid]
+    r = get(engine, rid)
+    assert web.fetched() == [COMPANION, WP] and r.pdf_url == WP and r.report_access == "free"       # A not asked again
+    assert not r.report_retries                                          # no failed download
+    fs.run(engine, ai(verdict("different", "這是型錄"), summaries=0))
+    assert run(engine, web, project).report_ids == []                     # both refused: no endless loop
+    r = get(engine, rid)
+    assert web.fetched() == [COMPANION, WP] and r.report_access == "failed" and r.pdf_sha256 is None
+    assert "這是型錄" in r.report_error and len(json.loads(r.pdf_refused)["files"]) == 2
+
+
+def test_fp28_a_search_that_finds_only_refused_files_ends_and_keeps_the_reasons(engine, project, pdf_dir):
+    landing = f"{SITE}/resources/ot"
+    rid = add_report(engine, links=[link(COMPANION, text="OT security"), link(landing, "page", text="Download")])
+    web = Web({COMPANION: pdf(pdf_bytes("a")), landing: page(article(f'<a href="{COMPANION}">PDF</a>'))})
+    run(engine, web, project)
+    fs.run(engine, ai(verdict("different", "這是附錄"), summaries=2))
+    assert run(engine, web, project).report_ids == [rid]                  # the page behind the other link is read
+    assert web.fetched() == [COMPANION, landing] and "這是附錄" in get(engine, rid).report_error
+    assert run(engine, web, project).report_ids == []
+
+
+def test_fp28_a_refused_file_behind_another_address_is_known_by_its_content(engine, project, pdf_dir):
+    rid = add_report(engine, links=[link(COMPANION, text="OT security"), link(WP, text="OT security")])
+    web = Web({COMPANION: pdf(pdf_bytes("twin")), WP: pdf(pdf_bytes("twin"))})
+    run(engine, web, project)
+    fs.run(engine, ai(verdict("different", "這是附錄"), summaries=2))
+    run(engine, web, project)
+    r = get(engine, rid)
+    assert r.pdf_sha256 is None and "這是附錄" in r.report_error and stored_files(pdf_dir) == []
+    assert run(engine, web, project).report_ids == []
+
+
+def test_fp28_one_refused_candidate_is_not_looked_for_again_but_redo_starts_over(engine, project, pdf_dir):
+    rid = add_report(engine, links=[link()])
+    web = Web({PDF_URL: pdf(pdf_bytes("only"))})
+    run(engine, web, project)
+    fs.run(engine, ai(verdict("different"), summaries=2))
+    assert run(engine, web, project).report_ids == [] and web.fetched() == [PDF_URL]
+    assert run(engine, web, project, redo=True).report_ids == [rid]
+    assert get(engine, rid).pdf_sha256 == sha256(pdf_bytes("only")) and get(engine, rid).pdf_refused is None
+
+
+def test_fp28_the_memory_of_refused_files_is_bounded(engine, pdf_dir):
+    rid = unchecked(engine, report_links=json.dumps([link(f"{SITE}/{i}.pdf") for i in range(5)]))
+    for i in range(12):
+        set_fields(engine, rid, pdf_sha256=f"{i:064x}", pdf_url=f"{SITE}/{i}.pdf", pdf_source="download")
+        fullreport.reject_pdf(engine, rid, f"{i:064x}", "理由" * 200)
+    raw = get(engine, rid).pdf_refused
+    assert len(json.loads(raw)["files"]) == fullreport.MAX_REFUSED_FILES == 5 and len(raw) < 5000
+    assert json.loads(raw)["search_again"] is False                       # five wrong files: that is enough
+
+
+def test_fp28_a_refused_replacement_leaves_the_report_to_be_summarized_again(engine, project, pdf_dir):
+    """--redo took the place of a checked PDF; the summary written from that one has no source any more."""
+    rid = add_report(engine, links=[link()], extracted_text=ts.SOURCE)
+    run(engine, Web({PDF_URL: pdf(pdf_bytes("A"))}), project)
+    old = sha256(pdf_bytes("A"))
+    set_fields(engine, rid, **(WEB_SUMMARY | dict(summary_basis="report_pdf", pdf_checked_sha256=old,
+                                                  summary_pdf_sha256=old)))
+    run(engine, Web({PDF_URL: pdf(pdf_bytes("B"))}), project, redo=True)
+    client = ai(verdict("different"), summaries=1)
+    fs.run(engine, client)
+    r = get(engine, rid)
+    assert r.pdf_sha256 is None and r.summary_basis == "full_text" and "舊" not in r.summary
+    assert curation.summary_source(r, None) == "web_intro" and "PDF 與報告不符" in r.report_error
+    assert [a for a in fs.activity(engine) if a.step == "summarize_reset" and f"report_id={rid}" in a.reason]
+
+
+def test_fp27_a_file_error_while_the_report_is_stored_says_so_without_the_path(engine, project, pdf_dir, monkeypatch):
+    rid = add_report(engine, links=[link()])
+    web, real, calls = Web({PDF_URL: pdf(pdf_bytes("W"))}), fullreport._write_pdf, []
+
+    def write(body, name):
+        calls.append(1)
+        if len(calls) > 1:
+            raise PermissionError(13, "Permission denied", str(fullreport.pdf_path(name)))
+        return real(body, name)
+    with monkeypatch.context() as patched:
+        patched.setattr(fullreport, "_write_pdf", write)
+        run(engine, web, project)
+    r = get(engine, rid)
+    assert r.report_access == "failed" and r.report_error == f"寫入失敗（PermissionError）：{PDF_URL}"
+    assert str(pdf_dir) not in " ".join(f"{a.reason} {a.error}" for a in rows(engine, "fullreport"))
+    assert run(engine, web, project).report_ids == [rid] and get(engine, rid).report_access == "free"
+
+
+def test_fp18_an_empty_account_is_not_the_reports_fault(engine):
+    rid = waiting(engine)
+    client = ai(summaries=0)
+    error = api_error(400)
+    error.message = "Your credit balance is too low to access the Anthropic API."
+    error.args = (error.message,)
+    client.beta.messages.create = lambda **_: (_ for _ in ()).throw(error)
+    fs.run(engine, client)
+    assert not fs.get(engine, rid).full_text_tries
 
 
 @pytest.mark.parametrize("code", [429, 408])

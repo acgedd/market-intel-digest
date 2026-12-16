@@ -50,7 +50,9 @@ reports:
 - full_text_tries Integer [R2]: failed tries to write the summary again from the saved PDF (NULL again with a new text).
 - pdf_title TEXT, pdf_link_text TEXT [R3]: the title stored inside the saved PDF, and the text of the link to it.
 - pdf_checked_sha256 String(64) [R3]: the pdf_sha256 that was found to be the report itself (section 6a). NULL or
-  another value: not checked yet. None of these three is returned by the API.
+  another value: not checked yet.
+- pdf_refused TEXT, JSON [R3]: {"files": [{"sha256", "url", "reason"}] (the last 5 downloads that were not the report),
+  "search_again": bool}. NULL again after a redo. None of these four is returned by the API.
 
 reports.report_access (exists since part A) is now written by the full-report step. report_curation is never written
 by it: a manual type or access always wins and stays (FP-26).
@@ -101,7 +103,8 @@ builds SummarizeSettings keeps working and a file without the table loads with t
 - max_cost_usd_per_report = 0.5   estimated input cost above this: the PDF is not read
 - chars_per_token = 2.5           for the estimate
 - [R2, R3] max_full_text_upgrades_per_run = 3 (0 = none), max_full_text_tries = 2 (at least 1)
-- [R3] identity_prompt_version = "report_identity_v1" (letters, digits and _; else SettingsError)
+- [R3] identity_prompt_version = "report_identity_v1" (letters, digits and _; else SettingsError),
+  max_identity_checks_per_run = 40 (0 = none before the summaries)
 A value that is not a positive number (max_report_chars: a positive integer) -> SettingsError.
 
 Environment: MIR_PDF_DIR = folder of the saved PDFs; default <project root>/data/pdfs. "~" is expanded.
@@ -359,7 +362,8 @@ accept_needs_review=False) -> SummaryRow does one report and replaces only on su
 (English version and flags included) is replaced in one transaction, or nothing. It raises MonthlyBudgetExceeded,
 ReportTooCostly, SummaryNotReplaced (the new one failed its checks and the old one had passed them), another
 OutputError, or LLMError. In a run a failure is one error row (保留原本的摘要) and adds 1 to full_text_tries ([R3] not
-for llm.LLMUnavailable, that is no connection, HTTP 401, 403, 408, 409, 429, 5xx, nor for the monthly cap);
+for llm.LLMUnavailable, that is no connection, HTTP 401, 403, 408, 409, 429, 5xx, an account without credit, nor for
+the monthly cap);
 ReportTooCostly stores the note in report_error instead. SummarizeSummary: upgraded (ids), full_text_waiting; the
 pipeline step shows both (params upgraded, waiting). Until then the summary shows 僅網頁介紹, or no label when it was
 written from an earlier PDF.
@@ -369,19 +373,30 @@ pdf_sha256: ONE call_haiku (step report_identity, effort low, structured output,
 report_identity_v1_input.md) with title, publisher, the first 1,000 characters of the page (else the snippet), file
 name, link text, title and pages of the PDF, and its first 3,000 characters; all of it neutralized and named as data.
 Answer {"verdict": "same" | "different" | "unsure", "reason"}. It comes before the cost cap of one report.
-- same: pdf_checked_sha256 = pdf_sha256 (asked once per file; kept when a redo finds the same text in other bytes).
-- different, unsure: fullreport.reject_pdf: every pdf_* column, report_text and full_text_tries NULL, the file removed;
+Without ids every summary step first asks about ALL unchecked downloaded PDFs (any relevance, also with a cost-cap note
+or used-up tries; the reports without a summary first, then the least often tried), at most max_identity_checks_per_run
+and inside the cap of the run; three outages in a row end it. This is separate from the rewrites: an unchecked PDF is
+never read, and takes none of their places. With ids (and beyond that number) a report is asked about when its turn
+for a summary comes.
+- same: pdf_checked_sha256 = pdf_sha256 (asked once per file; kept when a redo finds the same text in other bytes), and
+  full_text_tries NULL.
+- different, unsure: fullreport.reject_pdf (under the write lock; nothing happens when the report has another PDF by now
+  or an uploaded one): every pdf_* column, report_text and full_text_tries NULL, the file removed;
   access form_required when the stored form_fields have a signal and a cta, else failed; report_error
   PDF 與報告不符：<url>（<reason>）, final until redo. A report without a summary is summarized from its page in the same
-  run; a summary that is there stays. It takes no place in max_full_text_upgrades_per_run.
+  run; a summary that is there stays, except one written from an earlier PDF (a redo replaced it): that one has no source
+  any more and is cleared (step summarize_reset), so it is written from the page in the same run.
+  The file is remembered in pdf_refused. While the report has another candidate and fewer than 5 files were refused,
+  the next full-report run searches once more (not counted in report_retries): a refused address is not requested, a
+  refused content not saved, both are listed in report_error. redo forgets them.
 - no usable answer (LLMError, not JSON, unknown verdict): nothing is decided and nothing is read from the PDF; not asked
-  again in this run. A report without a summary is summarized from its page meanwhile (先用網頁內容摘要 in the row).
+  again in this run. It adds 1 to full_text_tries unless it was an outage (llm.LLMUnavailable). A report without a summary is summarized from its page meanwhile (先用網頁內容摘要 in the row).
 - MonthlyBudgetExceeded: the run stops, as for every other call.
 One activity row of step report_identity_result per answer (status error unless same). Its cost counts in
 SummarizeSummary.cost_usd (check_cost_usd, checks: answer -> number) and so in the cap of the run and of the pipeline;
 the pipeline step has the params pdf_same, pdf_other, pdf_no_answer. MIR_FAKE_AI answers same.
 Not asked: pdf_source "upload"; a report whose own address is the PDF (the download marks it as checked).
-write_summary_from_pdf does not ask: its caller decides.
+write_summary_from_pdf does not ask; it raises PdfNotChecked for a downloaded PDF that was not found to be the report.
 
 reset_summary (--redo) keeps the PDF columns and report_text, and clears report_text_used_chars, summary_pdf_sha256,
 full_text_tries and key_numbers.
@@ -509,7 +524,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NEW_REPORT_COLUMNS = {"report_links", "form_fields", "access_evidence", "report_error", "pdf_url", "pdf_sha256",
                       "pdf_bytes", "pdf_pages", "pdf_source", "pdf_fetched_at", "report_text",
                       "report_text_used_chars", "report_retries", "summary_pdf_sha256", "full_text_tries", "pdf_title",
-                      "pdf_link_text", "pdf_checked_sha256"}
+                      "pdf_link_text", "pdf_checked_sha256", "pdf_refused"}
 GOOD_SHA = "0123456789abcdef" * 4
 
 

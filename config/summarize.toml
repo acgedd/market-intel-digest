@@ -60,6 +60,8 @@ max_full_text_tries = 2
 # Before a downloaded PDF is read in full, the cheap model is asked once whether it is the report of the web page
 # (prompt file in src/mir/prompts/; less than US$0.002 per PDF). If not, the PDF is taken away again.
 identity_prompt_version = "report_identity_v1"
+# Every run first asks about all PDFs that were not checked yet, at most this many.
+max_identity_checks_per_run = 40
 
 # SharePoint sub folder for each topic category in the keyword workbook.
 # Allowed sub folders: Market Trend, Competitors, Technology, Exhibition.
