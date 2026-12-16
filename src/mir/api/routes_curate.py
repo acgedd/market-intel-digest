@@ -205,7 +205,7 @@ def curation_reports(
         adopted_total = session.scalar(select(func.count(Report.id)).join(ReportCuration, joined).where(adopted))
         rows = session.execute(
             select(Report, ReportCuration).outerjoin(ReportCuration, joined)
-            .options(defer(Report.extracted_text)).where(where)
+            .options(defer(Report.extracted_text), defer(Report.report_text)).where(where)
             .order_by(curation.full_report_first(), Report.created_at.desc(), Report.id.desc())
             .offset((page - 1) * page_size).limit(page_size)).all()
         used = dict(session.execute(select(NewsletterUse.report_id, NewsletterUse.used_on)
@@ -266,7 +266,8 @@ def export_adopted(request: Request) -> Response:
             rows = session.execute(
                 select(Report, ReportCuration).join(ReportCuration, ReportCuration.report_id == Report.id)
                 .where(ReportCuration.decision == DECISION_ADOPTED).order_by(Report.id)
-                .options(defer(Report.extracted_text, raiseload=True), defer(Report.snippet, raiseload=True))
+                .options(defer(Report.extracted_text, raiseload=True), defer(Report.snippet, raiseload=True),
+                         defer(Report.report_text, raiseload=True))     # the zip can never hold the PDF text
             ).all()
         if not rows:
             _log_export(request, result_count=0, reason=f"by {user}", error=NOTHING_TO_EXPORT)

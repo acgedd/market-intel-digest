@@ -519,13 +519,14 @@ ID_ROUTES = [("GET", "/api/reports/{report_id}"),
              ("PUT", "/api/reports/{report_id}/classification"),
              ("GET", "/api/reports/{report_id}/curation"),
              ("PUT", "/api/reports/{report_id}/english"),
-             ("PUT", "/api/reports/{report_id}/newsletter-use")]
+             ("PUT", "/api/reports/{report_id}/newsletter-use"),
+             ("GET", "/api/reports/{report_id}/pdf")]
+NOT_FOUND_BELOW_ONE = {"/api/reports/{report_id}", "/api/reports/{report_id}/pdf"}   # the read routes say 404
 ID_BODIES = {"decision": {"decision": "adopted"}, "classification": {"category": "Competitors"}, "english": {},
              "newsletter-use": {"returned": True}}
-# routes with an id whose answers differ from the ones above (a file, a multipart body): their bound tests are in
-# test_full_report_b_api.py (the saved PDF) and test_full_report_c_upload.py (the PDF upload to a report)
-ID_ROUTES_TESTED_ELSEWHERE = [("GET", "/api/reports/{report_id}/pdf"),
-                              ("POST", "/api/reports/{report_id}/report-pdf")]
+# a route with an id whose answers differ from the ones above (a multipart body): its bound tests are in
+# test_full_report_c_upload.py (the PDF upload to a report)
+ID_ROUTES_TESTED_ELSEWHERE = [("POST", "/api/reports/{report_id}/report-pdf")]
 
 
 def call_with_id(client, method: str, path: str, rid):
@@ -596,6 +597,8 @@ def test_valid_id_still_works(client, method, path):
     r = call_with_id(client, method, path, 1)
     if path.endswith("/english"):     # found; the test report has no readers, so no AI call is made
         assert r.status_code == 409 and "不完整" in r.json()["detail"], r.text
+    elif path.endswith("/pdf"):       # found; the test report has no saved PDF
+        assert r.status_code == 404 and r.json()["code"] == "report.pdf_not_found", r.text
     else:
         assert r.status_code == 200
 
@@ -603,9 +606,9 @@ def test_valid_id_still_works(client, method, path):
 @pytest.mark.parametrize("method, path", ID_ROUTES)
 @pytest.mark.parametrize("rid", [0, -1, -MAX_ID - 2, -10 ** 30], ids=["0", "-1", "below sqlite", "-31 digits"])
 def test_id_below_one_keeps_each_routes_answer(client, method, path, rid):
-    """Unchanged: the report detail says 404 (not found), the curation routes say 422."""
+    """Unchanged: the report detail (and the saved PDF) says 404 (not found), the curation routes say 422."""
     r = call_with_id(client, method, path, rid)
-    assert r.status_code == (404 if path == "/api/reports/{report_id}" else 422), r.text
+    assert r.status_code == (404 if path in NOT_FOUND_BELOW_ONE else 422), r.text
     assert activity(client, "api_error") == []
 
 

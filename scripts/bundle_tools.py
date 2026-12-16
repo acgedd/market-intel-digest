@@ -391,6 +391,8 @@ def forbidden_reason(name: str, *, code_only: bool = False) -> str | None:
     # any letter case: Windows and macOS would treat ".ENV" or "confidential/" as the same name
     if base.lower().startswith(".env") and base not in ALLOWED_ENV_NAMES:
         return ".env 檔（可能有密碼或 key）"
+    if base.lower().endswith(".pdf"):      # saved report PDFs (MIR_PDF_DIR) stay on the machine they were saved on
+        return "PDF 檔（保存的完整報告不進打包檔）"
     if any(part.lower() in {folder.lower() for folder in FORBIDDEN_FOLDERS} for part in parts[:-1]):
         return "不該打包的資料夾"
     if name.startswith(FORBIDDEN_PREFIXES) or base in FORBIDDEN_BASENAMES:

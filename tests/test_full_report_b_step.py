@@ -225,7 +225,7 @@ def test_fp04_a_page_found_on_the_report_page_is_not_followed(engine, frs, pdf_d
 
 
 def test_fp04_pdf_links_of_the_landing_page_are_tried_after_the_stored_candidates(engine, frs, pdf_dir):
-    stored = f"{SITE}/files/old-link.pdf"
+    stored = f"{SITE}/files/ot-old-link.pdf"                       # names the report as well as the others do
     data = pdf_bytes("landing")
     rid = add_report(engine, links=[link(LANDING, "page"), link(stored)])
     web = Web({LANDING: page(article('<a href="/files/ot-white-paper.pdf">PDF</a>')), PDF_URL: pdf(data)})
@@ -331,7 +331,9 @@ def test_fp05_a_form_with_a_button_wins_over_a_failed_or_paid_link(engine, frs, 
     rid = add_report(engine, links=[link()], form_fields=form())
     run(engine, Web({PDF_URL: status(code)}), frs)
     r = get(engine, rid)
-    assert r.report_access == "form_required" and r.report_error is None and "Marketo" in r.access_evidence
+    assert r.report_access == "form_required" and "Marketo" in r.access_evidence
+    # what was tried and failed stays visible; a link behind a paywall is not a failed attempt
+    assert r.report_error == (None if code == 402 else f"HTTP {code}：{PDF_URL}")
 
 
 def test_fp05_a_pdf_that_can_be_downloaded_wins_over_a_form(engine, frs, pdf_dir):
@@ -403,7 +405,7 @@ def test_fp07_paid_is_reported_before_another_links_failure(engine, frs, pdf_dir
     rid = add_report(engine, links=[link(gone), link(wall)])
     run(engine, Web({wall: status(402)}), frs)
     r = get(engine, rid)
-    assert r.report_access == "paid" and "HTTP 402" in r.access_evidence and r.report_error is None
+    assert r.report_access == "paid" and "HTTP 402" in r.access_evidence and r.report_error == f"HTTP 404：{gone}"
 
 
 def test_fp07_a_free_copy_after_a_paid_link_is_still_free(engine, frs, pdf_dir):
@@ -580,7 +582,7 @@ def test_a_scanned_pdf_without_text_is_not_saved(engine, frs, pdf_dir):
 
 
 def test_the_text_limit_comes_from_the_settings(engine, tmp_path, pdf_dir):
-    data = make_pdf(text="Cover page only")
+    data = make_pdf(text="OT security white paper")
     rid = add_report(engine, links=[link()])
     run(engine, Web({PDF_URL: pdf(data)}), fr_settings(tmp_path, min_pdf_text_chars=5))
     assert get(engine, rid).report_access == "free" and stored_files(pdf_dir) == [f"{sha256(data)}.pdf"]
@@ -728,10 +730,11 @@ def test_fp16_a_file_that_is_already_there_is_not_written_again(engine, frs, pdf
     target.write_bytes(data)
     os.utime(target, ns=(1_600_000_000 * 10 ** 9, 1_600_000_000 * 10 ** 9))
     rid = add_report(engine, links=[link()])
-    run(engine, Web({PDF_URL: pdf(data)}), frs)
+    s = run(engine, Web({PDF_URL: pdf(data)}), frs)
     r = get(engine, rid)
     assert r.report_access == "free" and r.pdf_sha256 == sha256(data) and PDF_MARK in r.report_text
-    assert target.stat().st_mtime_ns == 1_600_000_000 * 10 ** 9 and target.read_bytes() == data
+    assert s.saved == 0 and target.read_bytes() == data
+    assert target.stat().st_mtime_ns > 1_600_000_000 * 10 ** 9     # marked as just used: not removed as an old file
     assert stored_files(pdf_dir) == [target.name]
 
 
@@ -746,7 +749,7 @@ def test_fp16_different_pdfs_get_different_files(engine, frs, pdf_dir):
 def test_fp29_the_file_is_named_by_its_content_and_nothing_is_written_anywhere_else(engine, frs, pdf_dir, tmp_path):
     data = pdf_bytes("fp29")
     hostile = f"{SITE}/files/..%2F..%2Fevil.pdf?name=../../evil.pdf"
-    add_report(engine, f"{SITE}/news/1", links=[link(hostile)], title="../../evil")
+    add_report(engine, f"{SITE}/news/1", links=[link(hostile)], title="../../OT security white paper")
     add_report(engine, f"{SITE}/news/2", links=[link(f"{SITE}/files/gone.pdf")])
     add_report(engine, f"{SITE}/news/3", links=[link(f"{SITE}/files/broken.pdf")])
     before = {p for p in tmp_path.rglob("*") if p.is_file()}
@@ -905,16 +908,17 @@ def test_fp28_redo_tries_a_failed_report_again(engine, frs, pdf_dir):
     assert r.access_evidence == f"下載成功：{PDF_URL}" and r.pdf_sha256 == sha256(data)
 
 
-def test_fp28_redo_replaces_the_old_pdf_columns_and_keeps_the_old_file(engine, frs, pdf_dir):
+def test_fp28_redo_replaces_the_old_pdf_columns_and_removes_the_old_file(engine, frs, pdf_dir):
     old, new = pdf_bytes("old-edition"), pdf_bytes("new-edition", pages=2)
     rid = add_report(engine, links=[link()])
     run(engine, Web({PDF_URL: pdf(old)}), frs)
     assert get(engine, rid).pdf_sha256 == sha256(old)
+    os.utime(pdf_dir / f"{sha256(old)}.pdf", (1_600_000_000, 1_600_000_000))     # saved long ago
     run(engine, Web({PDF_URL: pdf(new)}), frs, redo=True)
     r = get(engine, rid)
     assert (r.pdf_sha256, r.pdf_bytes, r.pdf_pages) == (sha256(new), len(new), 2)
     assert "variant new-edition" in r.report_text and "variant old-edition" not in r.report_text
-    assert stored_files(pdf_dir) == sorted([f"{sha256(old)}.pdf", f"{sha256(new)}.pdf"])
+    assert stored_files(pdf_dir) == [f"{sha256(new)}.pdf"]
 
 
 def test_fp28_redo_still_only_takes_relevant_full_reports(engine, frs, pdf_dir):

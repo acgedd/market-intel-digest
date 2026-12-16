@@ -28,16 +28,20 @@ from urllib.parse import urlsplit
 
 from mir.api.timefmt import iso_date, iso_utc
 from mir.coded import CodedError
-from mir.curation import (FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, effective_access, effective_content_type,
-                          effective_value)
-from mir.db import BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_EXCLUDED, Report, ReportCuration
+from mir.curation import (FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, SUMMARY_SOURCE_LABELS, effective_access,
+                          effective_content_type, effective_value, summary_source)
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, CONTENT_FULL_REPORT,
+                    STATUS_EXCLUDED, Report, ReportCuration, has_pdf, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 UNCLASSIFIED = "未分類"
 METADATA_NAME = "metadata.csv"
 NO_LINK = "無可用的原文連結"
+EARLIER_PDF_LABEL = "前一版 PDF 全文"            # the saved PDF was replaced and the summary is not written again yet
 UPLOAD_NO_LINK = "內部購買（無公開連結）"      # same words as the detail page and newsletter.UPLOAD_NO_LINK
 BAD_DATA = "資料格式錯誤，部分內容無法讀取"
+# full report B: the zip never holds a PDF, its text, its file name or a link to it; only this sentence
+PDF_KEPT_NOTE = "已保存在系統內（匯出檔不含 PDF；請登入系統，在這篇報告的頁面開啟）"
 MAX_REPORTS = 1000
 MAX_BYTES = 50 * 1024 * 1024          # all files together, before compression
 MAX_NAME_CHARS = 80
@@ -570,6 +574,15 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
                          ("主要讀者", r.primary_reader), ("讀者分數", scores), ("文件庫", library),
                          ("子資料夾", category)):
         lines.append(f"- {label}：{escape_line(value) or '-'}")
+    # full report B: a Full Report says what its summary was written from (全文 / 僅網頁介紹)
+    full_report = effective_content_type(r, row) == CONTENT_FULL_REPORT
+    source_label = SUMMARY_SOURCE_LABELS.get(summary_source(r, row) or "") if full_report else None
+    if r.summary_basis == BASIS_REPORT_PDF and not summary_is_from_saved_pdf(r):
+        source_label = EARLIER_PDF_LABEL
+    if source_label:
+        lines.append(f"- 摘要依據：{source_label}")
+    if has_pdf(r):
+        lines.append(f"- 完整報告 PDF：{PDF_KEPT_NOTE}")
     lines += ["", "## 摘要", "", escape_block(r.summary) or "（尚未摘要）", "", "## 重點", ""]
     lines += [f"- {_no_block_start(escape_line(p))}" for p in points] or ["（無）"]
     lines += ["", "## 關鍵數據", ""]
@@ -586,7 +599,7 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
 
     check = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}.get(r.summary_check, "")
     basis = r.summary_basis or r.filter_basis
-    basis_label = "" if not basis else "僅搜尋摘要" if basis == BASIS_SNIPPET_ONLY else "全文"
+    basis_label = source_label or ("" if not basis else "僅搜尋摘要" if basis == BASIS_SNIPPET_ONLY else "全文")
     values = (r.id, path, one_line(r.title), link or no_link, one_line(r.source_domain), one_line(r.publisher),
               iso_date(r.published_at), iso_utc(r.created_at), library, category,
               _filed_by(r, row), one_line(r.subcategory),

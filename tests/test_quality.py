@@ -192,7 +192,7 @@ RESALE = ("An industrial ethernet switch is a networking device specifically cra
 def rep(id_, title, domain, *, text=None, snippet=None):
     return SimpleNamespace(id=id_, title=title, source_domain=domain,
                            extract_status="ok" if text else "restricted",
-                           extracted_text=text, snippet=snippet, summary="s")
+                           extracted_text=text, snippet=snippet, summary="s", pdf_sha256=None)
 
 
 def test_reprints_with_same_title_are_grouped():

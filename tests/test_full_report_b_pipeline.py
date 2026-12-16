@@ -29,6 +29,8 @@ TEXTS = {
     B: "Private wireless networks are being installed in ports, mines and chemical plants across Asia. ",
     C: "A switch vendor opened a new service centre for railway customers in northern Europe. ",
 }
+# the PDF of the fake web has this title on its first page: it is the report of A, and only of A
+TITLES = {A: "OT security white paper", B: "Private wireless networks study", C: "Railway service centre opened"}
 
 
 @pytest.fixture
@@ -49,7 +51,7 @@ def verdict(content_type: str = "full_report", relevance: str = "高") -> str:
 
 def found(*urls: str) -> tp.FakeTavily:
     return tp.FakeTavily([{"results": [
-        {"url": url, "title": f"Title {url[-1].upper()}", "content": f"snippet {url[-1]}",
+        {"url": url, "title": TITLES[url], "content": f"snippet {url[-1]}",
          "published_date": "2026-03-04"} for url in urls]}])
 
 

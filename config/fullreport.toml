@@ -1,0 +1,78 @@
+# Full report settings: finding and keeping the free PDF of a report. The client may edit this file.
+#
+# The system only reads pages and downloads files that anyone can open. It never fills in a form, never
+# registers and never pays; a report behind a form is marked "personal data required" and left alone.
+
+# At most this many page and file requests are made for one report (robots.txt and redirects are not counted).
+max_connections_per_report = 3
+
+# One run of the pipeline (the weekly schedule, "run now") looks for at most this many full reports. The others
+# wait for the next run. "python -m mir fullreport" has its own --limit instead.
+max_reports_per_run = 40
+
+# A download that failed for a reason that may go away by itself (timeout, connection error, HTTP 5xx, the file
+# could not be written) is tried again by later runs, at most this many times. 0 = never.
+max_retries = 2
+
+# A link or button whose text has one of these words is treated as the way to the full report.
+# Lower case. A word counts at the beginning of a word of the text ("download" in "Downloads", not "ebook" in
+# "Facebook"). A link that ends in .pdf is always a candidate, with or without these words.
+link_words = [
+  "download", "get your copy", "white paper", "whitepaper", "e-book", "ebook", "read the report",
+  "read the full report", "full report", "get the report", "access the report", "view the report",
+  "download the report", "get access", "下載", "白皮書", "完整報告", "取得報告", "閱讀報告", "索取報告",
+]
+# Links to these sites (and their subdomains) are share and follow buttons, never the way to a report.
+ignored_link_hosts = [
+  "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",
+  "pinterest.com", "reddit.com", "t.me", "wa.me", "line.me", "social-plugins.line.me", "threads.net", "tiktok.com",
+]
+
+# Only Full Reports with these relevance levels are looked for (高 / 中 / 低).
+relevance_levels = ["高", "中"]
+
+# A downloaded PDF with less readable text than this (characters) is not kept: a cover page or a scan.
+min_pdf_text_chars = 200
+# A PDF with more text than this (characters) is not kept either.
+max_pdf_text_chars = 3000000
+
+# Is the downloaded PDF really the report? A page also links to other files (a brief, a cited paper), and calling
+# one of them the report is worse than missing the report. The report's title is compared with the link text, the
+# file name, the title inside the PDF and the first 3,000 characters of its text (the rules: src/mir/title_match.py).
+# Link, file name and PDF title together need this many words of the title ...
+min_title_match_words = 2
+# ... and with the text this share (0 to 1) of the words about its subject (no years, no words of the lists below).
+min_title_match_share = 0.6
+# Never compared: they say nothing about the subject.
+title_stop_words = [
+  "the", "and", "for", "with", "from", "new", "how", "why", "what", "your", "our", "its", "into", "are",
+  "report", "reports", "white", "paper", "papers", "whitepaper", "whitepapers", "ebook", "book", "pdf",
+  "download", "free", "full", "read", "報告", "白皮書", "電子書", "下載", "免費", "完整",
+]
+# These count, but not alone: at least one of the words found must be another one. Years are treated the same way.
+title_generic_words = [
+  "state", "global", "world", "annual", "market", "markets", "industry", "industries", "technology",
+  "technologies", "trend", "trends", "outlook", "survey", "study", "research", "analysis", "insight",
+  "insights", "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望",
+  "調查", "研究", "分析", "指南", "最新", "發布",
+]
+# A file or link named like this is another document (terms, a sample, a brochure), unless the report's title has the
+# word too. Such links and buttons are ignored.
+other_document_words = [
+  "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
+  "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
+  "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+  "條款", "隱私", "型錄", "樣本", "試閱", "目錄",
+]
+
+# Markers of the list below that only say who counts the visitors: alone they never mean that a page asks for data.
+tracker_markers = ["munchkin", "pardot", "eloqua"]
+
+# Form services. If one of the markers is in the page's HTML, the page has a form of that service.
+# "name" = ["marker", ...]; letter case does not matter.
+# Markers in tracker_markers (above) are also on pages that only count their visitors.
+[form_signals]
+Marketo = ["mktoform", "munchkin"]
+HubSpot = ["hsforms", "hbspt.forms"]
+Pardot = ["pardot"]
+Eloqua = ["elqform", "eloqua"]
