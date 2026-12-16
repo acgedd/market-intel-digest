@@ -23,7 +23,7 @@ from mir.coded import CodedError
 from mir.db import (ACCESS_UNKNOWN, BASIS_REPORT_PDF, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED,
                     DECISION_UNDECIDED,
                     DECISIONS, INTERNAL_LIBRARY, REPORT_ACCESS_VALUES, STATUS_EXCLUDED, CurationHistory,
-                    Report, ReportCuration, summary_is_from_saved_pdf)
+                    NewsletterUse, Report, ReportCuration, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
@@ -125,6 +125,15 @@ def summary_source(report: Report, row: ReportCuration | None) -> str | None:
     if report.summary and effective_content_type(report, row) == CONTENT_FULL_REPORT:
         return SOURCE_WEB_INTRO
     return None
+
+
+def in_order_of_use():
+    """Sort keys for work on old reports that cannot all be done at once: what the client adopted and has not sent in
+    a newsletter yet, then the other adopted ones, then the rest; the newest first in each group. The query must
+    outer-join ReportCuration and NewsletterUse."""
+    adopted = ReportCuration.decision == DECISION_ADOPTED
+    used = NewsletterUse.report_id.is_not(None) & NewsletterUse.returned_at.is_(None)
+    return case((adopted & ~used, 0), (adopted, 1), else_=2), Report.created_at.desc(), Report.id.desc()
 
 
 def full_report_first():
