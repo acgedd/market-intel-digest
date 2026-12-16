@@ -3,9 +3,9 @@
 Runs after the relevance filter. For every report that is not excluded, whose relevance is in
 config/fullreport.toml relevance_levels, whose type in use (the client's choice, else the AI's) is Full Report,
 that is not an upload, and that was never tried (reports.report_access is NULL) or failed for a reason that may go
-away by itself (is_retryable: timeout, network, HTTP 5xx, write error; at most max_retries further tries, counted in
-reports.report_retries). --redo tries every one of them again. Never tried reports come first, the ones that still
-wait for their summary before the others, then the retries: a limit (max_reports_per_run in the pipeline) can never
+away by itself (worth_another_try: timeout, network, HTTP 5xx, write error; at most max_retries further tries, counted
+in reports.report_retries). Near duplicates (reports.duplicate_of) are left alone. --redo tries every one of them
+again. Never tried reports come first, the ones that still wait for their summary before the others, then the retries: a limit (max_reports_per_run in the pipeline) can never
 be used up by reports that keep failing.
 
 1. The report's own site is on the restricted list (config/extract.toml), or its page answered HTTP 401 / 402
@@ -27,8 +27,9 @@ be used up by reports that keep failing.
 6. Without a PDF the access is, in this order: "form_required" (a form stands before the report: _needs_form),
    "paid" (a link was on the restricted list or asked for a login or payment), "failed", "unknown" (nothing to
    try). The reasons of the attempts that failed are in reports.report_error for all of them.
-7. When --redo saves a different PDF, a summary written from the old one is cleared (the next summary run writes it
-   again), and the old file is removed unless another report uses it.
+7. When --redo saves a PDF with another text, the summary stays; it no longer counts as written from the saved PDF
+   (reports.summary_pdf_sha256), so the summary step writes it again. The old file is removed unless another report
+   uses it or it was saved a moment ago (remove_unreferenced_pdf).
 
 Every request is a plain read made by PoliteFetcher.fetch: restricted list, robots.txt, the guard against
 internal addresses (redirects included), the size limit and the pause between two requests to one site all apply.
@@ -50,6 +51,7 @@ import json
 import os
 import re
 import sys
+import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -64,12 +66,12 @@ from sqlalchemy.orm import Session
 from mir import curation
 from mir.db import (BASIS_REPORT_PDF, CONTENT_FULL_REPORT, EXTRACT_BLOCKED, EXTRACT_OK, EXTRACT_RESTRICTED,
                     PROJECT_ROOT, STATUS_EXCLUDED, Report, ReportCuration, get_engine, has_pdf, init_db, is_pdf_sha256,
-                    log_activity, new_run_id, redact)
+                    log_activity, new_run_id, redact, summary_is_from_saved_pdf)
 from mir.extract import (DownloadTooLarge, PoliteFetcher, UnsafeAddress, _has_word, _host, _kind, detect_form,
-                         find_report_links, has_credentials, parse_pdf_isolated, timeout_seconds_of)
+                         find_report_links, has_credentials, has_form_script, offers_another_document,
+                         parse_pdf_isolated, timeout_seconds_of)
 from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, load_extract_settings,
                           load_fullreport_settings)
-from mir.summarize import STEP_RESET, clear_summary
 from mir.title_match import pdf_matches_title
 
 STEP = "fullreport"
@@ -110,18 +112,28 @@ EVIDENCE_FAILED = "取得失敗："
 EVIDENCE_NO_LINK = "沒有找到下載連結"
 EVIDENCE_NO_PDF_ON_PAGE = "報告頁沒有找到 PDF 連結："
 EVIDENCE_RESTRICTED_LIST = "付費網站清單"
+YOUNG_FILE_SECONDS = 600        # a file this new may belong to a report that is being saved right now
 KEPT_NOTE = "retry found no PDF; the saved PDF was kept"
 
 _HTTP_PAID = re.compile(r"HTTP (401|402)")
 _HTTP_CODE = re.compile(r"HTTP \d{3}")
+_ROBOTS_OUTAGE = re.compile(r"robots\.txt returned HTTP (5\d\d)")       # PoliteFetcher: treated as "everything forbidden"
 REASON_SEPARATOR = "；"
 _MAY_GO_AWAY = re.compile(rf"{WHY_TIMEOUT}|{WHY_NETWORK}|{WHY_WRITE}|HTTP 5\d\d")
 
 
 def is_retryable(report_error: str | None) -> bool:
-    """True when every reason in reports.report_error is one that may go away by itself (timeout, network error,
-    HTTP 5xx, the file could not be written). Any other reason would be the same next time."""
-    return bool(report_error) and all(_MAY_GO_AWAY.match(x) for x in report_error.split(REASON_SEPARATOR))
+    """True when at least one reason in reports.report_error may go away by itself (timeout, network error, HTTP 5xx,
+    the file could not be written): that link was never really tried."""
+    return any(_MAY_GO_AWAY.match(x) for x in (report_error or "").split(REASON_SEPARATOR))
+
+
+def worth_another_try(report_access: str | None, report_error: str | None, retries: int | None,
+                      settings: FullReportSettings) -> bool:
+    """A later run tries this report again without --redo: it got no PDF, also when a form was found meanwhile, for a
+    reason that may go away, and not too often yet."""
+    return (report_access in (ACCESS_FAILED, ACCESS_FORM) and is_retryable(report_error)
+            and (retries or 0) < settings.max_retries)
 
 
 # ---------- where the PDFs are kept ----------
@@ -168,7 +180,7 @@ class Result:
     page_read: bool = False
     retries: int | None = None          # reports.report_retries after this try
     replaced_sha256: str | None = None  # set by _store: the PDF this one took the place of
-    summary_cleared: bool = False       # set by _store: the summary was written from that earlier PDF
+    needs_rewrite: bool = False         # set by _store: the summary that is there was not written from the saved PDF
 
 
 @dataclass
@@ -179,6 +191,7 @@ class FullReportSummary:
     saved: int = 0                                          # PDF files written by this run
     skipped: list[str] = field(default_factory=list)        # one line per requested id that was not handled, with why
     waiting: int = 0                                        # reports the limit left for a later run
+    waiting_for_rewrite: list[int] = field(default_factory=list)   # got a PDF their summary was not written from
 
     @property
     def total(self) -> int:
@@ -190,8 +203,11 @@ class _Search:
     """State of the search for one report's PDF."""
     fetcher: PoliteFetcher
     settings: FullReportSettings
-    title: str | None = None                # the report's title ...
+    title: str | None = None                # the report's title, publisher and host ...
+    publisher: str | None = None
+    host: str = ""
     own_urls: frozenset[str] = frozenset()  # ... and its own addresses: a PDF found there is the report
+    own_page_gated: bool = False            # its page asks for personal data (_needs_form)
     connections: int = 0
     failures: list[str] = field(default_factory=list)
     paid: str | None = None                 # evidence of the first candidate that was refused as paid
@@ -202,6 +218,22 @@ class _Search:
 
     def can_connect(self) -> bool:
         return self.connections < self.settings.max_connections_per_report
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """A link to try, and what the page it was found on says about it."""
+    url: str
+    kind: str                   # "pdf" / "page"
+    text: str = ""
+    gated: bool = False         # that page asks for personal data
+    only_pdf: bool = False      # that page has no other link that can be the PDF
+
+
+def _candidates(links: list[dict], gated: bool) -> list[_Candidate]:
+    pdfs = sum(x["kind"] == "pdf" for x in links)
+    return [_Candidate(url=x["url"], kind=x["kind"], text=str(x.get("text") or ""), gated=gated,
+                       only_pdf=pdfs == 1 if x["kind"] == "pdf" else len(links) == 1) for x in links]
 
 
 def _shown(url: str) -> str:
@@ -240,6 +272,9 @@ def _stored_form(raw: str | None) -> dict | None:
     return form if any(form.values()) else None
 
 
+NO_FORM: dict = {"signals": [], "fields": [], "cta": []}
+
+
 def _needs_form(form: dict | None) -> bool:
     """A page that asks for personal data before it gives the report: it has a form (or the script of a form
     service) AND a button that offers the report. One of the two alone is a tracker, a newsletter box or a button
@@ -265,12 +300,17 @@ def _pdf_problem(reason: str) -> str:
 
 
 def _write_pdf(body: bytes, sha256: str) -> bool:
-    """Put the bytes at pdf_path(sha256). True if a file was written, False if it was already there.
+    """Put the bytes at pdf_path(sha256). True if a file was written, False if it was already there (it is then marked
+    as just used, so remove_unreferenced_pdf leaves it alone until this report is stored).
     Written under a temporary name in the same folder and renamed, so a half-written file never has the final
     name; the temporary file is removed if anything goes wrong. Raises OSError."""
     target = pdf_path(sha256)
     if target.is_file():
-        return False
+        try:
+            os.utime(target)
+            return False
+        except FileNotFoundError:       # removed between the two lines: write it again
+            pass
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{sha256}.{uuid.uuid4().hex}.tmp")
     try:
@@ -292,13 +332,20 @@ def storable(text: str) -> str:
 
 
 def remove_unreferenced_pdf(engine, sha256: str, *, report_id: int, run_id: str | None = None) -> bool:
-    """Delete a saved file no report uses any more. True when no such file is left. Never raises: a file that
-    cannot be removed is logged (without its folder) and stays."""
+    """Delete a saved file no report uses any more. True when no such file is left. Another process may be saving
+    the same file for its report at this moment (the file comes first, the report's row after it), so a file that was
+    written or used in the last YOUNG_FILE_SECONDS stays. Never raises: a file that cannot be removed is logged
+    (without its folder) and stays."""
     try:
         with Session(engine) as session:
             if session.scalar(select(Report.id).where(Report.pdf_sha256 == sha256).limit(1)) is not None:
                 return False
-        pdf_path(sha256).unlink(missing_ok=True)
+        path = pdf_path(sha256)
+        if path.exists() and time.time() - path.stat().st_mtime < YOUNG_FILE_SECONDS:
+            log_activity(STEP, run_id=run_id, result_count=1, kept_count=1, engine=engine,
+                         reason=f"report_id={report_id} | old PDF file kept: saved or used a moment ago")
+            return False
+        path.unlink(missing_ok=True)
         return True
     except Exception as exc:  # noqa: BLE001 - an old file that stays is no reason to fail the report
         log_activity(STEP, run_id=run_id, result_count=1, kept_count=0, reason=f"report_id={report_id} | old PDF",
@@ -306,9 +353,9 @@ def remove_unreferenced_pdf(engine, sha256: str, *, report_id: int, run_id: str 
         return False
 
 
-def _check_and_save(search: _Search, body: bytes, final_url: str, url: str, link_text: str) -> None:
+def _check_and_save(search: _Search, body: bytes, final_url: str, candidate: _Candidate) -> None:
     """Parse a downloaded PDF and, if it passes, save it (search.pdf). Otherwise one more failure.
-    url: the address that was asked for (final_url: after redirects); link_text: the text of the link to it."""
+    candidate: the link it was asked for with; final_url: where it came from after redirects."""
     if not body.startswith(PDF_START):
         search.failures.append(f"{WHY_NOT_PDF}：{_shown(final_url)}")
         return
@@ -324,9 +371,11 @@ def _check_and_save(search: _Search, body: bytes, final_url: str, url: str, link
     if len(text) > search.settings.max_pdf_text_chars:
         search.failures.append(f"{WHY_TOO_LONG}：{_shown(final_url)}")
         return
-    if not search.own_urls.intersection((url, final_url)) and not pdf_matches_title(
-            search.title, link_text=link_text, urls=tuple(dict.fromkeys((url, final_url))), pdf_title=outcome.title,
-            text=text, settings=search.settings):
+    urls = tuple(dict.fromkeys(urldefrag(url)[0] for url in (candidate.url, final_url)))
+    if not search.own_urls.intersection(urls) and not pdf_matches_title(
+            search.title, link_text=candidate.text, urls=urls, pdf_title=outcome.title, text=text,
+            settings=search.settings, host=search.host, publisher=search.publisher, gated=candidate.gated,
+            only_pdf=candidate.only_pdf):
         search.failures.append(f"{WHY_OTHER_DOCUMENT}：{_shown(final_url)}")
         return
     sha256 = hashlib.sha256(body).hexdigest()
@@ -376,6 +425,8 @@ def _fetch(search: _Search, url: str):
             site = _host(early.final_url or url)
             search.paid = (f"連結要求登入或付費（{code.group(0)}）：{where}" if code
                            else f"連結的網站在{EVIDENCE_RESTRICTED_LIST}（{site}），沒有連線：{where}")
+    elif early.status == EXTRACT_BLOCKED and (outage := _ROBOTS_OUTAGE.match(reason)):
+        search.failures.append(f"HTTP {outage.group(1)}（robots.txt）：{where}")      # an outage, not a refusal
     elif early.status == EXTRACT_BLOCKED and "robots.txt" in reason:
         search.failures.append(f"{WHY_ROBOTS}：{where}")
     elif code:
@@ -387,40 +438,51 @@ def _fetch(search: _Search, url: str):
     return None
 
 
-def _try_candidates(search: _Search, candidates: list[dict]) -> None:
+def _asks_for_data(search: _Search, link_text: str, body: bytes, form: dict | None, pdf_links: list[dict]) -> bool:
+    """A landing page that wants personal data before it gives the report. Behind a link that offered the report, a
+    form with an email field, or the script that loads such a form, is enough when the page has no PDF at all."""
+    if _needs_form(form):
+        return True
+    if pdf_links or not _has_word(link_text, search.settings.link_words):
+        return False
+    return (form is not None and "form" in form["signals"]) or has_form_script(body, search.settings)
+
+
+def _try_candidates(search: _Search, candidates: list[_Candidate]) -> None:
     """Try the candidates in order until a PDF is saved or the connections are used up. PDF links found on a
     download page are added at the end; a page found on such a page is never followed."""
-    queue = [(c["url"], c["kind"], str(c.get("text") or "")) for c in candidates]
+    queue = list(candidates)
     tried: set[str] = set()
     position = 0
     while position < len(queue) and search.pdf is None and search.can_connect():
-        url, kind, link_text = queue[position]
+        candidate = queue[position]
         position += 1
-        if url in tried:
+        if candidate.url in tried:
             continue
-        tried.add(url)
-        answer = _fetch(search, url)
+        tried.add(candidate.url)
+        answer = _fetch(search, candidate.url)
         if answer is None:
             continue
         body, final_url, content_type = answer
         found = _kind(content_type, body)
         if found == "pdf":
-            _check_and_save(search, body, final_url, url, link_text)
-        elif kind == "page" and found == "html":
-            pdf_links = [x for x in find_report_links(body, final_url, search.settings) if x["kind"] == "pdf"]
-            queue += [(x["url"], "pdf", x["text"]) for x in pdf_links]
-            form = detect_form(body, search.settings)
-            # behind a link that offered the report, a form that asks for an email address is enough when the page
-            # has no PDF at all
-            asks = (form is not None and "form" in form["signals"] and not pdf_links
-                    and _has_word(link_text, search.settings.link_words))
-            if search.landing_form is None and (asks or _needs_form(form)):
-                search.landing_form = (form, final_url)
+            _check_and_save(search, body, final_url, candidate)
+        elif candidate.kind == "page" and found == "html":
+            if offers_another_document("", final_url, search.title, search.settings):     # it led to a sample
+                if search.page_without_pdf is None:
+                    search.page_without_pdf = final_url
+                continue
+            links = find_report_links(body, final_url, search.settings, title=search.title)
+            pdf_links = [x for x in links if x["kind"] == "pdf"]
+            form = detect_form(body, search.settings, title=search.title)
+            queue += _candidates(pdf_links, gated=search.own_page_gated or _needs_form(form))
+            if search.landing_form is None and _asks_for_data(search, candidate.text, body, form, pdf_links):
+                search.landing_form = (form or NO_FORM, final_url)
             if not pdf_links and search.page_without_pdf is None:
                 search.page_without_pdf = final_url
         else:
             search.failures.append(f"{WHY_NOT_PDF}：{_shown(final_url)}")
-    search.untried = len({url for url, *_ in queue[position:]} - tried)
+    search.untried = len({c.url for c in queue[position:]} - tried)
 
 
 def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullReportSettings) -> Result:
@@ -434,7 +496,7 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
     if asked:
         return Result(ACCESS_PAID, f"網頁要求登入或付費（{asked.group(0)}），沒有連線")
 
-    search = _Search(fetcher, settings, title=report.title,
+    search = _Search(fetcher, settings, title=report.title, publisher=report.publisher, host=_host(page_url),
                      own_urls=frozenset(urldefrag(url)[0] for url in (report.url, page_url)))
     result = Result(ACCESS_UNKNOWN, EVIDENCE_NO_LINK)
     candidates = _stored_links(report.report_links)
@@ -447,14 +509,16 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
             found = _kind(content_type, body)
             if found == "pdf":                  # the report itself is a PDF
                 result.page_read, result.links = True, [{"url": final_url, "text": "", "kind": "pdf"}]
-                search.own_urls |= {final_url}
-                _check_and_save(search, body, final_url, page_url, "")
+                search.own_urls |= {urldefrag(final_url)[0]}
+                _check_and_save(search, body, final_url, _Candidate(page_url, "pdf"))
             elif found == "html":
                 result.page_read = True
-                result.links = candidates = find_report_links(body, final_url, settings)
-                result.form = page_form = detect_form(body, settings)
+                search.host = _host(final_url)
+                result.links = candidates = find_report_links(body, final_url, settings, title=report.title)
+                result.form = page_form = detect_form(body, settings, title=report.title)
+    search.own_page_gated = _needs_form(page_form)
     if search.pdf is None:
-        _try_candidates(search, candidates)
+        _try_candidates(search, _candidates(candidates, gated=search.own_page_gated))
 
     if search.pdf is not None:
         result.access, result.evidence, result.pdf = ACCESS_FREE, EVIDENCE_FREE + search.pdf.url, search.pdf
@@ -481,8 +545,8 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
 def select_report_ids(session: Session, settings: FullReportSettings, ids: list[int] | None = None,
                       redo: bool = False) -> list[int]:
     """Relevant Full Reports (the type in use: the client's choice, else the AI's) that are not excluded and not
-    uploads. With redo all of them, in id order. Without it those never tried (the ones without a summary first: it
-    is written after this step, from the PDF if there is one), then the failed ones worth another try, the least
+    uploads and not near duplicates of another report. With redo all of them, in id order. Without it those never
+    tried (the ones without a summary first: it is written after this step, from the PDF if there is one), then the failed ones worth another try, the least
     often tried first; each group in id order."""
     stmt = (select(Report.id, Report.report_access, Report.report_error, Report.report_retries,
                    Report.summary.is_not(None).label("summarized"))
@@ -490,18 +554,20 @@ def select_report_ids(session: Session, settings: FullReportSettings, ids: list[
             .where(Report.status != STATUS_EXCLUDED,
                    Report.relevance_level.in_(settings.relevance_levels),
                    curation.effective_column(curation.FIELD_CONTENT_TYPE) == CONTENT_FULL_REPORT,
-                   func.coalesce(Report.source_type, "") != "upload")
+                   func.coalesce(Report.source_type, "") != "upload",
+                   Report.duplicate_of.is_(None))
             .order_by(Report.id))
     if ids is not None:
         stmt = stmt.where(Report.id.in_(ids))
     if redo:
         return [row.id for row in session.execute(stmt)]
     stmt = stmt.where(or_(Report.report_access.is_(None),
-                          and_(Report.report_access == ACCESS_FAILED,
-                               func.coalesce(Report.report_retries, 0) < settings.max_retries)))
+                          and_(Report.report_access.in_((ACCESS_FAILED, ACCESS_FORM)),
+                               Report.report_error.is_not(None))))
     found = session.execute(stmt).all()
     first = [row for row in found if row.report_access is None]
-    again = [row for row in found if row.report_access is not None and is_retryable(row.report_error)]
+    again = [row for row in found if worth_another_try(row.report_access, row.report_error, row.report_retries,
+                                                       settings)]
     return [row.id for row in (*sorted(first, key=lambda row: (row.summarized, row.id)),
                                *sorted(again, key=lambda row: (row.report_retries or 0, row.id)))]
 
@@ -517,14 +583,22 @@ def _store(engine, report_id: int, result: Result) -> tuple[str, bool]:
         r.report_retries = result.retries
         if pdf is None and has_pdf(r):          # a retry that found nothing never throws a saved PDF away
             return r.report_access or ACCESS_FREE, True
+        note = redact(result.error)[:MAX_ERROR_CHARS] if result.error else None
+        same_text = bool(pdf and has_pdf(r) and r.report_text == pdf.text)
         if pdf and has_pdf(r) and r.pdf_sha256 != pdf.sha256:
             result.replaced_sha256 = r.pdf_sha256
-            if r.summary_basis == BASIS_REPORT_PDF:     # it describes a file that is no longer there
-                clear_summary(r)
-                result.summary_cleared = True
+            if r.summary_basis == BASIS_REPORT_PDF:
+                # the summary goes with its text: the same text in other bytes is still its source, another text is
+                # not (the summary then stays until the summary step has written a new one)
+                r.summary_pdf_sha256 = (pdf.sha256 if same_text and summary_is_from_saved_pdf(r)
+                                        else r.summary_pdf_sha256 or r.pdf_sha256)
+        if same_text:
+            note = r.report_error               # why this text was not read still holds (the cost cap)
+        else:
+            r.full_text_tries = None
         r.report_access = result.access
         r.access_evidence = redact(result.evidence)
-        r.report_error = redact(result.error)[:MAX_ERROR_CHARS] if result.error else None
+        r.report_error = note
         r.pdf_url = pdf.url if pdf else None
         r.pdf_sha256 = pdf.sha256 if pdf else None
         r.pdf_bytes = pdf.size if pdf else None
@@ -532,6 +606,7 @@ def _store(engine, report_id: int, result: Result) -> tuple[str, bool]:
         r.pdf_source = PDF_SOURCE_DOWNLOAD if pdf else None
         r.pdf_fetched_at = datetime.now(UTC) if pdf else None
         r.report_text = pdf.text if pdf else None
+        result.needs_rewrite = bool(pdf and r.summary and not note and not summary_is_from_saved_pdf(r))
         return result.access, False
 
 
@@ -588,11 +663,8 @@ def run_fullreport(*, engine=None, settings: FullReportSettings | None = None,
             summary.report_ids.append(report_id)
             if result.pdf and result.pdf.written:
                 summary.saved += 1
-            if result.summary_cleared:
-                log_activity(STEP_RESET, run_id=summary.run_id, keyword_id=report.keyword_id,
-                             source=report.source_domain, result_count=1,
-                             reason=f"report_id={report_id} | 下載到另一份 PDF，依舊 PDF 寫的摘要已清除，下次摘要會重寫",
-                             engine=engine)
+            if result.needs_rewrite:
+                summary.waiting_for_rewrite.append(report_id)
             if result.replaced_sha256:
                 remove_unreferenced_pdf(engine, result.replaced_sha256, report_id=report_id, run_id=summary.run_id)
 
@@ -603,7 +675,8 @@ def run_fullreport(*, engine=None, settings: FullReportSettings | None = None,
                           f"(this try: {result.access}, {result.evidence})")
             elif result.pdf:
                 detail += (f" | pages={result.pdf.pages} | bytes={result.pdf.size} | chars={len(result.pdf.text)}"
-                           f" | file={'written' if result.pdf.written else 'already saved'}")
+                           f" | file={'written' if result.pdf.written else 'already saved'}"
+                           + (" | summary not written from this PDF yet" if result.needs_rewrite else ""))
             log_activity(STEP, run_id=summary.run_id, keyword_id=report.keyword_id, source=_host(report.url),
                          result_count=1, kept_count=1 if access == ACCESS_FREE else 0, reason=detail,
                          error=None if kept else error, engine=engine)
@@ -641,9 +714,10 @@ def explain_unselected(engine, ids: list[int], selected: list[int], settings: Fu
                 why = f"相關度是「{r.relevance_level or '未判斷'}」，只處理 {'、'.join(settings.relevance_levels)}"
             elif curation.effective_content_type(r, session.get(ReportCuration, rid)) != CONTENT_FULL_REPORT:
                 why = "類型不是 Full Report"
+            elif r.duplicate_of is not None:
+                why = f"和 #{r.duplicate_of} 近似重複，不處理"
             elif (r.report_access is not None and not redo
-                  and not (r.report_access == ACCESS_FAILED and is_retryable(r.report_error)
-                           and (r.report_retries or 0) < settings.max_retries)):
+                  and not worth_another_try(r.report_access, r.report_error, r.report_retries, settings)):
                 why = f"已經試過（{ACCESS_LABELS.get(r.report_access, r.report_access)}）；要再試一次請加 --redo"
             else:
                 why = "沒有處理（被 --limit 截掉）"
@@ -674,6 +748,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"處理 {s.total} 篇：" + "、".join(f"{ACCESS_LABELS[value]} {c[value]}" for value in ACCESS_ORDER)
           + f"；新存 PDF {s.saved} 份（資料夾：{pdf_dir()}）"
           + (f"；還有 {s.waiting} 篇沒有處理" if s.waiting else ""))
+    if s.waiting_for_rewrite:
+        print("這些報告的摘要還不是依現在的 PDF 寫的，之後的摘要步驟會重寫（python -m mir.summarize）："
+              + "、".join(f"#{rid}" for rid in s.waiting_for_rewrite))
     return 0
 
 

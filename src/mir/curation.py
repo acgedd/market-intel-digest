@@ -23,7 +23,7 @@ from mir.coded import CodedError
 from mir.db import (ACCESS_UNKNOWN, BASIS_REPORT_PDF, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED,
                     DECISION_UNDECIDED,
                     DECISIONS, INTERNAL_LIBRARY, REPORT_ACCESS_VALUES, STATUS_EXCLUDED, CurationHistory,
-                    Report, ReportCuration)
+                    Report, ReportCuration, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
@@ -113,14 +113,15 @@ SUMMARY_SOURCE_LABELS = {SOURCE_REPORT_PDF: "全文", SOURCE_WEB_INTRO: "僅網�
 
 
 def summary_source(report: Report, row: ReportCuration | None) -> str | None:
-    """"report_pdf": the saved summary was written from the PDF. "web_intro": the type in use is Full Report, it
-    has a summary, and that summary was not written from the PDF. None: everything else (News, Short Article,
-    not judged, no summary yet, and an internal upload: its summary is written from the uploaded file, there is no
-    web page), shown as before. The one place this is decided, for the API, the export and the newsletter."""
+    """"report_pdf": the saved summary was written from the PDF that is saved now. "web_intro": the type in use is
+    Full Report, it has a summary, and that summary was not written from a PDF. None: everything else (News, Short
+    Article, not judged, no summary yet; an internal upload: its summary is written from the uploaded file, there is
+    no web page; a summary from an earlier PDF, until it is written again), shown as before. The one place this is
+    decided, for the API, the export and the newsletter."""
     if report.source_type == "upload":
         return None
     if report.summary_basis == BASIS_REPORT_PDF:
-        return SOURCE_REPORT_PDF
+        return SOURCE_REPORT_PDF if summary_is_from_saved_pdf(report) else None
     if report.summary and effective_content_type(report, row) == CONTENT_FULL_REPORT:
         return SOURCE_WEB_INTRO
     return None

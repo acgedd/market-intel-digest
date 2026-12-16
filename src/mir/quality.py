@@ -36,13 +36,14 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mir.curation import adopted_report_ids
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, STATUS_SUMMARIZED, Report,
-                    get_engine, init_db, log_activity, new_run_id)
+                    get_engine, has_pdf, init_db, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
-from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, REPORT_CAP_NO_REWRITE_NOTE, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
-                           SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
+from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, REPORT_CAP_NO_REWRITE_NOTE, SNIPPET_LABEL, VAGUE_PHRASES,
+                           ReaderScore, SummaryOutputV2, SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
                            main_topic_id, report_pdf_text, saved_summary_input, select_key_numbers,
                            sharepoint_category, summary_subject_texts)
 
@@ -87,15 +88,19 @@ def title_similarity(a: str | None, b: str | None) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
-def _keep_order(r: Report, settings: QualitySettings) -> tuple:
-    """Lower sorts first = better to keep."""
+def _keep_order(r: Report, settings: QualitySettings, pdf_decides: bool = False,
+                adopted: Collection[int] = ()) -> tuple:
+    """Lower sorts first = better to keep. pdf_decides: at least one copy has a saved PDF. The copy with the PDF is
+    then the better one, unless the client adopted another."""
     full = r.extract_status == EXTRACT_OK and bool(r.extracted_text)
-    return (not full, settings.is_reseller(r.source_domain), settings.is_reprint(r.source_domain),
+    return (pdf_decides and r.id not in adopted, pdf_decides and not has_pdf(r), not full, settings.is_reseller(r.source_domain), settings.is_reprint(r.source_domain),
             r.summary is None, r.id)
 
 
-def find_duplicates(reports: list[Report], settings: QualitySettings) -> dict[int, tuple[int, str]]:
-    """{report id: (kept report id, reason)} for every report that is a near duplicate of a kept one."""
+def find_duplicates(reports: list[Report], settings: QualitySettings,
+                    adopted: Collection[int] = ()) -> dict[int, tuple[int, str]]:
+    """{report id: (kept report id, reason)} for every report that is a near duplicate of a kept one.
+    adopted: ids of the reports the client adopted."""
     texts = {r.id: _text_of(r) for r in reports}
     pieces = {r.id: _shingles(texts[r.id]) for r in reports}                    # start of each text
     whole = {r.id: _shingles(texts[r.id], FULL_LIMIT) for r in reports}         # for "contained in"
@@ -137,7 +142,8 @@ def find_duplicates(reports: list[Report], settings: QualitySettings) -> dict[in
     for members in groups.values():
         if len(members) < 2:
             continue
-        keep = min(members, key=lambda r: _keep_order(r, settings))
+        with_pdf = any(has_pdf(r) for r in members)
+        keep = min(members, key=lambda r: _keep_order(r, settings, with_pdf, adopted))
         for r in members:
             if r.id == keep.id:
                 continue
@@ -277,7 +283,7 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
         in_play = list(session.scalars(
             select(Report).where(Report.status.in_(("new", STATUS_SUMMARIZED)),
                                  Report.relevance_level.in_(("高", "中", "低"))).order_by(Report.id)))
-        s.duplicates = find_duplicates(in_play, settings)
+        s.duplicates = find_duplicates(in_play, settings, set(adopted_report_ids(session)))
         if only is not None:
             s.duplicates = {k: v for k, v in s.duplicates.items() if k in only}
         for r in in_play:
