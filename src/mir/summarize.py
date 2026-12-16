@@ -359,8 +359,10 @@ def months_to_numbers(text: str) -> str:
     return text
 
 
-# Numbers joined by "-" such as 4-1, 62443-4-1, 2026-2034, 2025-11-15.
-_COMPOUND_RE = re.compile(r"\d+(?:[.,]\d+)*(?:-\d+(?:[.,]\d+)*)+")
+# Numbers joined by "-" such as 4-1, 62443-4-1, 2026-2034, 2025-11-15. It starts only where a number starts and never
+# gives a digit back, so a page of digits is read once; what it matches is the same as without these two.
+_COMPOUND_RE = re.compile(r"(?<!\d)(?<!\d[.,])\d++(?:[.,]\d++)*+(?:-\d++(?:[.,]\d++)*+)++")
+MAX_ID_TAIL_PARTS = 40          # no real ID has more parts; the tails of one with thousands would fill the memory
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
 
@@ -388,7 +390,8 @@ def identifier_pieces(compound: str) -> list[str]:
     number when it has 3+ digits (62443, 60802) and a trailing year (60802-2026 -> 2026).
     Never a lone small part: the 1 in 4-1 is not a number of its own."""
     parts = compound.replace(",", "").split("-")
-    pieces = ["-".join(parts)] + ["-".join(parts[i:]) for i in range(1, len(parts) - 1)]
+    pieces = ["-".join(parts)] + ["-".join(parts[i:]) for i in range(max(1, len(parts) - MAX_ID_TAIL_PARTS),
+                                                                     len(parts) - 1)]
     if len(parts[0]) >= 3:
         pieces.append(parts[0])
     if _YEAR_RE.fullmatch(parts[-1]):
@@ -402,22 +405,17 @@ def numbers_in(text: str) -> list[str]:
     4-1 and 62443, never '4' or '1'. So a lone 1 does not match 4-1, and 4-1 matches only
     text that says 4-1 (also as the tail of 62443-4-1). Decimals stay whole: '3.1' is not '1'."""
     text = _normalize(text)
-    ids = _identifier_spans(text)
-    found = []
-
-    def add(token: str) -> None:
-        token = token.replace(",", "")
-        if token not in found:
-            found.append(token)
-
+    ids = iter(_identifier_spans(text))
+    start, end = next(ids, (len(text), len(text)))          # the first ID that is not behind us
+    found: dict[str, None] = {}                             # in the order they were found
     for m in _NUMBER_RE.finditer(text):
-        span = next(((s, e) for s, e in ids if s <= m.start() < e), None)
-        if span is None:
-            add(m.group())
-        elif m.start() == span[0]:
-            for piece in identifier_pieces(text[span[0]:span[1]]):
-                add(piece)
-    return found
+        while m.start() >= end:
+            start, end = next(ids, (len(text), len(text)))
+        if m.start() < start:
+            found[m.group().replace(",", "")] = None
+        elif m.start() == start:
+            found.update(dict.fromkeys(identifier_pieces(text[start:end])))
+    return list(found)
 
 
 # Only "data" numbers are checked: money, percentages (incl. CAGR), forecast years,
@@ -451,12 +449,16 @@ def data_numbers_in(text: str) -> list[str]:
     """Numbers that are data (money, %, CAGR, forecast years, quantities), normalized like numbers_in."""
     text = _normalize(text)
     date_spans = [m.span() for rx in _DATE_RES for m in rx.finditer(text)]
-    skip_spans = date_spans + _identifier_spans(text)     # part / clause IDs (4-1, 62443-4-1) are not data
-    found = []
+    skip_spans = sorted(date_spans + _identifier_spans(text))   # part / clause IDs (4-1, 62443-4-1) are not data
+    passed, skip_to = 0, -1                     # the spans that started so far reach up to skip_to
+    found: dict[str, None] = {}
     for m in _NUMBER_RE.finditer(text):
         start, end = m.span()
         token = m.group().replace(",", "")
-        if any(s <= start and end <= e for s, e in skip_spans):
+        while passed < len(skip_spans) and skip_spans[passed][0] <= start:
+            skip_to = max(skip_to, skip_spans[passed][1])
+            passed += 1
+        if end <= skip_to:
             continue
         before, after = text[max(0, start - 12):start], text[end:end + 16]
         money = _CURRENCY_BEFORE.search(before) is not None
@@ -465,11 +467,10 @@ def data_numbers_in(text: str) -> list[str]:
         if re.fullmatch(r"0\d+", token):          # zero-padded: 01, 007 (IDs, numbering)
             continue
         is_year = re.fullmatch(r"(?:19|20)\d\d", token) is not None
-        is_big = "," in m.group() or (token.isdigit() and int(token) >= 1000)
-        if (money or _UNIT_AFTER.match(after) or is_year or is_big) \
-                and token not in found:
-            found.append(token)
-    return found
+        is_big = "," in m.group() or (token.isdigit() and (len(token) > 18 or int(token) >= 1000))
+        if money or _UNIT_AFTER.match(after) or is_year or is_big:
+            found[token] = None
+    return list(found)
 
 
 def unsupported_numbers(written: str, source: str) -> list[str]:
