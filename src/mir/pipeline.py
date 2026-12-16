@@ -46,7 +46,7 @@ from mir.fullreport import ACCESS_FAILED, ACCESS_LABELS, ACCESS_ORDER, run_fullr
 from mir.keywords import load_pipeline_keywords
 from mir.quality import run_quality
 from mir.search import pick_topics, run_search
-from mir.settings import load_summarize_settings
+from mir.settings import load_fullreport_settings, load_summarize_settings
 from mir.summarize import mark_summary_pending, pick_summary_sample, summarize_reports
 from mir.upload import RetryResult, retry_failed_uploads
 
@@ -204,13 +204,17 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
     def fullreport(r: StepResult) -> None:
         if nothing_new(r):
             return
-        res = run_fullreport(engine=engine, fetcher=fetcher, ids=scoped(), today=today, run_id=s.run_id,
-                             echo=echo)
+        settings = load_fullreport_settings()
+        res = run_fullreport(engine=engine, settings=settings, fetcher=fetcher, ids=scoped(),
+                             limit=settings.max_reports_per_run, today=today, run_id=s.run_id, echo=echo)
         c = res.counts
         # a download that failed is counted, not an error of the step: the summary is then written from the page
         r.count, r.failed = len(res.report_ids), c[ACCESS_FAILED]
         r.detail = "、".join(f"{ACCESS_LABELS[value]} {c[value]}" for value in ACCESS_ORDER)
         r.params = {value: c[value] for value in ACCESS_ORDER}
+        if res.waiting:
+            r.detail += f"；達到每次上限 {settings.max_reports_per_run} 篇，還有 {res.waiting} 篇等下次"
+            r.params["waiting"] = res.waiting
 
     def summary(r: StepResult) -> None:
         if nothing_new(r):
