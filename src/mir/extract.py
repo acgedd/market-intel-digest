@@ -22,7 +22,8 @@ For every report with status "new" that has not been extracted yet:
    process with limits from config/extract.toml: max pages, parse time,
    decompressed size per stream (stops decompression bombs) and, on Linux,
    memory (RLIMIT_AS). Over a limit -> "failed" with the reason. Download
-   size is capped by max_download_mb.
+   size is capped by max_download_mb, the time one answer may take as a whole
+   by max_download_seconds (a timeout like any other).
 5. Store text (full, not truncated), publisher, publish date, final URL and
    extraction time. Anything that goes wrong is stored in extract_error and
    logged; nothing is skipped silently.
@@ -97,7 +98,8 @@ class Outcome:
 
 
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    """The host of a URL without "www." and without the trailing dot of a fully written name ("a.com." is a.com)."""
+    return (urlsplit(url).hostname or "").lower().rstrip(".").removeprefix("www.")
 
 
 class UnsafeAddress(Exception):
@@ -106,6 +108,35 @@ class UnsafeAddress(Exception):
 
 class DownloadTooLarge(ValueError):
     """The answer is larger than max_download_mb; the download was refused or stopped."""
+
+
+class DownloadTooSlow(httpx.ReadTimeout):
+    """One answer took longer than max_download_seconds as a whole; the download was stopped."""
+
+    def __init__(self, seconds: float):
+        super().__init__(f"download took longer than {seconds:g}s in all, stopped")
+        self.seconds = seconds
+
+
+def timeout_seconds_of(exc: httpx.TimeoutException, settings: ExtractSettings) -> float:
+    """The limit a timeout ran into: of the whole answer, or of one wait."""
+    return exc.seconds if isinstance(exc, DownloadTooSlow) else settings.timeout_seconds
+
+
+class _TimedStream(httpx.SyncByteStream):
+    """The raw bytes of an answer with a check after every piece that arrives. On the raw stream, because the
+    decoded one of a compressed answer can stay empty for as long as the server likes."""
+
+    def __init__(self, inner: httpx.SyncByteStream, check):
+        self._inner, self._check = inner, check
+
+    def __iter__(self):
+        for piece in self._inner:
+            self._check()
+            yield piece
+
+    def close(self) -> None:
+        self._inner.close()
 
 
 GAVE_UP_NOTE = "（永久失敗：已重試 {n} 次）"
@@ -254,6 +285,12 @@ class PoliteFetcher:
         if declared.isdigit() and int(declared) > self.max_bytes:
             raise DownloadTooLarge(f"file too large ({int(declared) / 1048576:.1f} MB > "
                                    f"{self.settings.max_download_mb:g} MB), not downloaded")
+        stop_at = self.clock() + self.settings.max_download_seconds
+
+        def check_time() -> None:
+            if self.clock() > stop_at:
+                raise DownloadTooSlow(self.settings.max_download_seconds)
+        response.stream = _TimedStream(response.stream, check_time)
         chunks, size = [], 0
         for chunk in response.iter_bytes():
             size += len(chunk)
@@ -588,9 +625,14 @@ def _own_page(base_url: str) -> str:
         return base_url
 
 
+def has_credentials(url: str) -> bool:
+    """A URL with a user name or password in it (https://user:password@host/). Such a link is never followed."""
+    return "@" in urlsplit(url).netloc
+
+
 def _link_target(href: str | None, base_url: str) -> str | None:
     """An absolute http(s) URL without its fragment, or None for a link that cannot be followed (empty, another
-    scheme, no host, unparsable) or that only points back at the page itself."""
+    scheme, no host, a user name or password in it, unparsable) or that only points back at the page itself."""
     href = (href or "").strip()
     if not href:
         return None
@@ -600,7 +642,8 @@ def _link_target(href: str | None, base_url: str) -> str | None:
         host = parts.hostname
     except ValueError:
         return None
-    if parts.scheme not in ("http", "https") or not host or any(c.isspace() for c in parts.netloc):
+    if (parts.scheme not in ("http", "https") or not host or has_credentials(url)
+            or any(c.isspace() for c in parts.netloc)):
         return None
     return None if url == _own_page(base_url) else url
 
@@ -609,16 +652,35 @@ def _is_pdf_path(url: str) -> bool:
     return urlsplit(url).path.lower().endswith(".pdf")
 
 
+_FRAME_TAGS = ("header", "nav", "footer")
+_FRAME_ROLES = {"banner", "navigation", "contentinfo"}
+
+
+def _content_links(tree):
+    """The <a> elements of the page's content, in document order. What is inside <header>, <nav>, <footer> (or an
+    element with such a role) is the frame every page of the site has: its files are not this page's report."""
+    from lxml import etree
+
+    walker = etree.iterwalk(tree, events=("start",))
+    for _event, element in walker:
+        roles = (element.get("role") or "").lower().split()
+        if element.tag in _FRAME_TAGS or _FRAME_ROLES.intersection(roles):
+            walker.skip_subtree()
+        elif element.tag == "a":
+            yield element
+
+
 def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) -> list[dict]:
     """Links on an HTML page that may lead to the full report, at most MAX_REPORT_LINKS:
     [{"url", "text", "kind"}]. kind "pdf": the URL path ends in .pdf. kind "page": the link's text, title or
     aria-label has one of settings.link_words. PDF links first, then pages, each in document order; the same URL
-    once. Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none).
+    once. Links in the header, the menus and the footer of the page are left out (_content_links).
+    Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none).
     The work is bounded whatever the page holds: only the first MAX_SCAN_HTML_BYTES are read, at most
     MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added."""
     try:
         tree = _html_tree(_scan_part(body))
-        anchors = iter(()) if tree is None else islice(tree.iter("a"), MAX_SCAN_ELEMENTS)
+        anchors = iter(()) if tree is None else islice(_content_links(tree), MAX_SCAN_ELEMENTS)
     except Exception:  # noqa: BLE001 - a page that cannot be parsed has no links
         return []
     pdfs, pages, seen = [], [], set()
@@ -776,8 +838,8 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date,
                            final_url=final_url)
     except UnsafeAddress as exc:
         return Outcome(EXTRACT_BLOCKED, f"internal address: {exc}")
-    except httpx.TimeoutException:
-        return Outcome(EXTRACT_FAILED, f"timeout after {fetcher.settings.timeout_seconds:g}s")
+    except httpx.TimeoutException as exc:
+        return Outcome(EXTRACT_FAILED, f"timeout after {timeout_seconds_of(exc, fetcher.settings):g}s")
     except httpx.HTTPError as exc:
         return Outcome(EXTRACT_FAILED, f"network error: {type(exc).__name__}: {exc}")
     except Exception as exc:  # noqa: BLE001 - parse errors are recorded, not raised
