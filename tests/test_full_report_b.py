@@ -12,6 +12,7 @@ columns and migrate, the PDF folder, the command line, the deploy bundle. The ot
     tests/test_full_report_b_review.py    the rules added after the code and security reviews (marked [R] below)
     tests/test_full_report_b_matching.py  second round [R2]: which links, buttons and PDFs count; outages
     tests/test_full_report_b_upgrade.py   second round [R2]: a PDF that arrives after the summary, redo, duplicates
+    tests/test_full_report_b_identity.py  third round [R3]: the AI check that a downloaded PDF is the report, and more
     tests/test_fetch_hardening.py         hostile servers, addresses, pages and texts (marked [S] below)
     tests/full_report_b_support.py        builders shared by these files (not a test module)
 
@@ -47,6 +48,9 @@ reports:
 - summary_pdf_sha256 String(64) [R2]: the pdf_sha256 a report_pdf summary was written from. NULL = not recorded: a
   summary from the web page, or a report_pdf summary older than this column, which counts as written from the saved PDF.
 - full_text_tries Integer [R2]: failed tries to write the summary again from the saved PDF (NULL again with a new text).
+- pdf_title TEXT, pdf_link_text TEXT [R3]: the title stored inside the saved PDF, and the text of the link to it.
+- pdf_checked_sha256 String(64) [R3]: the pdf_sha256 that was found to be the report itself (section 6a). NULL or
+  another value: not checked yet. None of these three is returned by the API.
 
 reports.report_access (exists since part A) is now written by the full-report step. report_curation is never written
 by it: a manual type or access always wins and stays (FP-26).
@@ -80,7 +84,9 @@ mir.settings.FULLREPORT_SETTINGS_PATH is <project>/config/fullreport.toml):
                                    download, pdf, new, 報告, 白皮書 ...)
 - title_generic_words              count, but never alone (state, global, annual, market, technology ...)
 - other_document_words             a link or file named like this is another document (terms, privacy, brochure,
-                                   sample, flyer, press kit, case study, 樣本 ...), whole words, singular or plural
+                                   sample, flyer, press kit, case study, 樣本 ...; [R3] executive summary, infographic,
+                                   press release, platform overview, buyers guide, agenda, 產品手冊, 解決方案 ...),
+                                   whole words, singular or plural (studies = study)
 [R2] link_words of the project file also has read the report, full report, get the report, get access, 完整報告 ...
 Whole numbers of at least 1 (max_retries: 0); lists of strings, stored in lower case; else SettingsError.
 config/extract.toml: max_download_seconds = 120 (ExtractSettings; default when missing; a positive number).
@@ -94,7 +100,8 @@ builds SummarizeSettings keeps working and a file without the table loads with t
 - max_report_chars = 300000       only the first N characters of report_text are sent to the AI
 - max_cost_usd_per_report = 0.5   estimated input cost above this: the PDF is not read
 - chars_per_token = 2.5           for the estimate
-- [R2] max_full_text_upgrades_per_run = 5 (0 = none), max_full_text_tries = 2 (at least 1)
+- [R2, R3] max_full_text_upgrades_per_run = 3 (0 = none), max_full_text_tries = 2 (at least 1)
+- [R3] identity_prompt_version = "report_identity_v1" (letters, digits and _; else SettingsError)
 A value that is not a positive number (max_report_chars: a positive integer) -> SettingsError.
 
 Environment: MIR_PDF_DIR = folder of the saved PDFs; default <project root>/data/pdfs. "~" is expanded.
@@ -147,8 +154,9 @@ after <N>s" in the extract step, 逾時（<N> 秒）in the full-report step). A 
 
 [S] What the fetcher and the extract step refuse, for pages, files, redirects and robots.txt alike. Nothing is sent to
 such an address; the reason is final (is_retryable is False) unless it says otherwise:
-- compression: "Accept-Encoding: gzip" is sent, one layer of gzip is read (several members are one text). Any other or
-  a second Content-Encoding -> UnsupportedEncoding, "unsupported Content-Encoding: <value>". max_download_mb holds for
+- compression: "Accept-Encoding: gzip" is sent, one layer of gzip is read (several members are one text). Another real
+  compression (br, zstd, deflate, compress ...) or a second layer, and [R3] a label that is no compression (aws-chunked,
+  pdf) when the body does not begin with %PDF-, < or a byte order mark -> UnsupportedEncoding, "unsupported Content-Encoding: <value>". max_download_mb holds for
   the bytes that arrive and for what they expand to. Gzip data that is cut or broken is a network error (retryable).
 - restricted list: checked against the host httpx really contacts (also with another character for the dot). A
   robots.txt that redirects to a restricted site: nobody is contacted, the page counts as forbidden by robots.txt.
@@ -159,10 +167,14 @@ such an address; the reason is final (is_retryable is False) unless it says othe
   attributes -> PageRefused, "page refused: ...", before any parser sees it; find_report_links gives [] and
   detect_form None. A page of more than 1 MB or 10,000 tags is read in its own process, at most 60 seconds (then "page
   refused: reading it took longer than 60s, stopped"). Only the first 5 MB of a page are read (the activity row says
-  so).
-- the reason for an internal address names the host, never the address it resolves to.
+  so). [R3] A page whose absurd tag is only seen when scripts, styles and comments are read as tags (extract.page_risk)
+  is not refused: its text, its links and its form are read in a child process (parse_html_limited,
+  read_links_and_form), at most 20 seconds each. find_report_links and detect_form themselves still give [] and None.
+- the reason for an internal address names the host, never the address it resolves to. [R3] 64:ff9b::/96 is internal.
 final_url and the report's own PDF in report_links: the address before the redirect when the one after it is signed for
-a short time (signature, token, credential ... among its parameters).
+a short time (signature, token, credential, [R3] key, ticket, code, hash ... among its parameters) or has a session id in
+its path (;jsessionid=).
+[R3] Link scoring reads the first 300 characters of the title, once per page, and at most 2,000 links of a page.
 
 4. Full-report step (new module src/mir/fullreport.py)
 ------------------------------------------------------
@@ -180,12 +192,14 @@ run_fullreport(ids=[1, 2], limit=N, redo=True/False, ...) and returns an int).
 Selection: status is not excluded, relevance in relevance_levels, EFFECTIVE type (curation.effective_content_type) is
 full_report, source_type != "upload", duplicate_of IS NULL [R2], and reports.report_access IS NULL (never tried) or
 worth another try [R, R2]: access failed or form_required, AT LEAST ONE reason in report_error is 逾時, 連線失敗,
-HTTP 5xx or 寫入失敗, and report_retries < max_retries. Such a try adds 1 to report_retries; every other failure is
-final until redo. redo=True takes reports whatever their auto access is (their old pdf_* / report_error / access_evidence are replaced, report_retries starts again).
+HTTP 5xx, [R3] 429 or 408, 寫入失敗 or [R3] a locked database, and report_retries < max_retries. Such a try adds 1 to
+report_retries; every other failure is final until redo. redo=True takes reports whatever their auto access is (their
+old pdf_* / report_error / access_evidence are replaced, report_retries starts again).
 A report of any other type or relevance is never downloaded, even with ids (FP-15).
-[R] Order: never tried reports without a summary, never tried reports with one, then the retries (least often tried
-first), each group in id order; with redo plain id order. limit cuts that list, so reports that keep failing can
-never use up a limited run.
+[R] Order: never tried reports without a summary (id order), never tried reports with one ([R3] in the order of
+curation.in_order_of_use: adopted and not used in a newsletter yet, the other adopted ones, the rest; newest first in
+each), then the retries (least often tried first, then id); with redo plain id order. limit cuts that list, so reports
+that keep failing can never use up a limited run.
 
 [R2] A redo never touches the summary. Same text (whatever the bytes): the summary still counts as written from the
 saved PDF, and a cost-cap note in report_error stays. Another text: summary_pdf_sha256 keeps the sha256 the summary
@@ -194,6 +208,10 @@ report that got a PDF its summary was not written from, and the command line pri
 [R, R2] The old <sha256>.pdf is removed when no other report has that sha256 and the file was neither written nor used
 in the last 10 minutes (another process may be saving it; saving a file that is already there renews its time)
 (fullreport.remove_unreferenced_pdf). A file that cannot be removed is an error row, never an exception.
+[R3] The look for other reports and the removal happen under one write lock, and _store looks under the same lock
+whether the file of its report is still there and writes it again if not. So the file of a refused PDF (6a) goes away
+at once, unless somebody has used it since the refused report was stored. Every other program that stores a report's
+PDF must do the same (lock_for_writing, then _write_pdf, then the row).
 
 For each report, in this order:
 1. The report's own host is on the restricted list (ExtractSettings.is_restricted) or its extract result was
@@ -234,8 +252,13 @@ For each report, in this order:
       the same registered domain, and the page has no form-and-button evidence;
    e. the PDF is the report's own address (url or final_url, or what it leads to), fragments ignored.
    Refused before that (not e): a file name with one of other_document_words the title does not have; such a link text
-   when the file name does not name the report; a year in link, file name or PDF title when none is a year of the title
-   (unless the whole title is on the cover). A title without a usable word proves nothing.
+   when the file name does not name the report; [R3] years in link, file name, PDF title or the first 300 characters
+   when none of them is a year of the title. A title without a usable word proves nothing.
+   [R3] When the page the link is on, or the report's own page, has form-and-button evidence, a to d do not count:
+   accepted only when link text + file name + PDF title have 0.8 of ALL title words (subject, general, years) or one of
+   them has the whole title, or the text of the PDF begins with the whole title.
+   Only the first 300 characters of the title are used. These rules only decide which file is kept; whether it is the
+   report is asked once more in section 6a.
 5. First PDF that passes: written to pdf_path(sha256 of the bytes) (folder created if missing; written to a temporary
    name and renamed, no temporary file is left behind; if the file already exists it is not written again: FP-16),
    and the report gets pdf_url, pdf_sha256, pdf_bytes, pdf_pages, pdf_source="download", pdf_fetched_at, report_text,
@@ -329,15 +352,37 @@ text, keeps that summary until it is written again. summarize_reports without id
 mir.summarize) does that after all reports without a summary, at most max_full_text_upgrades_per_run per run and
 inside the cost caps (reaching the cap of the run there is no error): select_for_full_text = summarized, relevance in
 relevance_levels, no duplicate, saved PDF with text, not written from that PDF, no cost-cap note, full_text_tries <
-max_full_text_tries; least often tried first, then by id. Adopted reports too; report_curation is never touched.
+max_full_text_tries; [R3] in the order of curation.in_order_of_use (adopted and not sent yet, adopted, the rest), in
+each the least often tried first, then the newest. report_curation is never touched.
 write_summary_from_pdf(report_id, *, config, settings, engine, client, run_id, echo, per_report_cap=True,
 accept_needs_review=False) -> SummaryRow does one report and replaces only on success: everything of the old summary
 (English version and flags included) is replaced in one transaction, or nothing. It raises MonthlyBudgetExceeded,
 ReportTooCostly, SummaryNotReplaced (the new one failed its checks and the old one had passed them), another
-OutputError, or LLMError. In a run a failure is one error row (保留原本的摘要) and adds 1 to full_text_tries;
+OutputError, or LLMError. In a run a failure is one error row (保留原本的摘要) and adds 1 to full_text_tries ([R3] not
+for llm.LLMUnavailable, that is no connection, HTTP 401, 403, 408, 409, 429, 5xx, nor for the monthly cap);
 ReportTooCostly stores the note in report_error instead. SummarizeSummary: upgraded (ids), full_text_waiting; the
 pipeline step shows both (params upgraded, waiting). Until then the summary shows 僅網頁介紹, or no label when it was
 written from an earlier PDF.
+6a. [R3] Is the downloaded PDF the report? (src/mir/identity.py)
+Before summarize_reports uses the text of a PDF with pdf_source "download" whose pdf_checked_sha256 is not its
+pdf_sha256: ONE call_haiku (step report_identity, effort low, structured output, prompts report_identity_v1.md and
+report_identity_v1_input.md) with title, publisher, the first 1,000 characters of the page (else the snippet), file
+name, link text, title and pages of the PDF, and its first 3,000 characters; all of it neutralized and named as data.
+Answer {"verdict": "same" | "different" | "unsure", "reason"}. It comes before the cost cap of one report.
+- same: pdf_checked_sha256 = pdf_sha256 (asked once per file; kept when a redo finds the same text in other bytes).
+- different, unsure: fullreport.reject_pdf: every pdf_* column, report_text and full_text_tries NULL, the file removed;
+  access form_required when the stored form_fields have a signal and a cta, else failed; report_error
+  PDF 與報告不符：<url>（<reason>）, final until redo. A report without a summary is summarized from its page in the same
+  run; a summary that is there stays. It takes no place in max_full_text_upgrades_per_run.
+- no usable answer (LLMError, not JSON, unknown verdict): nothing is decided and nothing is read from the PDF; not asked
+  again in this run. A report without a summary is summarized from its page meanwhile (先用網頁內容摘要 in the row).
+- MonthlyBudgetExceeded: the run stops, as for every other call.
+One activity row of step report_identity_result per answer (status error unless same). Its cost counts in
+SummarizeSummary.cost_usd (check_cost_usd, checks: answer -> number) and so in the cap of the run and of the pipeline;
+the pipeline step has the params pdf_same, pdf_other, pdf_no_answer. MIR_FAKE_AI answers same.
+Not asked: pdf_source "upload"; a report whose own address is the PDF (the download marks it as checked).
+write_summary_from_pdf does not ask: its caller decides.
+
 reset_summary (--redo) keeps the PDF columns and report_text, and clears report_text_used_chars, summary_pdf_sha256,
 full_text_tries and key_numbers.
 
@@ -463,7 +508,8 @@ from tests.test_curate_api import make_old_db, run_migrate, sqlite_url
 ROOT = Path(__file__).resolve().parents[1]
 NEW_REPORT_COLUMNS = {"report_links", "form_fields", "access_evidence", "report_error", "pdf_url", "pdf_sha256",
                       "pdf_bytes", "pdf_pages", "pdf_source", "pdf_fetched_at", "report_text",
-                      "report_text_used_chars", "report_retries", "summary_pdf_sha256", "full_text_tries"}
+                      "report_text_used_chars", "report_retries", "summary_pdf_sha256", "full_text_tries", "pdf_title",
+                      "pdf_link_text", "pdf_checked_sha256"}
 GOOD_SHA = "0123456789abcdef" * 4
 
 
@@ -676,6 +722,7 @@ def test_fp28_migrate_adds_the_columns_to_an_older_database(tmp_path):
     assert NEW_REPORT_COLUMNS <= columns and titles == ["Old report"]
     assert "reports.report_links" in out and "reports.pdf_sha256" in out      # the upgrade says what it added
     assert "reports.report_retries" in out and "reports.summary_pdf_sha256" in out
+    assert "reports.pdf_checked_sha256" in out
     code, out = run_migrate(path)
     assert code == 0 and "不需要升級" in out
 

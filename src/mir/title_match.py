@@ -19,11 +19,17 @@ a. the whole title stands in the PDF's own title or in the start of its text (a 
 b. link, file name and PDF title together have min_title_match_words of its words, one of them a subject word, and
    together with the start of the text min_title_match_share of its subject words;
 c. the start of the text alone has TEXT_ONLY_SHARE of the subject words and TEXT_ONLY_WORDS of them. Not on a page
-   that asks for personal data: its free files are normally other documents;
+   that asks for personal data (below);
 d. title and PDF are written in different scripts (a Chinese page about an English report): the Latin terms of the
    title stand in the file name or the link, or it is the only PDF of the page, on the same site, behind a link with
    a download word in the script of the title.
-A file named after another year, or with one of other_document_words in its name, is another document.
+On a page that asks for personal data only the names count: link, file name and PDF title have GATED_SHARE of all
+words of the title or the whole title, or the cover begins with the title. Its free files are normally other documents.
+A file whose names and cover show only other years than the title, or with one of other_document_words in its name, is
+another document.
+
+These rules only decide which file is kept. Whether it is the report is asked once more before its text is summarized
+(identity.py): a product overview uses the same words as the report.
 """
 
 from __future__ import annotations
@@ -43,6 +49,9 @@ MIN_WORD_CHARS = 3
 MIN_INNER_WORD_CHARS = 5        # a word of this length is also found inside a file name written without spaces
 MIN_JOINED_CHARS = 6            # "cyber security" in a text also reads "cybersecurity"
 MIN_CJK_TITLE_CHARS = 4
+MAX_TITLE_CHARS = 300           # more is no title; only this much of it is compared
+COVER_YEAR_CHARS = 300          # where a cover names its year
+GATED_SHARE = 0.8
 LONG_PIECE_WORDS = 3            # a file name that is a piece of the title: this many words, two of the subject
 TEXT_ONLY_SHARE = 0.8
 TEXT_ONLY_WORDS = 3
@@ -65,7 +74,9 @@ def _nfkc(text: str | None) -> str:
 
 
 def _stem(word: str) -> str:
-    """Singular and plural of a longer word are the same word."""
+    """Singular and plural of a longer word are the same word (studies, study)."""
+    if len(word) > 5 and word.endswith("ies"):
+        return word[:-3] + "y"
     return word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word
 
 
@@ -99,7 +110,10 @@ def names_another_document(text: str, title: str | None, settings: FullReportSet
     title of the report does not: a sample, a brochure, the terms of the site."""
     spoken = _canonical_stems(text)
     named = [phrase for phrase in _phrases(settings.other_document_words) if _has_phrase(phrase, spoken)]
-    return bool(named) and not all(_has_phrase(phrase, _canonical_stems(title)) for phrase in named)
+    if not named:
+        return False
+    in_title = _canonical_stems((title or "")[:MAX_TITLE_CHARS])
+    return not all(_has_phrase(phrase, in_title) for phrase in named)
 
 
 def url_words(url: str) -> str:
@@ -167,14 +181,26 @@ def _without_site_name(title: str, host: str, publisher: str | None, site: set[s
     return rest, set(words)
 
 
-def _read_title(title: str | None, host: str, publisher: str | None, settings: FullReportSettings) -> _Title:
+def _title_of(title: str | None, host: str, publisher: str | None, settings: FullReportSettings) -> _Title:
+    return _read_title(title, host, publisher, settings.title_stop_words, settings.title_generic_words)
+
+
+@lru_cache(maxsize=64)
+def _read_title(title: str | None, host: str, publisher: str | None, stop_words: tuple[str, ...],
+                generic_words: tuple[str, ...]) -> _Title:
+    """The words of a title; read once for all links of a page."""
+    return _title_parts((title or "")[:MAX_TITLE_CHARS], host, publisher, stop_words, generic_words)
+
+
+def _title_parts(title: str, host: str, publisher: str | None, stop_words: tuple[str, ...],
+                 generic_words: tuple[str, ...]) -> _Title:
     text = _nfkc(title)
     site, site_cjk = _site_words(host, publisher)
     text, name = _without_site_name(text, host, publisher, site, site_cjk)
     site |= {word for word in name if not _IS_CJK.match(word)}
     site_cjk |= {word for word in name if _IS_CJK.match(word) and len(word) > 1}
-    stop = {_stem(word) for word in settings.title_stop_words}
-    generic = {_stem(word) for word in settings.title_generic_words}
+    stop = {_stem(word) for word in stop_words}
+    generic = {_stem(word) for word in generic_words}
 
     shouted = not any(c.islower() for c in text)
     latin = set()
@@ -193,11 +219,11 @@ def _read_title(title: str | None, host: str, publisher: str | None, settings: F
         return runs
 
     cjk = " ".join(run for run in phrase_runs(phrase) if _IS_CJK.match(run))
-    said = take_out(cjk, settings.title_stop_words)
+    said = take_out(cjk, stop_words)
     general = {word for word in latin if word in generic or _YEAR.fullmatch(word)}
-    general |= {word for word in settings.title_generic_words if _IS_CJK.search(word) and word in said}
+    general |= {word for word in generic_words if _IS_CJK.search(word) and word in said}
     subject = {word for word in latin if word not in general and word not in site}
-    subject |= {run for run in take_out(take_out(said, settings.title_generic_words), site_cjk).split() if len(run) > 1}
+    subject |= {run for run in take_out(take_out(said, generic_words), site_cjk).split() if len(run) > 1}
     return _Title(phrase=phrase, subject=frozenset(subject), general=frozenset(general), stop=frozenset(stop),
                   whole_counts=len(latin) >= 2 or len("".join(said.split())) >= MIN_CJK_TITLE_CHARS
                   or bool(latin and len("".join(said.split())) > 1))
@@ -251,14 +277,14 @@ def _named(title: _Title, said: _Said, minimum: int) -> bool:
 def file_names_report(url: str, title: str | None, settings: FullReportSettings) -> bool:
     """The file name of a URL alone has enough words of the title."""
     name = url_words(url).rsplit("/", 1)[-1]
-    return _named(_read_title(title, "", None, settings), _Said(names=(name,)), settings.min_title_match_words)
+    return _named(_title_of(title, "", None, settings), _Said(names=(name,)), settings.min_title_match_words)
 
 
 def link_scorer(title: str | None, settings: FullReportSettings, host: str = "",
                 publisher: str | None = None) -> Callable[[str, str], int] | None:
     """A function (link text, URL) -> how well the link names the report: how many words of the title are in its text
     and the path of its URL, 0 without a word of the subject. None for a title without a subject (nothing to compare)."""
-    wanted = _read_title(title, host, publisher, settings)
+    wanted = _title_of(title, host, publisher, settings)
     if not wanted.subject:
         return None
 
@@ -294,7 +320,7 @@ def pdf_matches_title(title: str | None, *, link_text: str, urls: tuple[str, ...
     urls: where the PDF was linked and where it came from after redirects. text: the text of the PDF (only its start
     is read). host, publisher: of the report's page. gated: the page the link is on asks for personal data.
     only_pdf: that page has no other PDF."""
-    wanted = _read_title(title, host, publisher, settings)
+    wanted = _title_of(title, host, publisher, settings)
     names = tuple(url_words(url).rsplit("/", 1)[-1] for url in urls)
     minimum = settings.min_title_match_words
     if any(names_another_document(name, title, settings) for name in names):
@@ -303,14 +329,20 @@ def pdf_matches_title(title: str | None, *, link_text: str, urls: tuple[str, ...
         return False
 
     pdf_title, start = (pdf_title or "")[:TEXT_CHARS], text[:TEXT_CHARS]
+    label = _Said(link_text, pdf_title, names=names)
+    years = label.years | _Said(start[:COVER_YEAR_CHARS]).years
+    if wanted.years and years and not wanted.years & years:
+        return False                    # the edition of another year
+    cover = _canonical(start)
+    if gated:
+        usable = wanted.subject | wanted.general
+        whole = wanted.whole_counts and (cover.startswith(wanted.phrase) or any(
+            _has_phrase(wanted.phrase, _canonical(x)) for x in (link_text, pdf_title, *names)))
+        return whole or bool(wanted.subject) and len(label.found(usable)) >= GATED_SHARE * len(usable)
     if wanted.whole_counts:
-        cover = _canonical(start)
         if _has_phrase(wanted.phrase, _canonical(pdf_title)) or _has_phrase(
                 wanted.phrase, cover if wanted.subject else cover[:COVER_CHARS]):
             return True
-    label = _Said(link_text, pdf_title, names=names)
-    if wanted.years and label.years and not wanted.years & label.years:
-        return False                    # the edition of another year
     if any(_is_piece_of_title(_canonical(piece), wanted) for piece in (*names, link_text, pdf_title)):
         return True
 
@@ -319,7 +351,7 @@ def pdf_matches_title(title: str | None, *, link_text: str, urls: tuple[str, ...
             len(everything.found(wanted.subject)) >= settings.min_title_match_share * len(wanted.subject)):
         return True
     in_text = _Said(start).found(wanted.subject)
-    if not gated and len(in_text) >= max(TEXT_ONLY_WORDS, TEXT_ONLY_SHARE * len(wanted.subject)):
+    if len(in_text) >= max(TEXT_ONLY_WORDS, TEXT_ONLY_SHARE * len(wanted.subject)):
         return True
 
     share = _cjk_share(start)
@@ -329,5 +361,5 @@ def pdf_matches_title(title: str | None, *, link_text: str, urls: tuple[str, ...
     found = _Said(link_text, names=names).found(terms)
     if len(found) >= 2 and found & wanted.subject:
         return True
-    return (only_pdf and not gated and _has_download_word(link_text, wanted.is_cjk, settings)
+    return (only_pdf and _has_download_word(link_text, wanted.is_cjk, settings)
             and all(same_site(host, urlsplit(url).hostname or "") for url in urls))

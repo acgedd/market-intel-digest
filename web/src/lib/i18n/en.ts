@@ -450,6 +450,8 @@ export const en: Record<keyof typeof zh, string> = {
   "step.quality_run": "Quality check (batch)",
   "step.fullreport": "Full reports",
   "step.fullreport_run": "Full reports (batch)",
+  "step.report_identity": "PDF check (AI)",
+  "step.report_identity_result": "PDF check result",
   "step.pipeline_step": "Pipeline step",
   "step.pipeline_run": "Whole run",
   "step.review_file": "Generate review file",

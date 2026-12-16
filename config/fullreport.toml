@@ -10,8 +10,8 @@ max_connections_per_report = 3
 # wait for the next run. "python -m mir fullreport" has its own --limit instead.
 max_reports_per_run = 40
 
-# A download that failed for a reason that may go away by itself (timeout, connection error, HTTP 5xx, the file
-# could not be written) is tried again by later runs, at most this many times. 0 = never.
+# A download that failed for a reason that may go away by itself (timeout, connection error, HTTP 5xx, 429 or 408,
+# the file or the database could not be written) is tried again by later runs, at most this many times. 0 = never.
 max_retries = 2
 
 # A link or button whose text has one of these words is treated as the way to the full report.
@@ -61,8 +61,11 @@ title_generic_words = [
 other_document_words = [
   "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
   "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-  "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
-  "條款", "隱私", "型錄", "樣本", "試閱", "目錄",
+  "order form", "solution brief", "product brief", "executive summary", "infographic", "press release",
+  "fact sheet", "platform overview", "product overview", "solution overview", "buyers guide", "buyer's guide",
+  "selection guide", "solution guide", "previous edition", "agenda", "sample", "flyer", "press kit", "presskit",
+  "case study", "table of contents",
+  "條款", "隱私", "型錄", "樣本", "試閱", "目錄", "使用手冊", "產品手冊", "解決方案", "摘要版", "懶人包",
 ]
 
 # Markers of the list below that only say who counts the visitors: alone they never mean that a page asks for data.

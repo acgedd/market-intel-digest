@@ -459,6 +459,8 @@ export const zh = {
   "step.quality_run": "品質檢查（整批）",
   "step.fullreport": "完整報告",
   "step.fullreport_run": "完整報告（整批）",
+  "step.report_identity": "比對 PDF（AI）",
+  "step.report_identity_result": "比對 PDF 結果",
   "step.pipeline_step": "流程步驟",
   "step.pipeline_run": "整體執行",
   "step.review_file": "產生檢查檔",

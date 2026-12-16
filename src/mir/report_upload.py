@@ -12,18 +12,15 @@ columns an accepted file changes, and what happens to a report whose child proce
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from mir import curation, fullreport, upload
 from mir.db import (BASIS_REPORT_PDF, CONTENT_FULL_REPORT, PDF_SOURCE_UPLOAD, REPORT_UPLOAD_FAILED,
-                    REPORT_UPLOAD_PROCESSING, Report, ReportCuration, is_pdf_sha256, lock_for_write, log_activity,
+                    REPORT_UPLOAD_PROCESSING, Report, ReportCuration, is_pdf_sha256, lock_for_writing, log_activity,
                     redact)
 from mir.upload import UploadError, UploadSettings
 
@@ -116,51 +113,51 @@ def not_saved(exc: OSError) -> UploadError:
     return UploadError(500, "server.internal_error", NOT_SAVED, log=f"寫入失敗（{type(exc).__name__}）")
 
 
-@contextmanager
-def staged(pdf: CheckedPdf) -> Iterator[Path]:
-    """The file under a temporary name in the PDF folder. accept() gives it its final name; whatever else happens, it
-    is gone at the end."""
+def write_file(pdf: CheckedPdf) -> bool:
+    """Put the file into the PDF folder before the transaction, so the write lock is not held while a large file is
+    written (store looks under the lock whether it is still there). True when it was not there before: the caller takes
+    it away again (fullreport.remove_unreferenced_pdf) when the upload is refused after all."""
     try:
-        path = fullreport.stage_pdf(pdf.data, pdf.sha256)
+        return fullreport._write_pdf(pdf.data, pdf.sha256)
     except OSError as exc:
         raise not_saved(exc) from None
-    try:
-        yield path
-    finally:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            print(f"[upload] 暫存檔刪不掉：{type(exc).__name__}", file=sys.stderr)
 
 
-def accept(session: Session, report_id: int, pdf: CheckedPdf, path: Path) -> str | None:
-    """Give the report this PDF (the staged file `path`) and mark it as being processed. The session holds the write
-    lock (BEGIN IMMEDIATE), so what is checked here is still true at the commit. Returns the sha256 of the PDF that was
-    replaced, if any: its file is the caller's to remove, after the commit.
+@dataclass(frozen=True)
+class Replaced:
+    """The PDF a report had before. saved_at: when the report got it (UTC)."""
+    sha256: str
+    saved_at: datetime | None
 
-    The summary is not touched. Only the PDF columns, report_text, report_error and the state of the upload change, and
-    one more when the summary was written from a PDF and that was not recorded: which one (as in fullreport._store),
-    so it is never called a summary of the new file."""
+
+def store(session: Session, report_id: int, pdf: CheckedPdf) -> Replaced | None:
+    """Give the report this PDF and mark it as being processed. One short transaction, in the order every program that
+    stores a PDF keeps (fullreport.remove_unreferenced_pdf): the write lock, the file, the row. What is checked here
+    again is still true at the commit. Returns the PDF that was replaced by another, if any: its file is the caller's
+    to remove, after the commit.
+
+    The summary is not touched. The PDF columns, report_text and the state of the upload change; what was found out
+    about an earlier PDF goes (which link it came from, whether it is the report, why it was refused, failed tries).
+    One more column is written when the summary came from a PDF and it was not recorded from which one (as in
+    fullreport._store), so it is never called a summary of the new file."""
+    lock_for_writing(session)
     report = check_report(session, report_id)
     check_not_busy(session)
     check_not_elsewhere(session, report_id, pdf.sha256)
-    old, now = report.pdf_sha256, _utcnow()
-    if report.summary_basis == BASIS_REPORT_PDF and old != pdf.sha256 and report.summary_pdf_sha256 is None:
-        report.summary_pdf_sha256 = old
+    try:
+        fullreport._write_pdf(pdf.data, pdf.sha256)     # normally there already (write_file): only marked as used
+    except OSError as exc:
+        raise not_saved(exc) from None
+    old, now = Replaced(report.pdf_sha256, report.pdf_fetched_at), _utcnow()
+    if report.summary_basis == BASIS_REPORT_PDF and old.sha256 != pdf.sha256 and report.summary_pdf_sha256 is None:
+        report.summary_pdf_sha256 = old.sha256
     report.pdf_sha256, report.pdf_bytes, report.pdf_pages = pdf.sha256, len(pdf.data), pdf.pages
     report.pdf_source, report.pdf_url, report.pdf_fetched_at = PDF_SOURCE_UPLOAD, None, now
+    report.pdf_title = report.pdf_link_text = report.pdf_checked_sha256 = None
+    report.full_text_tries = report.report_retries = None
     report.report_text, report.report_error = pdf.text, None
     report.report_upload_status, report.report_processing_started_at = REPORT_UPLOAD_PROCESSING, now
-    session.flush()
-    fullreport.publish_pdf(path, pdf.sha256)          # last: nothing after it but the commit
-    return old if is_pdf_sha256(old) and old != pdf.sha256 else None
-
-
-def forget_unstored_file(session: Session, sha256: str) -> None:
-    """The file got its name and the transaction then failed: delete it unless a report uses it. The session holds the
-    write lock, so no other upload can take the file meanwhile."""
-    if session.scalar(select(Report.id).where(Report.pdf_sha256 == sha256).limit(1)) is None:
-        fullreport.pdf_path(sha256).unlink(missing_ok=True)
+    return old if is_pdf_sha256(old.sha256) and old.sha256 != pdf.sha256 else None
 
 
 # ---------- a child process that never finished ----------
@@ -182,7 +179,6 @@ def reap_in_session(session: Session, settings: UploadSettings, now: datetime | 
     ids = []
     for report in session.scalars(select(Report).where(*_is_stale(settings, now))):
         report.report_upload_status, report.report_error = REPORT_UPLOAD_FAILED, upload.STALE_MESSAGE
-        report.full_text_tries = None
         ids.append(report.id)
     return ids
 
@@ -199,7 +195,7 @@ def reap_stale(engine, settings: UploadSettings, *, now: datetime | None = None)
         if not has_stale(session, settings, now):
             return 0
     with Session(engine) as session, session.begin():
-        lock_for_write(session)
+        lock_for_writing(session)
         ids = reap_in_session(session, settings, now)
     log_reaped(engine, ids)
     return len(ids)

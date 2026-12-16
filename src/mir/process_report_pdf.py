@@ -15,7 +15,7 @@ import sys
 
 from sqlalchemy.orm import Session
 
-from mir.db import (REPORT_UPLOAD_DONE, REPORT_UPLOAD_FAILED, Report, get_engine, init_db, lock_for_write, log_activity,
+from mir.db import (REPORT_UPLOAD_DONE, REPORT_UPLOAD_FAILED, Report, get_engine, init_db, lock_for_writing, log_activity,
                     redact, upload_in_progress, when_not_locked)
 from mir.llm import LLMError, MonthlyBudgetExceeded
 from mir.report_upload import MAX_ERROR_CHARS, STEP_PROCESS, log_failure
@@ -44,7 +44,7 @@ def _finish(engine, report_id: int, mine: tuple | None, filed: dict, status: str
     has its own process). Returns False in that case."""
     def write() -> bool:
         with Session(engine) as session, session.begin():
-            lock_for_write(session)
+            lock_for_writing(session)
             r = session.get(Report, report_id)
             if r is None:
                 return True
@@ -55,8 +55,6 @@ def _finish(engine, report_id: int, mine: tuple | None, filed: dict, status: str
             r.report_upload_status, r.report_error = status, error
             for name, value in filed.items():
                 setattr(r, name, value)
-            if status == REPORT_UPLOAD_FAILED:
-                r.full_text_tries = None        # counted for an earlier PDF: the weekly run may try this one
             return True
     return when_not_locked(write)
 

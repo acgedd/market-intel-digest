@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -281,38 +282,31 @@ def _precheck_report(app: FastAPI, report_id: int, settings: upload.UploadSettin
 
 def _keep_report_pdf(app: FastAPI, report_id: int, filename: str, data: bytes,
                      settings: upload.UploadSettings) -> tuple[int, int]:
-    """Check the file and give it to the report. The file is written before the transaction and only renamed inside, so
-    the write lock is held for a moment only; everything about the report is checked again under the lock. Returns
-    (pages, bytes)."""
+    """Check the file and give it to the report. Reading it and writing it to the disk happen before the transaction;
+    everything about the report is checked again inside. Returns (pages, bytes)."""
     writer = app.state.write_engine
     pdf = report_upload.check_file(filename, data, settings)
     with Session(app.state.engine) as session:           # before a large file is written for nothing
         report_upload.check_not_elsewhere(session, report_id, pdf.sha256)
-    replaced, published = None, False
-    with report_upload.staged(pdf) as path:
-        try:
-            with write_session(writer) as session:
-                replaced = report_upload.accept(session, report_id, pdf, path)
-                published = True
-        except BaseException as exc:
-            if published:                                # the rename was done, the commit failed
-                _forget_unstored_file(app, report_id, pdf.sha256)
-            if isinstance(exc, OSError):
-                raise report_upload.not_saved(exc) from None
-            raise
-    if replaced:                                         # after the commit; a failure is logged, never raised
-        fullreport.remove_unreferenced_pdf(writer, replaced, report_id=report_id)
+    written = report_upload.write_file(pdf)
+    try:
+        with write_session(writer) as session:
+            replaced = report_upload.store(session, report_id, pdf)
+    except BaseException:
+        if written:                                      # refused after all, or the database did not take it
+            _remove_file(app, report_id, pdf.sha256, datetime.now(UTC))
+        raise
+    if replaced:
+        _remove_file(app, report_id, replaced.sha256, replaced.saved_at)
     return pdf.pages, len(pdf.data)
 
 
-def _forget_unstored_file(app: FastAPI, report_id: int, sha256: str) -> None:
-    """Never raises: the failure that led here is the one to answer with."""
+def _remove_file(app: FastAPI, report_id: int, sha256: str, saved_at: datetime | None) -> None:
+    """Delete a file no report uses, also a young one when nobody has used it since saved_at. Never raises."""
     try:
-        with write_session(app.state.write_engine) as session:
-            session.connection()                         # takes the write lock before the check
-            report_upload.forget_unstored_file(session, sha256)
-    except Exception as exc:
-        _log(app, f"report_id={report_id} | 完整報告 PDF", error=f"沒有存成的檔案刪不掉（{type(exc).__name__}）")
+        fullreport.remove_unreferenced_pdf(app.state.write_engine, sha256, report_id=report_id, saved_at=saved_at)
+    except Exception as exc:                             # its own log row could not be written
+        print(f"[api] report_id={report_id} 的 PDF 檔案沒有清掉：{type(exc).__name__}", file=sys.stderr)
 
 
 def _start_failed(app: FastAPI, report_id: int, exc: Exception) -> JSONResponse:
