@@ -76,7 +76,7 @@ from mir.db import (EXTRACT_BLOCKED, EXTRACT_FAILED, EXTRACT_OK, EXTRACT_RESTRIC
                     get_engine, init_db, log_activity, new_run_id)
 from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, domain_matches, load_extract_settings,
                           load_fullreport_settings)
-from mir.title_match import file_names_report, names_another_document, url_words
+from mir.title_match import file_names_report, link_scorer, names_another_document, url_words
 
 STEP = "extract"
 MAX_REDIRECTS = 5
@@ -699,13 +699,15 @@ def _content_links(tree):
 def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, title: str | None = None) -> list[dict]:
     """Links on an HTML page that may lead to the full report, at most MAX_REPORT_LINKS:
     [{"url", "text", "kind"}]. kind "pdf": the URL path ends in .pdf. kind "page": the link's text, title or
-    aria-label has one of settings.link_words. PDF links first, then pages, each in document order; the same URL
-    once. Left out: links in the header, the menus and the footer of the page (_content_links), links to
+    aria-label has one of settings.link_words. The links that name the report best come first (link_scorer: words of
+    `title` in the text and the URL); among equals, and without a title, PDF links first, then pages, each in document
+    order. The same URL once. Left out: links in the header, the menus and the footer of the page (_content_links), links to
     settings.ignored_link_hosts, and links to a sample, a brochure or the like (offers_another_document; `title` is
     the report's title, which may have such a word itself).
     Only reads the bytes it is given: no network. Never raises (bad HTML gives fewer links or none).
     The work is bounded whatever the page holds: only the first MAX_SCAN_HTML_BYTES are read, at most
-    MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added."""
+    MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added (with a title a later
+    link can always be the better one)."""
     try:
         tree = _html_tree(_scan_part(body))
         anchors = iter(()) if tree is None else islice(_content_links(tree), MAX_SCAN_ELEMENTS)
@@ -713,7 +715,8 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, 
         return []
     pdfs, pages, seen = [], [], set()
     budget = _TextBudget()
-    while len(pdfs) < MAX_REPORT_LINKS and not budget.spent:    # five PDF links: no later link can get in
+    score = link_scorer(title, settings, _host(base_url))
+    while (score or len(pdfs) < MAX_REPORT_LINKS) and not budget.spent:    # no title, five PDFs: no later link gets in
         try:
             a = next(anchors, None)
         except Exception:  # noqa: BLE001 - a tree that cannot be walked further has no more links
@@ -726,7 +729,7 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, 
                 continue
             if _is_pdf_path(url):
                 kind, bucket = "pdf", pdfs
-            elif len(pages) >= MAX_REPORT_LINKS:
+            elif score is None and len(pages) >= MAX_REPORT_LINKS:
                 continue                      # a sixth page link is never returned: not worth reading its text
             else:
                 kind, bucket = "page", pages
@@ -740,7 +743,10 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings, 
             bucket.append({"url": url, "text": text[:MAX_LINK_TEXT_CHARS], "kind": kind})
         except Exception:  # noqa: BLE001 - one odd link never costs the others
             continue
-    return (pdfs + pages)[:MAX_REPORT_LINKS]
+    found = pdfs + pages
+    if score is not None:
+        found.sort(key=lambda x: -score(x["text"], x["url"]))       # stable: equals stay in the order above
+    return found[:MAX_REPORT_LINKS]
 
 
 def _is_search_form(form, inputs: list) -> bool:

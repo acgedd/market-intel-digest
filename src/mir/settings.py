@@ -128,7 +128,7 @@ TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (
 OTHER_DOCUMENT_WORDS = (   # a file or link named like this is another document (unless the title has the word too)
     "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
     "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-    "order form", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+    "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
     "條款", "隱私", "型錄", "樣本", "試閱", "目錄")
 IGNORED_LINK_HOSTS = (     # share and follow buttons: never the way to a report (subdomains included)
     "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",

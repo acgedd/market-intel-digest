@@ -12,7 +12,8 @@ be used up by reports that keep failing.
    when it was extracted: access "paid", and nothing is requested at all.
 2. Candidates are the links the extract step stored (reports.report_links). A report extracted before that was
    stored has its page read once more here, and the links and the form found on it are stored.
-3. The candidates are tried in order, at most max_connections_per_report page and file requests for one report.
+3. The candidates are tried, the ones that name the report best first (title_match.link_scorer), then in their
+   stored order, at most max_connections_per_report page and file requests for one report.
    A "pdf" link must answer with a PDF. A "page" link (a download button) is read once: a PDF is taken as it is;
    on an HTML page only its PDF links are added to the candidates (one level, never further) and its form is
    remembered.
@@ -72,7 +73,7 @@ from mir.extract import (DownloadTooLarge, PoliteFetcher, UnsafeAddress, _has_wo
                          parse_pdf_isolated, timeout_seconds_of)
 from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, load_extract_settings,
                           load_fullreport_settings)
-from mir.title_match import pdf_matches_title
+from mir.title_match import link_scorer, pdf_matches_title
 
 STEP = "fullreport"
 PDF_DIR_ENV = "MIR_PDF_DIR"
@@ -449,14 +450,17 @@ def _asks_for_data(search: _Search, link_text: str, body: bytes, form: dict | No
 
 
 def _try_candidates(search: _Search, candidates: list[_Candidate]) -> None:
-    """Try the candidates in order until a PDF is saved or the connections are used up. PDF links found on a
-    download page are added at the end; a page found on such a page is never followed."""
-    queue = list(candidates)
+    """Try the candidates until a PDF is saved or the connections are used up: the ones that name the report best
+    first, so unrelated files of a page cannot use the connections up; equals in their order. PDF links found on a
+    download page join the queue; a page found on such a page is never followed."""
+    score = link_scorer(search.title, search.settings, search.host, search.publisher)
+
+    def in_order(found: list[_Candidate]) -> list[_Candidate]:
+        return sorted(found, key=lambda c: -score(c.text, c.url)) if score else found
+    queue = in_order(list(candidates))
     tried: set[str] = set()
-    position = 0
-    while position < len(queue) and search.pdf is None and search.can_connect():
-        candidate = queue[position]
-        position += 1
+    while queue and search.pdf is None and search.can_connect():
+        candidate = queue.pop(0)
         if candidate.url in tried:
             continue
         tried.add(candidate.url)
@@ -475,14 +479,14 @@ def _try_candidates(search: _Search, candidates: list[_Candidate]) -> None:
             links = find_report_links(body, final_url, search.settings, title=search.title)
             pdf_links = [x for x in links if x["kind"] == "pdf"]
             form = detect_form(body, search.settings, title=search.title)
-            queue += _candidates(pdf_links, gated=search.own_page_gated or _needs_form(form))
+            queue = in_order(queue + _candidates(pdf_links, gated=search.own_page_gated or _needs_form(form)))
             if search.landing_form is None and _asks_for_data(search, candidate.text, body, form, pdf_links):
                 search.landing_form = (form or NO_FORM, final_url)
             if not pdf_links and search.page_without_pdf is None:
                 search.page_without_pdf = final_url
         else:
             search.failures.append(f"{WHY_NOT_PDF}：{_shown(final_url)}")
-    search.untried = len({c.url for c in queue[position:]} - tried)
+    search.untried = len({c.url for c in queue} - tried)
 
 
 def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullReportSettings) -> Result:
