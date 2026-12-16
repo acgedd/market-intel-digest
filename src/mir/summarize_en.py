@@ -35,9 +35,8 @@ from sqlalchemy.orm import Session
 
 from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
-from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED,
-                    ActivityLog, Report,
-                    log_activity)
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, PDF_SOURCE_UPLOAD,
+                    STATUS_SUMMARIZED, ActivityLog, Report, log_activity)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import EnglishSettings, SummarizeSettings, load_summarize_settings
@@ -310,7 +309,9 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
         _refuse(r, by, write_engine, refused)
 
     basis, content = prepared
-    too_costly = pdf_too_costly(content, summarize_settings) if basis == BASIS_REPORT_PDF else None
+    # the client chose a PDF that was uploaded: the cost cap of one report does not hold for it (full report C)
+    capped = basis == BASIS_REPORT_PDF and r.pdf_source != PDF_SOURCE_UPLOAD
+    too_costly = pdf_too_costly(content, summarize_settings) if capped else None
     if too_costly:
         _refuse(r, by, write_engine, too_costly)
     source = f"{r.title or ''}\n{content}"      # what the model saw = what numbers are checked against

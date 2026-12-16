@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from mir.curation import adopted_report_ids
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, STATUS_SUMMARIZED, Report,
-                    get_engine, has_pdf, init_db, log_activity, new_run_id)
+                    get_engine, has_pdf, init_db, lock_for_write, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
@@ -205,6 +205,25 @@ def _kept_notes(r: Report, problems: list[str]) -> list[str]:
     return [REPORT_CAP_NO_REWRITE_NOTE] if still else []
 
 
+def _drop_rewritten(session: Session, summarized: list[Report], s: QualitySummary,
+                    logs: list[tuple[Report, str]]) -> None:
+    """Takes the write lock and forgets what was found out about every summary that was written again
+    or cleared since it was read (by the process of an uploaded PDF, by a summary run): it belongs to a text that is gone.
+    Whoever wrote the new summary checks it, and so does the next run."""
+    lock_for_write(session)
+    now = dict(session.execute(select(Report.id, Report.summarized_at).where(Report.status == STATUS_SUMMARIZED)).all())
+    for r in summarized:
+        if r.id in now and now[r.id] == r.summarized_at:
+            continue
+        rid = r.id
+        session.expire(r)                       # the changes made here are dropped, the new values are read
+        logs[:] = [x for x in logs if x[0] is not r]
+        s.rechecked[:] = [x for x in s.rechecked if x[0] != rid]
+        s.recategorized[:] = [x for x in s.recategorized if x[0] != rid]
+        s.insufficient[:] = [x for x in s.insufficient if x != rid]
+        s.key_number_counts.pop(rid, None)
+
+
 def run_quality(config: KeywordConfig | None = None, settings: QualitySettings | None = None,
                 summarize_settings: SummarizeSettings | None = None, *, engine=None,
                 run_id: str | None = None, echo=None, only_ids: Collection[int] | None = None) -> QualitySummary:
@@ -261,6 +280,8 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
                 s.insufficient.append(r.id)
             if notes:
                 logs.append((r, " | ".join(notes)))
+        with session.no_autoflush:
+            _drop_rewritten(session, summarized, s, logs)
 
         # 4b. 內容不足 before a summary exists (sampled summary runs skip these):
         # snippet only and a short snippet. Recomputed with key numbers once summarized.
