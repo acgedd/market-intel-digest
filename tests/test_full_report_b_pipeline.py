@@ -29,8 +29,8 @@ TEXTS = {
     B: "Private wireless networks are being installed in ports, mines and chemical plants across Asia. ",
     C: "A switch vendor opened a new service centre for railway customers in northern Europe. ",
 }
-# the PDF of the fake web is about industrial Ethernet: it is the report of A, and only of A
-TITLES = {A: "Industrial Ethernet study", B: "Private wireless networks study", C: "Railway service centre opened"}
+# the PDF of the fake web has this title on its first page: it is the report of A, and only of A
+TITLES = {A: "OT security white paper", B: "Private wireless networks study", C: "Railway service centre opened"}
 
 
 @pytest.fixture

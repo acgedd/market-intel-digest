@@ -4,7 +4,7 @@ tests/test_full_report_b.py; sections 2, 3, 4, 6, 7 and 8 name them).
 1. Which links and files count: links outside the content, "is this PDF the report", forms, user names in links.
 2. Retry of transient failures and the cap on reports per run.
 3. Limits: one download as a whole, the text of a PDF, hosts written with a trailing dot.
-4. A different PDF for the same report: the summary and the old file.
+4. The old file of a report that got a different PDF (its summary: test_full_report_b_upgrade.py).
 5. The cost cap of one report also stops rewrites.
 6. What the API shows, and how the PDF route sends a file.
 """
@@ -12,6 +12,7 @@ tests/test_full_report_b.py; sections 2, 3, 4, 6, 7 and 8 name them).
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 
 import httpx
@@ -96,7 +97,7 @@ def test_fp01_a_pdf_that_is_not_the_report_is_not_saved(engine, frs, pdf_dir):
 
 
 def test_fp01_the_next_candidate_is_tried_after_a_pdf_that_does_not_match(engine, frs, pdf_dir):
-    data = make_pdf(text=PLAIN_TEXT)
+    data = make_pdf(text="How operational technology is protected. " + PLAIN_TEXT)
     rid = add_report(engine, title=LONG_TITLE, links=[link(TERMS_URL, text="Terms"), link(LONG_URL, text="Download")])
     web = Web({TERMS_URL: pdf(make_pdf(text=TERMS_TEXT)), LONG_URL: pdf(data)})
     run(engine, web, frs)
@@ -130,19 +131,19 @@ def matches(settings, title, *, link_text="", url=f"{SITE}/files/doc.pdf", pdf_t
 
 
 @pytest.mark.parametrize("title, found_in", [
-    (LONG_TITLE, {"link_text": "Download", "url": LONG_URL}),                         # only the file name says it
+    (LONG_TITLE, {"link_text": "Download", "url": LONG_URL, "text": "How operational technology is protected"}),
     (LONG_TITLE, {"link_text": "Operational technology and cybersecurity: the state of play"}),
     (LONG_TITLE, {"pdf_title": "State of Operational Technology and Cybersecurity"}),
-    (LONG_TITLE, {"text": "The state of operational technology in 2025."}),
-    (LONG_TITLE, {"url": f"{SITE}/StateOfOTCybersecurity2025.pdf"}),                  # words run together
-    ("Industrial Ethernet Market Outlook", {"text": "INDUSTRIAL  ETHERNET adoption keeps growing."}),
-    ("OT security white paper", {"url": f"{SITE}/ot-security.pdf"}),                  # one usable word: half is one
-    ("Switch migration report", {"text": "Plan the migration in three steps."}),       # two usable words: one is half
+    (LONG_TITLE, {"text": "2025 State of Operational\nTechnology and Cybersecurity  Report"}),   # the title on the cover
+    (LONG_TITLE, {"url": f"{SITE}/StateOfOTCybersecurity2025.pdf", "text": "Operational technology"}),   # run together
+    ("Industrial Ethernet Market Outlook", {"text": "INDUSTRIAL  ETHERNET market outlook"}),
+    ("OT security white paper", {"url": f"{SITE}/ot-security.pdf"}),
+    ("Switch migration report", {"url": f"{SITE}/switches-migration.pdf"}),           # one switch, many switches
     ("2026 台灣智慧製造白皮書", {"link_text": "下載智慧製造報告"}),
-    ("2026 台灣智慧製造白皮書", {"text": "本報告說明智 慧 製 造\n的現況。"}),                    # a PDF with loose spacing
-    ("工業網路資安白皮書", {"url": f"{SITE}/%E5%B7%A5%E6%A5%AD%E7%B6%B2%E8%B7%AF.pdf"}),    # 工業網路, percent-encoded
-    ("2025 Annual Report", {"url": f"{SITE}/annual-report-2025.pdf"}),                # nothing but general words
-    ("Global Market Report 2026", {"pdf_title": "Global market report"}),
+    ("2026 台灣智慧製造白皮書", {"text": "2026 台灣智 慧 製 造\n白皮書"}),                     # a PDF with loose spacing
+    ("工業網路白皮書", {"url": f"{SITE}/%E5%B7%A5%E6%A5%AD%E7%B6%B2%E8%B7%AF.pdf"}),         # 工業網路, percent-encoded
+    ("2025 Annual Report", {"text": "2025 Annual Report of the group"}),              # nothing but general words
+    ("Global Market Report 2026", {"pdf_title": "Global market report 2026"}),
     ("Industrial Automation Outlook", {"url": f"{SITE}/industrial-automation-market-conditions.pdf"}),
     ("OT Cybersecurity Maturity Study", {"url": f"{SITE}/ot-cybersecurity-policy-study.pdf", "text": "Maturity levels."}),
 ])
@@ -168,8 +169,8 @@ def test_fp01_a_pdf_about_something_else_does_not_match(frs, title, found_in):
 
 
 @pytest.mark.parametrize("title", [None, "", "   ", "White Paper", "The report", "白皮書", "---"])
-def test_fp01_a_title_without_a_usable_word_accepts_the_pdf(frs, title):
-    assert matches(frs, title, text=PLAIN_TEXT) is True
+def test_fp01_a_title_without_a_usable_word_proves_nothing(frs, title):
+    assert matches(frs, title, text="White paper. The report. 白皮書 " + PLAIN_TEXT) is False
 
 
 def test_fp01_a_report_about_terms_or_privacy_still_matches_its_own_pdf(frs):
@@ -177,10 +178,11 @@ def test_fp01_a_report_about_terms_or_privacy_still_matches_its_own_pdf(frs):
 
 
 def test_fp01_the_words_and_the_number_of_matches_come_from_the_settings(frs):
-    title, text = "Harbour crane automation sensors", "Crane automation in practice."
-    assert matches(frs, title, text=text) is True
-    assert matches(dataclasses.replace(frs, min_title_match_words=3), title, text=text) is False
-    assert matches(dataclasses.replace(frs, title_stop_words=("crane",)), title, text=text) is False
+    title, found = "Harbour crane automation", {"url": f"{SITE}/crane-automation.pdf"}
+    assert matches(frs, title, **found) is True
+    assert matches(dataclasses.replace(frs, min_title_match_words=3), title, **found) is False
+    assert matches(dataclasses.replace(frs, title_stop_words=("crane",)), title, **found) is False
+    assert matches(dataclasses.replace(frs, min_title_match_share=0.7), title, **found) is False
 
 
 # ======================================================================
@@ -329,8 +331,8 @@ def test_fp28_other_failures_are_final_until_redo(engine, frs, pdf_dir):
     for i, error in enumerate(FINAL_ERRORS):
         add_report(engine, f"{SITE}/news/{i}", links=(), report_access="failed", report_error=error)
     mixed = add_report(engine, f"{SITE}/news/mixed", links=(), report_access="failed",
-                       report_error="逾時（20 秒）：u；HTTP 404：v")           # one final reason is enough
-    asked = add_report(engine, f"{SITE}/news/form", links=(), report_access="form_required", report_error="HTTP 503：u")
+                       report_error="檔案太大（x）：u；HTTP 404：v")
+    asked = add_report(engine, f"{SITE}/news/form", links=(), report_access="form_required", report_error="HTTP 404：u")
     assert run(engine, Web({}), frs).report_ids == []
     again = add_report(engine, f"{SITE}/news/again", links=(), report_access="failed",
                        report_error="逾時（20 秒）：u；HTTP 502：v；連線失敗（ConnectError）：w")
@@ -389,10 +391,12 @@ def pipeline_run(engine, monkeypatch, settings):
 
 
 def test_fp28_one_pipeline_run_handles_at_most_max_reports_per_run(engine, frs, pdf_dir, monkeypatch):
-    ids = [add_report(engine, f"{SITE}/news/{i}", links=(), status="summarized", summary="已有摘要。" * 10,
+    other_texts = dict(snippet=None)            # nothing to compare: these are no near duplicates of each other
+    ids = [add_report(engine, f"{SITE}/news/{i}", links=(), extracted_text=None, **other_texts, status="summarized", summary="已有摘要。" * 10,
                       summary_basis="full_text", cited_numbers="[]", key_points="[]", readers="[]",
                       summary_prompt_version="summarize_v1", filtered_at=db._utcnow()) for i in range(5)]
     add_report(engine, f"{SITE}/news/slow", links=[link(f"{SITE}/files/slow.pdf")], report_access="failed",
+               extracted_text=None, **other_texts,
                report_error="HTTP 503：u", status="summarized", summary="已有摘要。" * 10, summary_basis="full_text",
                cited_numbers="[]", key_points="[]", readers="[]", summary_prompt_version="summarize_v1",
                filtered_at=db._utcnow())
@@ -567,21 +571,6 @@ def summarized_from_pdf(engine, folder, data: bytes, url: str = PAGE) -> int:
     return rid
 
 
-def test_fp28_a_different_pdf_resets_a_summary_that_was_written_from_the_old_one(engine, frs, pdf_dir, tmp_path):
-    old, new = pdf_bytes("old"), pdf_bytes("new", pages=2)
-    rid = summarized_from_pdf(engine, tmp_path, old)
-    run(engine, Web({PDF_URL: pdf(new)}), frs, redo=True, run_id="redo")
-    r = get(engine, rid)
-    assert r.status == "new" and r.summary is None and r.summary_basis is None and r.summary_en is None
-    assert r.report_text_used_chars is None
-    assert r.pdf_sha256 == sha256(new) and r.pdf_pages == 2 and "variant new" in r.report_text
-    [reset] = rows(engine, "summarize_reset", "redo")
-    assert f"report_id={rid}" in reset.reason
-    assert stored_files(pdf_dir) == [f"{sha256(new)}.pdf"]                   # the old file is gone
-    with Session(engine) as session:                                        # the next summary run takes it
-        assert [x.id for x in summarize.select_for_summary(session, ("高",))] == [rid]
-
-
 def test_fp28_the_same_pdf_again_changes_no_summary(engine, frs, pdf_dir, tmp_path):
     data = pdf_bytes("same")
     rid = summarized_from_pdf(engine, tmp_path, data)
@@ -591,18 +580,12 @@ def test_fp28_the_same_pdf_again_changes_no_summary(engine, frs, pdf_dir, tmp_pa
     assert rows(engine, "summarize_reset", "redo") == [] and stored_files(pdf_dir) == [f"{sha256(data)}.pdf"]
 
 
-def test_fp28_a_different_pdf_leaves_a_summary_written_from_the_page(engine, frs, pdf_dir, tmp_path):
-    rid = summarized_from_pdf(engine, tmp_path, pdf_bytes("old"))
-    set_fields(engine, rid, summary_basis="full_text", report_text_used_chars=None)
-    run(engine, Web({PDF_URL: pdf(pdf_bytes("new"))}), frs, redo=True, run_id="redo")
-    assert get(engine, rid).summary and rows(engine, "summarize_reset", "redo") == []
-
-
 def test_fp16_an_old_file_another_report_still_uses_is_kept(engine, frs, pdf_dir):
     old, new = pdf_bytes("shared"), pdf_bytes("new")
     first = add_report(engine, f"{SITE}/news/1", links=[link()])
     second = add_report(engine, f"{SITE}/news/2", links=[link()])
     run(engine, Web({PDF_URL: pdf(old)}), frs)
+    os.utime(pdf_dir / f"{sha256(old)}.pdf", (1_600_000_000, 1_600_000_000))     # saved long ago
     run(engine, Web({PDF_URL: pdf(new)}), frs, redo=True, ids=[first])
     assert stored_files(pdf_dir) == sorted([f"{sha256(old)}.pdf", f"{sha256(new)}.pdf"])
     run(engine, Web({PDF_URL: pdf(new)}), frs, redo=True, ids=[second])
@@ -613,6 +596,7 @@ def test_fp16_an_old_file_that_cannot_be_removed_is_logged_and_the_run_goes_on(e
     old, new = pdf_bytes("locked"), pdf_bytes("new")
     rid = add_report(engine, links=[link()])
     run(engine, Web({PDF_URL: pdf(old)}), frs)
+    os.utime(pdf_dir / f"{sha256(old)}.pdf", (1_600_000_000, 1_600_000_000))     # saved long ago
     real_unlink = Path.unlink
 
     def unlink(self, *args, **kw):
@@ -627,8 +611,9 @@ def test_fp16_an_old_file_that_cannot_be_removed_is_logged_and_the_run_goes_on(e
     assert str(pdf_dir) not in f"{bad.reason} {bad.error}"                   # the folder is not written down
 
 
-def test_fp27_the_file_of_a_result_that_could_not_be_stored_does_not_stay_behind(engine, frs, pdf_dir, monkeypatch):
-    add_report(engine, links=[link()])
+def test_fp27_the_file_of_a_result_that_could_not_be_stored_is_mentioned(engine, frs, pdf_dir, monkeypatch):
+    """It is seconds old: another process may be saving the same file for its own report, so it is not removed."""
+    rid = add_report(engine, links=[link()])
     real_store = fullreport._store
 
     def store(engine_, report_id, result):
@@ -637,7 +622,8 @@ def test_fp27_the_file_of_a_result_that_could_not_be_stored_does_not_stay_behind
         return real_store(engine_, report_id, result)
     monkeypatch.setattr(fullreport, "_store", store)
     run(engine, Web({PDF_URL: pdf(pdf_bytes("orphan"))}), frs)
-    assert stored_files(pdf_dir) == []
+    assert get(engine, rid).pdf_sha256 is None and len(stored_files(pdf_dir)) == 1
+    assert [r for r in rows(engine, "fullreport") if "old PDF file kept" in r.reason and f"report_id={rid}" in r.reason]
 
 
 # ======================================================================

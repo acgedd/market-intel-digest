@@ -174,9 +174,9 @@ def test_a_pdf_link_with_a_download_word_is_listed_once_as_pdf(frs):
 def test_the_words_come_from_the_settings(tmp_path):
     from tests.full_report_b_support import fr_settings
 
-    only_brochure = fr_settings(tmp_path, link_words=("brochure",))
-    html = '<a href="/a">Download</a><a href="/b">Product brochure</a>'
-    assert urls(links_of(html, only_brochure)) == ["https://vendor.example/b"]
+    only_leaflet = fr_settings(tmp_path, link_words=("leaflet",))
+    html = '<a href="/a">Download</a><a href="/b">Product leaflet</a>'
+    assert urls(links_of(html, only_leaflet)) == ["https://vendor.example/b"]
 
 
 @pytest.mark.parametrize("body", [
@@ -346,8 +346,8 @@ def test_fp05_looking_at_a_page_sends_nothing(frs):
 
     from mir import extract
 
-    assert list(inspect.signature(extract.find_report_links).parameters) == ["body", "base_url", "settings"]
-    assert list(inspect.signature(extract.detect_form).parameters) == ["body", "settings"]
+    assert list(inspect.signature(extract.find_report_links).parameters) == ["body", "base_url", "settings", "title"]
+    assert list(inspect.signature(extract.detect_form).parameters) == ["body", "settings", "title"]
 
 
 # ======================================================================
