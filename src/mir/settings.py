@@ -40,8 +40,9 @@ class SettingsError(ValueError):
 
 
 def domain_matches(domain: str, domains: tuple[str, ...]) -> bool:
-    """True if `domain` is one of `domains` or a subdomain of one."""
-    domain = domain.lower().removeprefix("www.")
+    """True if `domain` is one of `domains` or a subdomain of one. "example.com." (the same host, written with the
+    dot of the DNS root) counts as "example.com"."""
+    domain = domain.lower().rstrip(".").removeprefix("www.")
     return any(domain == d or domain.endswith("." + d) for d in domains)
 
 
@@ -69,6 +70,7 @@ class ExtractSettings:
     pdf_parse_timeout_seconds: float = 60.0
     pdf_max_decompressed_mb: float = 50.0  # per compressed stream inside the PDF
     pdf_max_memory_mb: float = 1024.0      # address-space limit of the PDF child process (Linux only)
+    max_download_seconds: float = 120.0    # one answer as a whole (timeout_seconds is for each wait in between)
 
     def is_restricted(self, domain: str) -> bool:
         return domain_matches(domain, self.restricted_domains)
@@ -110,6 +112,23 @@ class SummarizeSettings:
     chars_per_token: float = 2.5              # for that estimate
 
 
+# Is a downloaded PDF the report? Its words are compared with the words of the report's title (title_match.py).
+# These defaults hold for a config/fullreport.toml without the key; the project's file lists the same words.
+TITLE_STOP_WORDS = (       # say nothing about the subject: never compared
+    "the", "and", "for", "with", "from", "new", "how", "why", "what", "your", "our", "its", "into", "are",
+    "report", "reports", "white", "paper", "papers", "whitepaper", "whitepapers", "ebook", "book", "pdf",
+    "download", "free", "full", "read", "報告", "白皮書", "電子書", "下載", "免費", "完整")
+TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (years are treated the same way)
+    "state", "global", "world", "annual", "market", "markets", "industry", "industries", "technology",
+    "technologies", "trend", "trends", "outlook", "survey", "study", "research", "analysis", "insight", "insights",
+    "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望", "調查",
+    "研究", "分析", "指南", "最新", "發布")
+OTHER_DOCUMENT_WORDS = (   # a file with one of these in its name is another document (unless the title has it too)
+    "terms", "conditions", "privacy", "cookie", "cookies", "policy", "gdpr", "imprint", "eula", "license agreement",
+    "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue", "order form", "條款", "隱私",
+    "型錄")
+
+
 @dataclass(frozen=True)
 class FullReportSettings:
     """config/fullreport.toml: how the full-report step looks for a free PDF (fullreport.py, extract.py)."""
@@ -118,6 +137,13 @@ class FullReportSettings:
     form_signals: dict[str, tuple[str, ...]]      # form service name -> markers looked for in the HTML (lower case)
     relevance_levels: tuple[str, ...]
     min_pdf_text_chars: int                       # a PDF with less text than this is not kept
+    max_pdf_text_chars: int = 3_000_000           # ... nor one with more
+    max_retries: int = 2                          # further tries after a failure that may go away by itself
+    max_reports_per_run: int = 40                 # for one run of the pipeline (the command line has --limit)
+    min_title_match_words: int = 2                # words of the title a PDF must have to be taken for the report
+    title_stop_words: tuple[str, ...] = TITLE_STOP_WORDS           # lower case, like the next two
+    title_generic_words: tuple[str, ...] = TITLE_GENERIC_WORDS
+    other_document_words: tuple[str, ...] = OTHER_DOCUMENT_WORDS
 
 
 @dataclass(frozen=True)
@@ -246,6 +272,8 @@ def load_extract_settings(path: str | Path = EXTRACT_SETTINGS_PATH) -> ExtractSe
         pdf_max_decompressed_mb=_positive(data, "pdf_max_decompressed_mb", path),
         pdf_max_memory_mb=(_positive(data, "pdf_max_memory_mb", path)
                            if "pdf_max_memory_mb" in data else 1024.0),
+        max_download_seconds=(_positive(data, "max_download_seconds", path)
+                              if "max_download_seconds" in data else ExtractSettings.max_download_seconds),
     )
 
 
@@ -370,7 +398,18 @@ def load_fullreport_settings(path: str | Path = FULLREPORT_SETTINGS_PATH) -> Ful
         form_signals=signals,
         relevance_levels=_relevance_levels(data, path),
         min_pdf_text_chars=_whole_number(data, "min_pdf_text_chars", 1, path),
+        **_newer_fullreport_keys(data, path),
     )
+
+
+def _newer_fullreport_keys(data: dict, path: Path) -> dict:
+    """Keys added to config/fullreport.toml later. One that is not there keeps its default, so an older file loads."""
+    minimums = {"max_pdf_text_chars": 1, "max_retries": 0, "max_reports_per_run": 1, "min_title_match_words": 1}
+    found: dict = {key: _whole_number(data, key, minimum, path) for key, minimum in minimums.items() if key in data}
+    for key in ("title_stop_words", "title_generic_words", "other_document_words"):
+        if key in data:
+            found[key] = tuple(word.lower() for word in _str_list(data, key, path, allow_empty=True))
+    return found
 
 
 def _ratio(data: dict, key: str, path: Path) -> float:
