@@ -143,6 +143,8 @@ def matches(settings, title, *, link_text="", url=f"{SITE}/files/doc.pdf", pdf_t
     ("工業網路資安白皮書", {"url": f"{SITE}/%E5%B7%A5%E6%A5%AD%E7%B6%B2%E8%B7%AF.pdf"}),    # 工業網路, percent-encoded
     ("2025 Annual Report", {"url": f"{SITE}/annual-report-2025.pdf"}),                # nothing but general words
     ("Global Market Report 2026", {"pdf_title": "Global market report"}),
+    ("Industrial Automation Outlook", {"url": f"{SITE}/industrial-automation-market-conditions.pdf"}),
+    ("OT Cybersecurity Maturity Study", {"url": f"{SITE}/ot-cybersecurity-policy-study.pdf", "text": "Maturity levels."}),
 ])
 def test_fp01_a_pdf_that_names_the_report_matches(frs, title, found_in):
     assert matches(frs, title, **found_in) is True
@@ -159,6 +161,7 @@ def test_fp01_a_pdf_that_names_the_report_matches(frs, title, found_in):
     ("2026 台灣智慧製造白皮書", {"link_text": "下載白皮書", "text": "2026 台灣食品加工年報"}),
     ("2025 Annual Report", {"url": f"{SITE}/product-catalog.pdf", "text": "Our annual report of 2025 is elsewhere."}),
     ("Ethernet switch security", {"url": f"{SITE}/privacy-policy.pdf", "text": "Ethernet switch security"}),
+    ("Ethernet switch security", {"url": f"{SITE}/General_Conditions_2025.pdf", "text": "Ethernet switch security"}),
 ])
 def test_fp01_a_pdf_about_something_else_does_not_match(frs, title, found_in):
     assert matches(frs, title, **found_in) is False

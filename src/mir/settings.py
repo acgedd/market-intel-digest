@@ -124,9 +124,9 @@ TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (
     "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望", "調查",
     "研究", "分析", "指南", "最新", "發布")
 OTHER_DOCUMENT_WORDS = (   # a file with one of these in its name is another document (unless the title has it too)
-    "terms", "conditions", "privacy", "cookie", "cookies", "policy", "gdpr", "imprint", "eula", "license agreement",
-    "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue", "order form", "條款", "隱私",
-    "型錄")
+    "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
+    "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
+    "order form", "條款", "隱私", "型錄")
 
 
 @dataclass(frozen=True)

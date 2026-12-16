@@ -46,7 +46,7 @@ title_generic_words = [
 ]
 # A file whose name (or link text) has one of these is another document, unless the report's title has the word too.
 other_document_words = [
-  "terms", "conditions", "privacy", "cookie", "cookies", "policy", "gdpr", "imprint", "eula",
+  "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
   "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
   "order form", "條款", "隱私", "型錄",
 ]
