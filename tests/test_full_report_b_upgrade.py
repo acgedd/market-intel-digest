@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from mir import curation, db, fullreport, quality, summarize
 from mir.settings import load_fullreport_settings, load_summarize_settings
 from tests import test_full_report_b_summary as fs
+from tests import test_pipeline as tp
 from tests import test_quality as tq
 from tests import test_summarize as ts
 from tests.full_report_b_support import (PDF_URL, Web, add_report, curate, get, link, make_engine, pdf,  # noqa: F401
@@ -103,8 +104,8 @@ def test_fp18_rewrites_come_after_new_reports_and_stop_at_the_number_per_run(eng
     new = fs.add(engine, title="Fresh")
     two = dataclasses.replace(ts.SETTINGS, max_full_text_upgrades_per_run=2)
     s = fs.run(engine, ts.FakeClient(*[ts.output()] * 3), two)
-    assert [r.report_id for r in s.rows] == [new, *old[:2]] and s.full_text_waiting == 2
-    assert fs.run(engine, ts.FakeClient(*[ts.output()] * 2), two).upgraded == old[2:]
+    assert [r.report_id for r in s.rows] == [new, old[3], old[2]] and s.full_text_waiting == 2      # newest first
+    assert fs.run(engine, ts.FakeClient(*[ts.output()] * 2), two).upgraded == [old[1], old[0]]
     last = waiting(engine, 9)
     none = dataclasses.replace(ts.SETTINGS, max_full_text_upgrades_per_run=0)
     assert fs.run(engine, ts.FakeClient(), none).rows == [] and fs.get(engine, last).summary_basis == "full_text"
@@ -149,7 +150,7 @@ def test_fp18_a_failed_rewrite_changes_nothing_and_says_so(engine, answers):
 
 
 def test_fp18_a_report_that_keeps_failing_does_not_block_the_others(engine):
-    first, second = waiting(engine, 1), waiting(engine, 2)
+    second, first = waiting(engine, 1), waiting(engine, 2)         # the newest has its turn first
     one = dataclasses.replace(ts.SETTINGS, max_full_text_upgrades_per_run=1, max_full_text_tries=5)
     fs.run(engine, ts.FakeClient("not json"), one)
     assert fs.run(engine, ts.FakeClient(ts.output()), one).upgraded == [second]
@@ -164,7 +165,7 @@ def test_fp18_a_summary_that_already_needs_a_check_is_replaced_by_a_better_sourc
 
 
 def test_fp21_a_pdf_over_the_cost_cap_is_not_read_and_not_asked_again(engine):
-    rid, small = waiting(engine, 1), waiting(engine, 2, report_text=f"{ts.SOURCE} {fs.PDF_MARK} short.")
+    small, rid = waiting(engine, 1, report_text=f"{ts.SOURCE} {fs.PDF_MARK} short."), waiting(engine, 2)
     one = dataclasses.replace(fs.over_cap_settings(), max_full_text_upgrades_per_run=1)
     ai = ts.FakeClient(ts.output())
     s = fs.run(engine, ai, one)
@@ -271,7 +272,8 @@ def test_fp28_another_text_keeps_the_old_summary_until_it_is_rewritten(engine, p
     fullreport.main([])
     assert f"#{rid}" in capsys.readouterr().out
     set_fields(engine, rid, report_text=fs.PDF_TEXT)               # the figures the fake answer cites
-    fs.run(engine, ts.FakeClient(ts.output()))
+    same = json.dumps({"verdict": "same", "reason": "同一份"})      # another file: asked about again
+    fs.run(engine, tp.FakeLLM([same], [ts.output()]))
     r = get(engine, rid)
     assert r.summary_pdf_sha256 == sha256(new) and curation.summary_source(r, None) == "report_pdf"
 

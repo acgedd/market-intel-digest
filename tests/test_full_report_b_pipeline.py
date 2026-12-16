@@ -49,6 +49,9 @@ def verdict(content_type: str = "full_report", relevance: str = "高") -> str:
                        "report_type": "研究報告", "content_type": content_type}, ensure_ascii=False)
 
 
+SAME = json.dumps({"verdict": "same", "reason": "封面就是這份報告"}, ensure_ascii=False)
+
+
 def found(*urls: str) -> tp.FakeTavily:
     return tp.FakeTavily([{"results": [
         {"url": url, "title": TITLES[url], "content": f"snippet {url[-1]}",
@@ -75,7 +78,8 @@ def three_reports(data: bytes) -> tuple[Web, tp.FakeLLM]:
                B: page(html(B, '<a href="/files/b.pdf">Full study (PDF)</a>')),
                C: page(html(C)),
                A_PDF: pdf(data)})
-    ai = tp.FakeLLM([verdict(), verdict(), verdict("news")], [tp.SUMMARY, tp.SUMMARY, tp.SUMMARY])
+    # the fourth cheap answer: the PDF that was downloaded for A is the report
+    ai = tp.FakeLLM([verdict(), verdict(), verdict("news"), SAME], [tp.SUMMARY, tp.SUMMARY, tp.SUMMARY])
     return web, ai
 
 
@@ -114,10 +118,13 @@ def test_fp27_the_pipeline_downloads_the_pdf_before_the_summary_and_goes_on_afte
     assert stored_files(pdf_dir) == [f"{sha256(data)}.pdf"]
     assert web.methods() == {"GET"} and web.fetched() == [A, B, C, A_PDF, B_PDF]
 
+    assert a.pdf_checked_sha256 == a.pdf_sha256
+    assert steps["摘要"].params["pdf_same"] == 1 and "相符 1、不符 0" in steps["摘要"].detail
     prompts = [call["messages"][0]["content"] for call in ai.beta.messages.calls]
     assert len(prompts) == 3
     assert sum(PDF_MARK in text for text in prompts) == 1                    # one summary was written from the PDF
-    assert not any(PDF_MARK in call["messages"][0]["content"] for call in ai.messages.calls)   # not the filter
+    assert not any(PDF_MARK in call["messages"][0]["content"] for call in ai.messages.calls[:3])   # not the filter
+    assert PDF_MARK in ai.messages.calls[3]["messages"][0]["content"]        # only the question whether it is the report
 
 
 def test_fp27_every_report_has_a_row_between_the_filter_and_the_summary(engine, pdf_dir):
@@ -195,7 +202,7 @@ def test_fp27_only_reports_of_this_run_are_handled_unless_all_pending_is_asked(e
 def test_fp27_the_sampled_run_has_the_step_too(engine, pdf_dir):
     data = pdf_bytes("sampled")
     web = Web({A: page(html(A, '<a href="/files/a.pdf">Full study (PDF)</a>')), A_PDF: pdf(data)})
-    ai = tp.FakeLLM([verdict()], [tp.SUMMARY])
+    ai = tp.FakeLLM([verdict(), SAME], [tp.SUMMARY])
     s = run(engine, found(A), ai, web, summarize_min_relevance="高", summarize_max_per_topic=1,
             summarize_budget=0.5, max_cost=1.0, max_searches=5)
     assert [x.name for x in s.steps] == SAMPLED_STEPS and [x.key for x in s.steps] == list(SAMPLED_KEYS)
