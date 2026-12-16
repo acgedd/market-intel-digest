@@ -217,6 +217,10 @@ class Report(Base):
     pdf_fetched_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     report_text: Mapped[str | None] = mapped_column(Text)            # text of the whole PDF; never cut, not in the API
     report_text_used_chars: Mapped[int | None] = mapped_column(Integer)   # characters of it the saved summary read
+    # pdf_sha256 of the PDF a report_pdf summary was written from. NULL: not recorded (a web summary, or one written
+    # before this column existed); a report_pdf summary without it counts as written from the saved PDF
+    summary_pdf_sha256: Mapped[str | None] = mapped_column(String(64))
+    full_text_tries: Mapped[int | None] = mapped_column(Integer)     # failed tries to write the summary again from this PDF
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     filter_error: Mapped[str | None] = mapped_column(Text)           # last failure; cleared on success
@@ -269,6 +273,13 @@ class Report(Base):
 def has_pdf(report: Report) -> bool:
     """A PDF of this report is saved (its stored name has the right shape; anything else counts as no PDF)."""
     return is_pdf_sha256(report.pdf_sha256)
+
+
+def summary_is_from_saved_pdf(report: Report) -> bool:
+    """The saved summary was written from the PDF that is saved now. False for a summary from the web page, and for
+    one written from an earlier PDF that has been replaced since."""
+    return (report.summary_basis == BASIS_REPORT_PDF
+            and report.summary_pdf_sha256 in (None, report.pdf_sha256))
 
 
 class ActivityLog(Base):
