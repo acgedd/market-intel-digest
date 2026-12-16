@@ -323,7 +323,8 @@ function Detail({ r, onEnglish }: { r: ReportDetail; onEnglish: OnEnglish }) {
 
       {r.report_error && (
         <p data-testid="report-error" className={`${ALERT_WARN} mt-3 break-words`}>
-          {t("detail.report_error", { reason: r.report_error })}
+          {/* with a saved PDF nothing failed to arrive: the reason only says why it was not read */}
+          {r.has_pdf ? r.report_error : t("detail.report_error", { reason: r.report_error })}
         </p>
       )}
       {r.has_pdf && <SavedPdf id={r.id} pages={r.pdf_pages ?? null} />}

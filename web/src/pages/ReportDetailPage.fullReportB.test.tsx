@@ -183,6 +183,7 @@ describe("report detail page: the full report could not be got or read", () => {
     const alert = screen.getByTestId("report-error");
     expect(alert).toHaveTextContent(reason);
     expect(alert).toHaveClass(...classes(ALERT_WARN));
+    expect(alert.textContent).toBe(reason); // the PDF is there: the reason alone, not 取得失敗
     const block = screen.getByTestId("report-pdf");
     expect(within(block).getByTestId("pdf-open").getAttribute("href")).toBe(`/api/reports/${ID}/pdf`);
     expect(within(block).getByTestId("pdf-download").getAttribute("href")).toBe(`/api/reports/${ID}/pdf?download=1`);
@@ -221,5 +222,12 @@ describe("report detail page: English (part B)", () => {
     expect(alert).toHaveTextContent("Could not get the full report: HTTP 404: file not found");
     expect(alert.textContent).not.toMatch(CJK);
     expect(screen.getByTestId("detail-summary-source").textContent).not.toMatch(CJK);
+  });
+
+  it("FP-30 with a saved PDF the error line is the reason alone", async () => {
+    await open({ ...SAVED_PDF, access_evidence: null, summary_source: "web_intro", report_error: "Not read: too long" }, "en");
+    const alert = screen.getByTestId("report-error");
+    expect(alert.textContent).toBe("Not read: too long");
+    expect(alert).toHaveClass(...classes(ALERT_WARN));
   });
 });
