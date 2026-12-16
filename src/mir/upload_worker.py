@@ -183,18 +183,27 @@ def office_text(data: bytes, ext: str, max_chars: int, max_cells: int) -> str:
     return readers[ext](data, budget)
 
 
+def pdf_pages_text(data: bytes, max_pages: int, max_stream_bytes: int, max_chars: int) -> str:
+    """pdf_text with the number of pages on a line of its own before the text."""
+    outcome = _parse_pdf(data, max_pages, max_stream_bytes, max_chars)
+    return f"{outcome.pages}\n{outcome.text or ''}"
+
+
 def pdf_text(data: bytes, max_pages: int, max_stream_bytes: int, max_chars: int) -> str:
     """Text of a PDF with the page and decompression limits of config/extract.toml (extract.parse_pdf does the
     work). Over the page limit is LimitExceeded("pages"); over another limit or more than max_chars is a limit too."""
+    return _parse_pdf(data, max_pages, max_stream_bytes, max_chars).text or ""
+
+
+def _parse_pdf(data: bytes, max_pages: int, max_stream_bytes: int, max_chars: int):
     from mir.extract import PdfLimitError, parse_pdf
     try:
         outcome = parse_pdf(data, "upload://", max_pages=max_pages, max_stream_bytes=max_stream_bytes)
     except PdfLimitError as exc:
         raise LimitExceeded("pages" if "pages (limit" in str(exc) else "stream") from None
-    text = outcome.text or ""
-    if len(text) > max_chars:
+    if len(outcome.text or "") > max_chars:
         raise LimitExceeded("chars")
-    return text
+    return outcome
 
 
 # ---------- PDF document properties (Confidential check) ----------
@@ -322,6 +331,8 @@ def _run_op(op: str, data: bytes, params: dict):
         return pdf_confidential_property(data)
     if op == "pdf_text":
         return pdf_text(data, params["max_pages"], params["max_stream_bytes"], params["max_chars"])
+    if op == "pdf_pages_text":
+        return pdf_pages_text(data, params["max_pages"], params["max_stream_bytes"], params["max_chars"])
     raise ValueError(f"unknown operation {op}")
 
 
@@ -405,6 +416,6 @@ def run_isolated(op: str, data: bytes, params: dict, *, timeout: float, memory_m
     kind, value = decode_reply(raw)
     if kind != "ok":
         raise IsolatedFailure(kind, value or "")
-    if op in ("office_text", "pdf_text") and not isinstance(value, str):
+    if op in ("office_text", "pdf_text", "pdf_pages_text") and not isinstance(value, str):
         raise IsolatedFailure("error", "bad reply from the child")
     return value

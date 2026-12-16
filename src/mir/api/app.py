@@ -32,7 +32,7 @@ from mir.api.config import ApiSettings, check_auth_settings
 from mir.api.database import ReportDbBusy, make_write_engine, open_report_db
 from mir.api.errors import (INVALID, NOT_FOUND, SERVER_BUSY, SERVER_BUSY_NOT_SAVED, SERVER_ERROR, ApiError, code_for_status,
                             error_body)
-from mir import llm, upload
+from mir import llm, report_upload, upload
 from mir.db import log_activity, redact
 from mir.scheduler import SchedulerLoop, reap_stale, spawn_scheduled_run
 from mir.settings import load_schedule_settings
@@ -160,8 +160,11 @@ def create_app(settings: ApiSettings, *, engine: Engine | None = None,
     _setup_scheduler(app, settings, engine)
     db_path = Path(engine.url.database).resolve()
     app.state.upload_runner = lambda report_id: routes_uploads.spawn_upload(report_id, db_path, settings.keywords_path)
+    app.state.report_pdf_runner = lambda report_id: routes_uploads.spawn_report_pdf(report_id, db_path,
+                                                                                    settings.keywords_path)
     try:
         upload.reap_stale_uploads(app.state.write_engine, upload.load_upload_settings())
+        report_upload.reap_stale(app.state.write_engine, upload.load_upload_settings())
     except Exception as exc:                    # never silent, but a busy database must not stop the server
         log_api_error(app, "start-up reap_stale_uploads", exc)
     app.add_middleware(NoSlashRedirect, pages=settings.web_dist is not None)  # first: SecurityHeaders wraps it

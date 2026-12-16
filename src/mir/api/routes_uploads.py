@@ -1,10 +1,16 @@
-"""上傳 (s20): POST /api/uploads (multipart) and GET /api/uploads. Contract: docs/planning/s20_upload_plan.md.
+"""上傳: the two write routes that are not JSON (multipart).
 
-The only write route that is not JSON. Order: login, same origin, AI key (501), month budget (429), another upload
+POST /api/uploads and GET /api/uploads (s20, an internal purchase). Contract: docs/planning/s20_upload_plan.md. Order: login, same origin, AI key (501), month budget (429), another upload
 still processing (409), form fields (422), size (413), extension and content (415), Confidential name and
 properties (422), structure / encryption / pages / text (422), duplicate (409), then the report is created and the
 background process starts (202). The file stays in memory; only its text is saved. Every rejection writes an
 activity row that never holds the file name, a property value or text from the file.
+
+POST /api/reports/{id}/report-pdf (full report C): the PDF the client got by registering on a site, for a report that is
+already there. Contract: tests/test_full_report_c.py, section 4; what it does with the report: mir/report_upload.py.
+Order: login, same origin, report number (422), multipart (415), declared size (413), the report (404, 409, 422),
+another file still processing (409), AI key (501), month budget (429), the file (413, 422), the same PDF at another
+report (409); then the PDF is kept and the background process starts (202). Nothing is stored on a refusal.
 """
 
 from __future__ import annotations
@@ -23,12 +29,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
-from mir import llm, upload
+from mir import fullreport, llm, report_upload, upload
 from mir.api.database import write_session
+from mir.api.ids import BoundedId
 from mir.api.security import require_same_origin, require_session
 from mir.api.timefmt import iso_utc
 from mir.budget import budget_status, exceeded_message, exceeded_params
-from mir.db import PROJECT_ROOT, Report, log_activity, redact
+from mir.db import PROJECT_ROOT, REPORT_UPLOAD_FAILED, REPORT_UPLOAD_PROCESSING, Report, log_activity, redact
 from mir.upload import UploadError
 
 LIST_LIMIT = 20
@@ -36,11 +43,21 @@ FORM_MAX_FIELDS = 12                       # the real form has 6 text fields; on
 BUSY_MESSAGE = upload.BUSY_MESSAGE
 STEP = "upload"
 LOG_NAME = "upload_process.log"
+REPORT_PDF_LOG_NAME = "report_pdf_process.log"
 LOG_MAX_BYTES = 1024 * 1024               # the log is moved aside (kept once as .1) when it is bigger at a start
 
 
 def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = None) -> int:
     """Start `python -m mir process-upload --id N` as its own process (same pattern as the weekly run)."""
+    return _spawn("process-upload", report_id, db_path, keywords_path, LOG_NAME)
+
+
+def spawn_report_pdf(report_id: int, db_path: Path, keywords_path: Path | None = None) -> int:
+    """Start `python -m mir process-report-pdf --id N` the same way."""
+    return _spawn("process-report-pdf", report_id, db_path, keywords_path, REPORT_PDF_LOG_NAME)
+
+
+def _spawn(command: str, report_id: int, db_path: Path, keywords_path: Path | None, log_name: str) -> int:
     db_path = Path(db_path).resolve()
     env = os.environ.copy()
     env["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
@@ -50,10 +67,10 @@ def spawn_upload(report_id: int, db_path: Path, keywords_path: Path | None = Non
         env["MIR_KEYWORDS"] = str(Path(keywords_path).resolve())
     detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
               else {"start_new_session": True})
-    log_path = db_path.parent / LOG_NAME
+    log_path = db_path.parent / log_name
     _rotate_log(log_path)
     with open(log_path, "ab") as log:                  # the child masks key-like text itself (process_upload.py)
-        proc = subprocess.Popen([sys.executable, "-m", "mir", "process-upload", "--id", str(report_id)],
+        proc = subprocess.Popen([sys.executable, "-m", "mir", command, "--id", str(report_id)],
                                 cwd=PROJECT_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, **detach)
     # nobody else waits for the child: without this an exited child stays a zombie until the server stops
@@ -109,12 +126,21 @@ def _reap_stale(app: FastAPI, settings: upload.UploadSettings) -> None:
             stale = upload.has_stale_uploads(session, settings, legacy=False)
         if stale:
             upload.reap_stale_uploads(app.state.write_engine, settings, legacy=False)
+        report_upload.reap_stale(app.state.write_engine, settings)
     except Exception as exc:                                      # a busy database: the busy check below decides
         _log(app, "處理中的上傳逾時檢查失敗", error=f"{type(exc).__name__}")
 
 
 def _precheck(app: FastAPI, settings: upload.UploadSettings) -> None:
     """501, 429 and 409 (busy): no body needed."""
+    _check_ai(app)
+    _reap_stale(app, settings)
+    with Session(app.state.engine) as session:
+        report_upload.check_not_busy(session)
+
+
+def _check_ai(app: FastAPI) -> None:
+    """501 without an AI key, 429 when the month's AI budget is used up."""
     try:
         fake = llm.fake_ai_enabled(app.state.engine.url.database)
     except llm.LLMError as exc:                                   # MIR_FAKE_AI=1 in an unsafe set-up
@@ -124,10 +150,6 @@ def _precheck(app: FastAPI, settings: upload.UploadSettings) -> None:
     status = budget_status(app.state.engine)
     if status["exceeded"]:
         raise UploadError(429, "monthly_budget", exceeded_message(status), params=exceeded_params(status))
-    _reap_stale(app, settings)
-    with Session(app.state.engine) as session:
-        if upload.processing_upload_id(session) is not None:
-            raise UploadError(409, "busy", BUSY_MESSAGE)
 
 
 def _fields(form, settings: upload.UploadSettings) -> dict:
@@ -151,8 +173,7 @@ def _fields(form, settings: upload.UploadSettings) -> dict:
 def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
                          settings: upload.UploadSettings) -> int:
     if len(data) > settings.max_file_bytes:
-        raise UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限",
-                          params={"max_mb": settings.max_file_mb})
+        raise report_upload.too_large(settings)
     if not data:
         raise UploadError(422, "empty", "檔案是空的")
     ext = upload.file_extension(filename)
@@ -165,9 +186,11 @@ def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
     report = upload.new_report(sha=sha, text=text, title=fields["title"], publisher=fields["publisher"],
                                published_at=fields["published_at"], license_scope=fields["license_scope"],
                                sharepoint_url=fields["sharepoint_url"])
-    busy, existing, reaped = False, None, []
+    busy, existing, reaped, reaped_reports = False, None, [], []
     with write_session(app.state.write_engine) as session:       # BEGIN IMMEDIATE: checks and insert are one step
         reaped = upload.reap_stale_in_session(session, settings, legacy=False)      # a dead worker must not block this one
+        reaped_reports = report_upload.reap_in_session(session, settings)
+        session.flush()
         if upload.processing_upload_id(session) is not None:
             busy = True
         else:
@@ -176,11 +199,30 @@ def _validate_and_create(app: FastAPI, fields: dict, filename: str, data: bytes,
                 session.add(report)
                 session.flush()
     upload.log_reaped(app.state.write_engine, reaped)             # after the transaction: it held the lock
+    report_upload.log_reaped(app.state.write_engine, reaped_reports)
     if busy:
         raise UploadError(409, "busy", BUSY_MESSAGE)
     if existing is not None:
         raise UploadError(409, "duplicate", f"這份檔案已經上傳過（#{existing}）", extra={"report_id": existing})
     return report.id
+
+
+def _check_declared_size(request: Request, settings: upload.UploadSettings) -> None:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > settings.max_body_bytes:
+        raise report_upload.too_large(settings)
+
+
+async def _read_form(request: Request, settings: upload.UploadSettings):
+    """The multipart form with at most one file, read while its bytes are counted (413 as soon as they are too many)."""
+    # a second Request over the same scope, whose receive counts bytes while the form is parsed
+    counted = Request(request.scope, _counting_receive(request.receive, settings.max_body_bytes))
+    try:
+        return await counted.form(max_files=1, max_fields=FORM_MAX_FIELDS)
+    except _BodyTooLarge:
+        raise report_upload.too_large(settings) from None
+    except HTTPException:                                              # too many parts, malformed multipart
+        raise UploadError(400, "bad_form", "表單格式不正確") from None
 
 
 async def create_upload(request: Request):
@@ -189,19 +231,8 @@ async def create_upload(request: Request):
     form = None
     try:
         await run_in_threadpool(_precheck, app, settings)
-        declared = request.headers.get("content-length", "")
-        too_large = UploadError(413, "too_large", f"檔案超過 {settings.max_file_mb:g} MB 上限",
-                                params={"max_mb": settings.max_file_mb})
-        if declared.isdigit() and int(declared) > settings.max_body_bytes:
-            raise too_large
-        # a second Request over the same scope, whose receive counts bytes while the form is parsed
-        counted = Request(request.scope, _counting_receive(request.receive, settings.max_body_bytes))
-        try:
-            form = await counted.form(max_files=1, max_fields=FORM_MAX_FIELDS)
-        except _BodyTooLarge:
-            raise too_large from None
-        except HTTPException:                                          # too many parts, malformed multipart
-            raise UploadError(400, "bad_form", "表單格式不正確") from None
+        _check_declared_size(request, settings)
+        form = await _read_form(request, settings)
         fields = _fields(form, settings)
         file: UploadFile = fields["file"]
         data = await file.read(settings.max_file_bytes + 1)          # one byte over the limit is enough to refuse
@@ -237,9 +268,102 @@ def list_uploads(request: Request) -> dict:
     return {"items": items}
 
 
+# ---------- the full report PDF of an existing report (full report C) ----------
+
+def _precheck_report(app: FastAPI, report_id: int, settings: upload.UploadSettings) -> None:
+    """The report, then busy, then the AI: no body needed."""
+    _reap_stale(app, settings)
+    with Session(app.state.engine) as session:
+        report_upload.check_report(session, report_id)
+        report_upload.check_not_busy(session)
+    _check_ai(app)
+
+
+def _keep_report_pdf(app: FastAPI, report_id: int, filename: str, data: bytes,
+                     settings: upload.UploadSettings) -> tuple[int, int]:
+    """Check the file and give it to the report. The file is written before the transaction and only renamed inside, so
+    the write lock is held for a moment only; everything about the report is checked again under the lock. Returns
+    (pages, bytes)."""
+    writer = app.state.write_engine
+    pdf = report_upload.check_file(filename, data, settings)
+    with Session(app.state.engine) as session:           # before a large file is written for nothing
+        report_upload.check_not_elsewhere(session, report_id, pdf.sha256)
+    replaced, published = None, False
+    with report_upload.staged(pdf) as path:
+        try:
+            with write_session(writer) as session:
+                replaced = report_upload.accept(session, report_id, pdf, path)
+                published = True
+        except BaseException as exc:
+            if published:                                # the rename was done, the commit failed
+                _forget_unstored_file(app, report_id, pdf.sha256)
+            if isinstance(exc, OSError):
+                raise report_upload.not_saved(exc) from None
+            raise
+    if replaced:                                         # after the commit; a failure is logged, never raised
+        fullreport.remove_unreferenced_pdf(writer, replaced, report_id=report_id)
+    return pdf.pages, len(pdf.data)
+
+
+def _forget_unstored_file(app: FastAPI, report_id: int, sha256: str) -> None:
+    """Never raises: the failure that led here is the one to answer with."""
+    try:
+        with write_session(app.state.write_engine) as session:
+            session.connection()                         # takes the write lock before the check
+            report_upload.forget_unstored_file(session, sha256)
+    except Exception as exc:
+        _log(app, f"report_id={report_id} | 完整報告 PDF", error=f"沒有存成的檔案刪不掉（{type(exc).__name__}）")
+
+
+def _start_failed(app: FastAPI, report_id: int, exc: Exception) -> JSONResponse:
+    message = f"無法啟動背景處理：{type(exc).__name__}"
+    print(f"[api] report_id={report_id} 完整報告 PDF 的背景處理無法啟動：{redact(f'{type(exc).__name__}: {exc}')}",
+          file=sys.stderr)
+    with write_session(app.state.write_engine) as session:
+        row = session.get(Report, report_id)
+        row.report_upload_status, row.report_error = REPORT_UPLOAD_FAILED, message
+    _log(app, f"report_id={report_id}", error=message)
+    return JSONResponse(status_code=500, content={"detail": f"檔案已收下，但{message}（報告 #{report_id}）",
+                                                  "code": "start_failed", "report_id": report_id})
+
+
+async def upload_report_pdf(report_id: BoundedId, request: Request):
+    """把自己下載的完整報告 PDF 上傳到同一篇報告；背景讀全文、重寫摘要."""
+    app = request.app
+    settings = upload.load_upload_settings()
+    form, data = None, b""
+    try:
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "multipart/form-data":
+            raise UploadError(415, "bad_form", "只接受 multipart/form-data 表單")
+        _check_declared_size(request, settings)
+        await run_in_threadpool(_precheck_report, app, report_id, settings)
+        form = await _read_form(request, settings)
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise UploadError(422, "missing_field", "請選擇要上傳的 PDF 檔")
+        data = await file.read(settings.max_file_bytes + 1)          # one byte over the limit is enough to refuse
+        pages, size = await run_in_threadpool(_keep_report_pdf, app, report_id, file.filename or "", data, settings)
+    except UploadError as exc:
+        await run_in_threadpool(_log, app, f"report_id={report_id} | 完整報告 PDF | {exc.log}",
+                                error=exc.detail if exc.status >= 500 else None)
+        return _error(exc)
+    finally:
+        if form is not None:
+            await form.close()
+        data = b""                                                    # drop the file as soon as possible
+    await run_in_threadpool(_log, app, f"report_id={report_id} | 已收下完整報告 PDF（{pages} 頁，{size} bytes）")
+    try:
+        await run_in_threadpool(app.state.report_pdf_runner, report_id)
+    except Exception as exc:
+        return await run_in_threadpool(_start_failed, app, report_id, exc)
+    return JSONResponse(status_code=202, content={"id": report_id, "report_upload_status": REPORT_UPLOAD_PROCESSING})
+
+
 def register(app: FastAPI) -> None:
     app.add_api_route("/api/uploads", list_uploads, methods=["GET"], tags=["upload"],
                       dependencies=[Depends(require_session)])
-    # login first, then the cross-site checks. No require_json: this is the one multipart route.
+    # login first, then the cross-site checks. No require_json: these are the two multipart routes.
     app.add_api_route("/api/uploads", create_upload, methods=["POST"], tags=["upload"], status_code=202,
                       dependencies=[Depends(require_session), Depends(require_same_origin)])
+    app.add_api_route("/api/reports/{report_id}/report-pdf", upload_report_pdf, methods=["POST"], tags=["upload"],
+                      status_code=202, dependencies=[Depends(require_session), Depends(require_same_origin)])

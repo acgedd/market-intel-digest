@@ -45,10 +45,11 @@ from mir.filter import check_dates, check_relevance
 from mir.fullreport import ACCESS_FAILED, ACCESS_LABELS, ACCESS_ORDER, run_fullreport
 from mir.keywords import load_pipeline_keywords
 from mir.quality import run_quality
+from mir.report_upload import reap_stale
 from mir.search import pick_topics, run_search
 from mir.settings import load_fullreport_settings, load_summarize_settings
 from mir.summarize import mark_summary_pending, pick_summary_sample, summarize_reports
-from mir.upload import RetryResult, retry_failed_uploads
+from mir.upload import RetryResult, load_upload_settings, retry_failed_uploads
 
 STEP_STEP = "pipeline_step"
 STEP_RUN = "pipeline_run"
@@ -219,6 +220,7 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
     def summary(r: StepResult) -> None:
         if nothing_new(r):
             return
+        reap_stale(engine, load_upload_settings())      # an uploaded PDF whose process died: this run may read it
         settings = summarize_settings or load_summarize_settings()
         budget = summarize_budget if summarize_budget is not None else settings.max_cost_usd_per_run
         if max_cost is not None:
