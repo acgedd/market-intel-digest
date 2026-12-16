@@ -686,6 +686,7 @@ export const zh = {
   "upload.invalid_title_or_publisher_too_long": "標題或發布單位太長",
   "busy": "上一份還在處理，請稍候",
   "report_pdf.not_full_report": "只有 Full Report 可以上傳完整報告 PDF",
+  "report_pdf.leading_bytes": "這份 PDF 的開頭多了其他內容，系統不能保存。請用 PDF 閱讀器開啟，另存成新的 PDF 再上傳",
   "report_pdf.internal_report": "內部購買的報告不能再上傳 PDF",
   "report_pdf.duplicate": "這份 PDF 已經在報告 #{id}，不能再放到另一篇報告",
   "macro": "含巨集的檔案不收，請另存成不含巨集的格式",

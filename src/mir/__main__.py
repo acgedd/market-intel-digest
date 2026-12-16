@@ -6,6 +6,8 @@
            (no AI cost; contacts the sites of the reports)
   scheduled-run --row N   the collection the weekly schedule or "run now" starts (costs money; the server starts it)
   process-upload --id N   relevance, summary and quality for one uploaded report (costs money; the server starts it)
+  process-report-pdf --id N   read the PDF the client uploaded to a report and write its summary again (costs money;
+           the server starts it)
   review   write output/review_stage1.md with every summary and a spot check (free)
   api      start the backend API on http://127.0.0.1:8000 (see python -m mir.api --help;
            an older database needs one run of: python -m mir.api migrate)
@@ -15,6 +17,7 @@ import sys
 
 COMMANDS = {"run": "mir.pipeline", "review": "mir.review", "quality": "mir.quality", "api": "mir.api.cli",
             "scheduled-run": "mir.scheduled_run", "process-upload": "mir.process_upload",
+            "process-report-pdf": "mir.process_report_pdf",
             "fullreport": "mir.fullreport"}
 
 

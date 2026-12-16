@@ -677,6 +677,7 @@ export const en: Record<keyof typeof zh, string> = {
   "upload.invalid_title_or_publisher_too_long": "The title or publisher is too long.",
   "busy": "The previous upload is still being processed. Please wait a moment.",
   "report_pdf.not_full_report": "Only a Full Report can take a full report PDF.",
+  "report_pdf.leading_bytes": "This PDF has extra content before its beginning, so it cannot be saved. Open it in a PDF reader, save it as a new PDF and upload that one.",
   "report_pdf.internal_report": "An internally purchased report cannot take another PDF.",
   "report_pdf.duplicate": "This PDF is already saved for report #{id}, so it cannot be added to another report.",
   "macro": "Files with macros aren't accepted. Please save it without macros.",

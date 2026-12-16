@@ -23,11 +23,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from mir.db import (DATE_OK, EXTRACT_OK, INTERNAL_LIBRARY, PROJECT_ROOT, STATUS_FILTERED_OUT, STATUS_SUMMARIZED,
-                    ActivityLog, Report, init_db, log_activity, redact)
+from mir.db import (DATE_OK, EXTRACT_OK, INTERNAL_LIBRARY, PROJECT_ROOT, REPORT_UPLOAD_PROCESSING,
+                    STATUS_FILTERED_OUT, STATUS_SUMMARIZED, ActivityLog, Report, init_db, log_activity, redact)
 from mir.upload_worker import CONFIDENTIAL, MIB, MSIP_NAME, IsolatedFailure, run_isolated
 
 UPLOAD_SETTINGS_PATH = PROJECT_ROOT / "config" / "upload.toml"
@@ -474,18 +474,34 @@ def _extract_error(exc: ExtractFailed) -> UploadError:
     return _damaged()
 
 
+def _checked(read):
+    """The result of read(), or its failure as the answer the client gets."""
+    try:
+        return read()
+    except ExtractFailed as exc:
+        raise _extract_error(exc) from None
+    except Exception:  # noqa: BLE001 - any other parser failure is a damaged file
+        raise _damaged() from None
+
+
 def check_structure_and_text(data: bytes, ext: str, kind: str, settings: UploadSettings) -> str:
     """Encryption, zip bomb, page count, enough text. Returns the extracted text."""
     if kind == "encrypted_office" or (kind == "pdf" and b"/Encrypt" in data[-4096:]):
         raise _encrypted()
     if kind == "office":
         check_zip_limits(data, settings)
-    try:
-        text = extract_text(data, ext, settings)
-    except ExtractFailed as exc:
-        raise _extract_error(exc) from None
-    except Exception:  # noqa: BLE001 - any other parser failure is a damaged file
-        raise _damaged() from None
+    return check_enough_text(_checked(lambda: extract_text(data, ext, settings)))
+
+
+def check_pdf_pages_and_text(data: bytes, settings: UploadSettings) -> tuple[int, str]:
+    """check_structure_and_text for a PDF that is kept as a file (full report C): the number of pages too. Whether there
+    is enough text is the caller's to ask (check_enough_text), after it made the text storable."""
+    if b"/Encrypt" in data[-4096:]:
+        raise _encrypted()
+    return _checked(lambda: _pdf_pages_and_text(data, settings))
+
+
+def check_enough_text(text: str) -> str:
     from mir.settings import load_extract_settings
     minimum = load_extract_settings().min_text_chars
     if len(text.strip()) < minimum:
@@ -501,18 +517,7 @@ def extract_text(data: bytes, ext: str, settings: UploadSettings | None = None) 
     one over the limits, or one that takes too long. Office files are read in a child process; so is a PDF."""
     settings = settings or load_upload_settings()
     if ext == ".pdf":
-        from mir.settings import load_extract_settings
-        extract_settings = load_extract_settings()
-        try:
-            return run_isolated("pdf_text", data,
-                                {"max_pages": extract_settings.max_pdf_pages,
-                                 "max_stream_bytes": int(extract_settings.pdf_max_decompressed_mb * MIB),
-                                 "max_chars": settings.max_extracted_chars, "max_cells": 0},
-                                timeout=extract_settings.pdf_parse_timeout_seconds,
-                                memory_mb=extract_settings.pdf_max_memory_mb)
-        except IsolatedFailure as exc:
-            kind = "pages" if exc.kind == "limit" and exc.message == "pages" else exc.kind
-            raise ExtractFailed(kind, exc.message) from None
+        return _read_pdf("pdf_text", data, settings)
     if ext in OFFICE_MAIN_PART:
         try:
             return run_isolated("office_text", data,
@@ -522,6 +527,27 @@ def extract_text(data: bytes, ext: str, settings: UploadSettings | None = None) 
         except IsolatedFailure as exc:
             raise ExtractFailed(exc.kind, exc.message) from None
     raise ValueError(f"unsupported extension {ext}")
+
+
+def _read_pdf(op: str, data: bytes, settings: UploadSettings) -> str:
+    """Run one of the PDF operations of upload_worker.py with the limits of config/extract.toml."""
+    from mir.settings import load_extract_settings
+    extract_settings = load_extract_settings()
+    try:
+        return run_isolated(op, data,
+                            {"max_pages": extract_settings.max_pdf_pages,
+                             "max_stream_bytes": int(extract_settings.pdf_max_decompressed_mb * MIB),
+                             "max_chars": settings.max_extracted_chars, "max_cells": 0},
+                            timeout=extract_settings.pdf_parse_timeout_seconds,
+                            memory_mb=extract_settings.pdf_max_memory_mb)
+    except IsolatedFailure as exc:
+        kind = "pages" if exc.kind == "limit" and exc.message == "pages" else exc.kind
+        raise ExtractFailed(kind, exc.message) from None
+
+
+def _pdf_pages_and_text(data: bytes, settings: UploadSettings) -> tuple[int, str]:
+    pages, _, text = _read_pdf("pdf_pages_text", data, settings).partition("\n")
+    return int(pages), text
 
 
 def content_hash(data: bytes) -> str:
@@ -546,8 +572,11 @@ def new_report(*, sha: str, text: str, title: str, publisher: str, published_at:
 
 
 def processing_upload_id(session: Session) -> int | None:
-    return session.scalar(select(Report.id).where(Report.source_type == "upload",
-                                                  Report.upload_status == "processing").limit(1))
+    """A report whose file is being processed: an internal upload, or a PDF uploaded to an existing report (full
+    report C). The server works on one uploaded file at a time, so both upload routes answer 409 busy meanwhile."""
+    return session.scalar(select(Report.id).where(or_(
+        and_(Report.source_type == "upload", Report.upload_status == "processing"),
+        Report.report_upload_status == REPORT_UPLOAD_PROCESSING)).limit(1))
 
 
 # ---------- a worker that never finished ----------
