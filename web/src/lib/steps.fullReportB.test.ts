@@ -35,6 +35,13 @@ describe("step names of the full-report step", () => {
     expect(ZH["activity.pipeline_name.fullreport"]).toBe("完整報告");
   });
 
+  it("FP-27 the two rows of the PDF check have names in both languages", () => {
+    expect(inChinese("report_identity")).toBe("比對 PDF（AI）");
+    expect(inChinese("report_identity_result")).toBe("比對 PDF 結果");
+    expect(inEnglish("report_identity")).toBe("PDF check (AI)");
+    expect(inEnglish("report_identity_result")).toBe("PDF check result");
+  });
+
   it("FP-30 in English the new step is named Full reports", () => {
     expect(inEnglish("fullreport")).toBe("Full reports");
     const batch = inEnglish("fullreport_run");

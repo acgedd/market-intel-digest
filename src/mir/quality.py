@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from mir.curation import adopted_report_ids
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, STATUS_SUMMARIZED, Report,
-                    get_engine, has_pdf, init_db, lock_for_write, log_activity, new_run_id)
+                    get_engine, has_pdf, init_db, lock_for_writing, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
@@ -210,7 +210,7 @@ def _drop_rewritten(session: Session, summarized: list[Report], s: QualitySummar
     """Takes the write lock and forgets what was found out about every summary that was written again
     or cleared since it was read (by the process of an uploaded PDF, by a summary run): it belongs to a text that is gone.
     Whoever wrote the new summary checks it, and so does the next run."""
-    lock_for_write(session)
+    lock_for_writing(session)
     now = dict(session.execute(select(Report.id, Report.summarized_at).where(Report.status == STATUS_SUMMARIZED)).all())
     for r in summarized:
         if r.id in now and now[r.id] == r.summarized_at:

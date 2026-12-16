@@ -48,6 +48,11 @@ class LLMError(RuntimeError):
     """Claude call failed or was refused. Already logged to activity_log."""
 
 
+class LLMUnavailable(LLMError):
+    """The service could not be used (no connection, too many requests, a server error, the key or the saved budget
+    limit): the request itself was not the reason, and the same request may work later."""
+
+
 class MonthlyBudgetExceeded(LLMError):
     """This month's AI spending reached the limit; the call was not sent. Logged as step budget_stop.
     `params` (i18n): spent and limit in US$, for the dashboard's own sentence."""
@@ -80,6 +85,7 @@ _client: anthropic.Anthropic | None = None
 FAKE_VERDICT = json.dumps({"relevance": "低", "reason": "fake AI（測試用）", "topic_ids": [],
                            "product_lines": [], "report_type": "研究報告", "content_type": "news"},
                            ensure_ascii=False)
+FAKE_IDENTITY = json.dumps({"verdict": "same", "reason": "fake AI（測試用）"}, ensure_ascii=False)
 FAKE_SUMMARY = json.dumps({
     "summary": "這是測試用假 AI 產生的摘要，不含任何資料型數字。",
     "key_points": ["測試重點一", "測試重點二", "測試重點三"],
@@ -95,9 +101,11 @@ class _FakeMessages:
     def __init__(self, text: str):
         self._text = text
 
-    def create(self, **_kwargs):
+    def create(self, **kwargs):
+        schema = kwargs.get("output_config", {}).get("format", {}).get("schema", {})
+        text = FAKE_IDENTITY if "verdict" in schema.get("properties", {}) else self._text     # is the PDF the report
         return SimpleNamespace(
-            content=[SimpleNamespace(type="text", text=self._text)], model=None, stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=text)], model=None, stop_reason="end_turn",
             stop_details=None, usage=SimpleNamespace(input_tokens=0, output_tokens=0, cache_read_input_tokens=0,
                                                      cache_creation_input_tokens=0))
 
@@ -206,7 +214,7 @@ def _call(
         log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,
                      reason="設定頁存的每月上限不能用", reason_code="activity.budget_limit_unusable",
                      error=message)
-        raise LLMError(message) from exc
+        raise LLMUnavailable(message) from exc
     if status["exceeded"]:
         message = exceeded_message(status)
         log_activity("budget_stop", source=model, run_id=run_id, keyword_id=keyword_id, engine=engine,
@@ -254,7 +262,9 @@ def _call(
             response = client.messages.create(**params)
     except anthropic.APIError as exc:
         log_activity(step, source=model, error=exc, **log_ctx)
-        raise LLMError(f"{model} 呼叫失敗：{type(exc).__name__}") from exc
+        code = getattr(exc, "status_code", None)        # None: no answer at all (connection, timeout)
+        kind = LLMUnavailable if code is None or code >= 500 or code in (401, 403, 408, 409, 429) else LLMError
+        raise kind(f"{model} 呼叫失敗：{type(exc).__name__}") from exc
 
     usage = response.usage
     served_by = getattr(response, "model", None) or model

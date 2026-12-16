@@ -378,10 +378,10 @@ def test_the_new_summary_settings_have_defaults_and_are_checked(tmp_path):
     from tests.test_full_report_b import summarize_toml_without_table
 
     s = load_summarize_settings()
-    assert (s.max_full_text_upgrades_per_run, s.max_full_text_tries) == (5, 2)
+    assert (s.max_full_text_upgrades_per_run, s.max_full_text_tries) == (3, 2)
     assert "max_full_text_upgrades_per_run" in SUMMARIZE_SETTINGS_PATH.read_text(encoding="utf-8")
     old = load_summarize_settings(write(tmp_path, summarize_toml_without_table(), "s.toml"))
-    assert (old.max_full_text_upgrades_per_run, old.max_full_text_tries) == (5, 2)
+    assert (old.max_full_text_upgrades_per_run, old.max_full_text_tries) == (3, 2)
     table = summarize_toml_without_table().rstrip("\n") + "\n\n[full_report]\n"
     assert load_summarize_settings(write(tmp_path, table + "max_full_text_upgrades_per_run = 0\n",
                                          "s.toml")).max_full_text_upgrades_per_run == 0

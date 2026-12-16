@@ -46,7 +46,8 @@ def add(engine, *, report_text: str | None = PDF_TEXT, web: str | None = WEB_TEX
     if report_text is not None:
         base.update(report_access="free", access_evidence="下載成功：https://a.com/r.pdf", pdf_url="https://a.com/r.pdf",
                     pdf_sha256=SHA, pdf_bytes=4321, pdf_pages=12, pdf_source="download",
-                    pdf_fetched_at=datetime(2026, 12, 14, 3, 0), report_text=report_text)
+                    pdf_fetched_at=datetime(2026, 12, 14, 3, 0), report_text=report_text,
+                    pdf_checked_sha256=SHA)        # found to be the report (test_full_report_b_identity.py)
     base.update(fields)
     with Session(engine) as session, session.begin():
         r = db.Report(**base)
