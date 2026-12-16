@@ -13,19 +13,24 @@ For every report with status "new" that has not been extracted yet:
    HTTP 401/402 -> "restricted"; HTTP 403 -> "blocked"; other errors -> "failed".
    SSRF guard: before every request (redirect hops and robots.txt included)
    only http/https is allowed and the host must resolve to public IPs only;
-   otherwise "blocked" ("internal address"). The check is repeated at
+   otherwise "blocked" ("internal address"); so is an address with a user name
+   or password. The check is repeated at
    connect time: the socket connects to an IP that was resolved and vetted in
    the same step (PinnedBackend), so DNS rebinding between check and connect
    cannot reach an internal address. Host header and TLS SNI keep the name.
 4. HTML -> trafilatura (text, site name, publish date; htmldate as fallback).
+           A page with an absurd tag is refused before it is parsed (page_problem);
+           a very large one is parsed in a separate process with a time limit.
    PDF  -> pypdf, in memory only (the file is never saved), in a separate
    process with limits from config/extract.toml: max pages, parse time,
    decompressed size per stream (stops decompression bombs) and, on Linux,
    memory (RLIMIT_AS). Over a limit -> "failed" with the reason. Download
-   size is capped by max_download_mb, the time one answer may take as a whole
-   by max_download_seconds (a timeout like any other).
+   size is capped by max_download_mb, before and after decompression (one layer
+   of gzip is read, nothing else), the time one report's fetch may take as a whole
+   (redirects and robots.txt included) by max_download_seconds (a timeout like any other).
 5. Store text (full, not truncated), publisher, publish date, final URL and
-   extraction time. Anything that goes wrong is stored in extract_error and
+   extraction time. An address signed for a short time is stored as the one before
+   the redirect to it. Anything that goes wrong is stored in extract_error and
    logged; nothing is skipped silently.
 6. Full reports: for an HTML page the links that may lead to the full report
    (find_report_links) and what looks like a form (detect_form) are stored too
@@ -59,11 +64,13 @@ import re
 import socket
 import sys
 import time
+import zlib
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from itertools import islice
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpcore
@@ -97,9 +104,13 @@ class Outcome:
     form: dict | None = None            # detect_form() of an HTML page
 
 
+_OTHER_DOTS = str.maketrans("。．｡", "...")       # what a browser also reads as the dot of a host name
+
+
 def _host(url: str) -> str:
     """The host of a URL without "www." and without the trailing dot of a fully written name ("a.com." is a.com)."""
-    return (urlsplit(url).hostname or "").lower().rstrip(".").removeprefix("www.")
+    host = (urlsplit(url).hostname or "").translate(_OTHER_DOTS)
+    return host.lower().rstrip(".").removeprefix("www.")
 
 
 class UnsafeAddress(Exception):
@@ -110,8 +121,48 @@ class DownloadTooLarge(ValueError):
     """The answer is larger than max_download_mb; the download was refused or stopped."""
 
 
+class FetchRefused(ValueError):
+    """An address or an answer this program does not deal with. It would be the same next time: not worth a retry."""
+
+
+class CredentialsInUrl(FetchRefused):
+    """The address holds a user name or password: never sent, and `url` is the address without them."""
+
+    def __init__(self, url: str):
+        self.url = display_url(url)
+        super().__init__(f"address with a user name or password, not contacted: {self.url}")
+
+
+class MalformedUrl(FetchRefused):
+    """An address that cannot be requested. The message never repeats the address."""
+
+
+class RestrictedSite(FetchRefused):
+    """The address is on a site of the restricted list."""
+
+    def __init__(self, host: str):
+        self.host = host
+        super().__init__(f"restricted site ({host}): link and snippet only")
+
+
+class UnsupportedEncoding(FetchRefused):
+    """The answer is compressed in a way that is not read here (or more than once)."""
+
+    def __init__(self, encoding: str):
+        self.encoding = "".join(c if c.isprintable() else "?" for c in encoding)[:60]
+        super().__init__(f"unsupported Content-Encoding: {self.encoding}")
+
+
+class PageRefused(FetchRefused):
+    """An HTML page built so that reading it would take minutes."""
+
+    def __init__(self, problem: str):
+        self.problem = problem
+        super().__init__(f"page refused: {problem}")
+
+
 class DownloadTooSlow(httpx.ReadTimeout):
-    """One answer took longer than max_download_seconds as a whole; the download was stopped."""
+    """One fetch took longer than max_download_seconds as a whole; it was stopped."""
 
     def __init__(self, seconds: float):
         super().__init__(f"download took longer than {seconds:g}s in all, stopped")
@@ -119,24 +170,172 @@ class DownloadTooSlow(httpx.ReadTimeout):
 
 
 def timeout_seconds_of(exc: httpx.TimeoutException, settings: ExtractSettings) -> float:
-    """The limit a timeout ran into: of the whole answer, or of one wait."""
+    """The limit a timeout ran into: of the whole fetch, or of one wait."""
     return exc.seconds if isinstance(exc, DownloadTooSlow) else settings.timeout_seconds
 
 
-class _TimedStream(httpx.SyncByteStream):
-    """The raw bytes of an answer with a check after every piece that arrives. On the raw stream, because the
-    decoded one of a compressed answer can stay empty for as long as the server likes."""
+# ---------- addresses as they are stored and shown ----------
 
-    def __init__(self, inner: httpx.SyncByteStream, check):
-        self._inner, self._check = inner, check
+# Parameters that let anybody who has the address in (for a while): signatures of file stores, tokens, sessions.
+_SECRET_PARAMETER = re.compile(
+    r"signature|token|credential|secret|passw"
+    r"|^(?:sig|auth|jwt|hdnea|hdnts|hdntl|policy|key-pair-id|awsaccesskeyid|googleaccessid|api_?key|(?:j|php)?sess(?:ion)?id)$",
+    re.IGNORECASE)
 
-    def __iter__(self):
-        for piece in self._inner:
-            self._check()
-            yield piece
 
-    def close(self) -> None:
+def _is_signed(url: str) -> bool:
+    _, _, parameters = url.replace("#", "?", 1).partition("?")
+    names = (part.partition("=")[0] for part in re.split(r"[?&;#]", unquote(parameters)))
+    return any(_SECRET_PARAMETER.search(name) for name in names)
+
+
+def display_url(url: str) -> str:
+    """The address as it may be shown, logged and stored: without a user name or password, and without its
+    parameters when one of them is a temporary key to the file. Any other address is returned as it is.
+    Never raises."""
+    scheme, separator, rest = url.partition("://")
+    if separator:
+        end = re.search(r"[/?#]", rest)
+        netloc, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
+        if "@" in netloc:
+            url = scheme + separator + netloc.rpartition("@")[2] + tail
+    return re.split(r"[?#]", url, maxsplit=1)[0] if _is_signed(url) else url
+
+
+def stored_url(asked: str, final: str) -> str:
+    """Where something came from: the address after redirects, or the one that was asked for when the last one is
+    signed for a short time (it would not work tomorrow) or holds a password."""
+    return final if display_url(final) == final else asked
+
+
+# ---------- one deadline for a whole fetch ----------
+
+class _Deadline:
+    """The time one fetch() may take as a whole: redirects, robots.txt, connecting and reading together."""
+
+    def __init__(self, seconds: float, clock):
+        self.seconds, self._clock = seconds, clock
+        self._stop_at = clock() + seconds
+
+    def left(self) -> float:
+        return self._stop_at - self._clock()
+
+    def extend(self, seconds: float) -> None:
+        self._stop_at += seconds
+
+    def check(self) -> None:
+        if self.left() <= 0:
+            raise DownloadTooSlow(self.seconds)
+
+    def run(self, call, timeout: float | None):
+        """call(timeout) with no more time than is left."""
+        self.check()
+        left = self.left()
+        if timeout is not None and timeout <= left:
+            return call(timeout)
+        try:
+            return call(left)
+        except httpcore.TimeoutException as exc:
+            raise DownloadTooSlow(self.seconds) from exc
+
+
+# The deadline of the fetch that is running. The sockets below look it up at every step, because the HTTP library
+# gives each read a fresh timeout: a server that sends one byte at a time would never run into it.
+_DEADLINE: ContextVar[_Deadline | None] = ContextVar("fetch_deadline", default=None)
+
+
+def _within_deadline(call, timeout: float | None):
+    deadline = _DEADLINE.get()
+    return call(timeout) if deadline is None else deadline.run(call, timeout)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """A connection whose every read, write and TLS handshake is held by the deadline of the running fetch."""
+
+    def __init__(self, inner: httpcore.NetworkStream):
+        self._inner = inner
+
+    def read(self, max_bytes, timeout=None):
+        return _within_deadline(lambda t: self._inner.read(max_bytes, timeout=t), timeout)
+
+    def write(self, buffer, timeout=None):
+        return _within_deadline(lambda t: self._inner.write(buffer, timeout=t), timeout)
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _DeadlineStream(_within_deadline(
+            lambda t: self._inner.start_tls(ssl_context, server_hostname=server_hostname, timeout=t), timeout))
+
+    def close(self):
         self._inner.close()
+
+    def get_extra_info(self, info):
+        return self._inner.get_extra_info(info)
+
+
+# ---------- what an answer may be compressed with ----------
+
+# Labels some servers send although nothing is compressed.
+_NOT_COMPRESSED = {"", "identity", "none", "binary", "utf-8", "utf8"}
+MAX_GZIP_MEMBERS = 10_000
+
+
+def _is_gzip(response: httpx.Response) -> bool:
+    """True for exactly one layer of gzip, False for a plain answer; anything else raises UnsupportedEncoding."""
+    named = response.headers.get("content-encoding", "")
+    codings = [c for c in (part.strip().lower() for part in named.split(",")) if c not in _NOT_COMPRESSED]
+    if not codings:
+        return False
+    if codings in (["gzip"], ["x-gzip"]):
+        return True
+    raise UnsupportedEncoding(named)
+
+
+class _Gunzip:
+    """Gzip data, decoded piece by piece into at most max_bytes. Several members one after the other are
+    one text (RFC 1952); what follows the last member and is not another one is ignored, as gzip itself does."""
+
+    def __init__(self, max_bytes: int, too_large):
+        self._max, self._too_large = max_bytes, too_large
+        self._decoder = None
+        self._members = self._size = self._member_size = 0
+        self._ended = False
+        self.chunks: list[bytes] = []
+
+    def feed(self, data: bytes) -> None:
+        while data and not self._ended:
+            if self._decoder is None:
+                if self._members:
+                    data = data.lstrip(b"\0")
+                    if not data:
+                        return
+                if self._members >= MAX_GZIP_MEMBERS:
+                    raise UnsupportedEncoding(f"gzip in more than {MAX_GZIP_MEMBERS} parts")
+                self._decoder, self._member_size = zlib.decompressobj(zlib.MAX_WBITS | 16), 0
+                self._members += 1
+            try:
+                piece = self._decoder.decompress(data, self._max - self._size + 1)
+            except zlib.error as exc:
+                if self._is_trailing_garbage():
+                    self._ended = True
+                    return
+                raise httpx.DecodingError(f"broken gzip data: {exc}") from exc
+            self._size += len(piece)
+            self._member_size += len(piece)
+            if self._size > self._max:
+                raise self._too_large()
+            self.chunks.append(piece)
+            if self._decoder.eof:
+                data, self._decoder = self._decoder.unused_data, None
+            else:
+                data = self._decoder.unconsumed_tail
+
+    def _is_trailing_garbage(self) -> bool:
+        return self._members > 1 and self._member_size == 0
+
+    def finish(self) -> bytes:
+        if self._decoder is not None and not self._ended and not self._is_trailing_garbage():
+            raise httpx.RemoteProtocolError("the compressed answer ended before it was complete")
+        return b"".join(self.chunks)
 
 
 GAVE_UP_NOTE = "（永久失敗：已重試 {n} 次）"
@@ -165,7 +364,7 @@ def public_addresses(resolver, host: str, port: int) -> list[str]:
         raw = str(info[4][0])
         ip = ipaddress.ip_address(raw.split("%")[0])
         if not ip.is_global or ip.is_multicast:
-            raise UnsafeAddress(f"{host} resolves to non-public address {ip}; not contacted")
+            raise UnsafeAddress(f"{host} resolves to a non-public address; not contacted")
         if raw not in found:
             found.append(raw)
     return found
@@ -195,10 +394,13 @@ class PinnedBackend(httpcore.SyncBackend):
         last: Exception | None = None
         for ip in addresses:
             try:
-                return self._inner.connect_tcp(ip, port, timeout=timeout, local_address=local_address,
-                                               socket_options=socket_options)
+                stream = _within_deadline(
+                    lambda t, ip=ip: self._inner.connect_tcp(ip, port, timeout=t, local_address=local_address,
+                                                             socket_options=socket_options), timeout)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 last = exc  # try the next vetted address
+            else:
+                return _DeadlineStream(stream) if isinstance(stream, httpcore.NetworkStream) else stream
         raise last
 
 
@@ -225,8 +427,12 @@ def make_pinned_client(timeout: float, resolver, backend: httpcore.SyncBackend |
 
 # ---------- polite HTTP ----------
 
+MAX_URL_CHARS = 8000            # what common servers take; longer addresses are not requested
+_HOST_NAME = re.compile(r"(?:[a-z0-9_-]{1,63}\.)*[a-z0-9_-]{1,63}\.*|[0-9a-f:.]*:[0-9a-f:.]*")
+
+
 class PoliteFetcher:
-    """httpx wrapper: User-Agent, robots.txt, per-site interval, size limit, manual redirects."""
+    """httpx wrapper: User-Agent, robots.txt, per-site interval, size and time limit, manual redirects."""
 
     def __init__(self, settings: ExtractSettings, client: httpx.Client | None = None,
                  clock=time.monotonic, sleep=time.sleep, resolver=socket.getaddrinfo):
@@ -248,56 +454,105 @@ class PoliteFetcher:
             gap = self.settings.min_interval_seconds - (self.clock() - last)
             if gap > 0:
                 self.sleep(gap)
+                deadline = _DEADLINE.get()
+                if deadline is not None:        # our own pause is not the server's time
+                    deadline.extend(gap)
         self._last_request[host] = self.clock()
 
-    def check_address(self, url: str) -> None:
+    def vet(self, url: str) -> httpx.URL:
+        """The address as httpx will request it, or why it must not be requested: UnsafeAddress (not http/https, no
+        host), CredentialsInUrl, MalformedUrl, RestrictedSite.
+
+        urllib reads an address for the rules (robots.txt, restricted list), httpx for the connection. Where the
+        two could see different hosts the address is refused, and the list is checked against the host that httpx
+        contacts ("gii。tw" with an ideographic dot is gii.tw)."""
+        if len(url) > MAX_URL_CHARS:
+            raise MalformedUrl(f"address longer than {MAX_URL_CHARS} characters")
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname
+        except ValueError:
+            raise MalformedUrl("not a valid address") from None
+        if parts.scheme not in ("http", "https"):
+            raise UnsafeAddress(f"scheme '{parts.scheme}' not allowed")
+        if "@" in parts.netloc:
+            raise CredentialsInUrl(url)
+        if not host:
+            raise UnsafeAddress("URL has no host")
+        try:
+            port, target = parts.port, httpx.URL(url)
+            contacted = target.raw_host.decode("ascii")
+            expected = host if host.isascii() else httpx.URL(scheme="http", host=host).raw_host.decode("ascii")
+        except (ValueError, httpx.InvalidURL):      # the text of the error may repeat a part of the address
+            raise MalformedUrl("not a valid address (host name, port or characters)") from None
+        default = 443 if parts.scheme == "https" else 80
+        if contacted != expected or not _HOST_NAME.fullmatch(contacted) or (port or default) != (target.port or default):
+            raise MalformedUrl("not a valid host name")
+        if self.settings.is_restricted(contacted):
+            raise RestrictedSite(contacted.rstrip(".").removeprefix("www."))
+        return target
+
+    def check_address(self, target: httpx.URL) -> None:
         """SSRF guard, run before every request (pages, redirects, robots.txt).
 
-        Only http/https; every address the host resolves to must be public.
+        Every address the host resolves to must be public (vet() has let only http/https pass).
         Search results and redirects come from the internet, and this runs on a
         server, so a link must never reach localhost, the LAN or cloud metadata.
         This is the early check (clear reason, no request); the connection itself is
         pinned to a freshly vetted IP by PinnedBackend, which closes the DNS rebinding gap.
         """
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            raise UnsafeAddress(f"scheme '{parts.scheme}' not allowed")
-        host = parts.hostname
-        if not host:
-            raise UnsafeAddress("URL has no host")
-        port = parts.port or (443 if parts.scheme == "https" else 80)
+        host = target.raw_host.decode("ascii")
         try:
-            public_addresses(self.resolver, host, port)
-        except socket.gaierror as exc:
+            public_addresses(self.resolver, host, target.port or (443 if target.scheme == "https" else 80))
+        except (socket.gaierror, UnicodeError) as exc:
             raise httpx.ConnectError(f"DNS lookup failed for {host}: {exc}") from exc
 
     def _send(self, url: str) -> httpx.Response:
-        """One GET (no redirects), streamed so large files can be refused early."""
-        self.check_address(url)
-        self._wait_turn(_host(url))
+        """One GET (no redirects), streamed so large files can be refused early. The only way out of this class:
+        every rule about an address is checked here, for pages, files, redirects and robots.txt alike."""
+        target = self.vet(url)
+        deadline = _DEADLINE.get()
+        if deadline is not None:
+            deadline.check()
+        self.check_address(target)
+        self._wait_turn(target.raw_host.decode("ascii").rstrip(".").removeprefix("www."))
         request = self.client.build_request(
-            "GET", url, headers={"User-Agent": self.settings.user_agent, "Accept": ACCEPT},
-            timeout=self.settings.timeout_seconds)
-        return self.client.send(request, stream=True, follow_redirects=False)
+            "GET", target, timeout=self.settings.timeout_seconds,
+            headers={"User-Agent": self.settings.user_agent, "Accept": ACCEPT, "Accept-Encoding": "gzip"})
+        try:
+            response = self.client.send(request, stream=True, follow_redirects=False)
+        except httpx.RemoteProtocolError as exc:
+            if "location header" in str(exc):       # httpx reads the redirect target although it does not follow it
+                raise MalformedUrl("redirect to an address that is not valid") from None
+            raise
+        if deadline is not None and deadline.left() <= 0:
+            response.close()
+            deadline.check()
+        return response
 
     def _read(self, response: httpx.Response) -> bytes:
-        declared = response.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > self.max_bytes:
-            raise DownloadTooLarge(f"file too large ({int(declared) / 1048576:.1f} MB > "
-                                   f"{self.settings.max_download_mb:g} MB), not downloaded")
-        stop_at = self.clock() + self.settings.max_download_seconds
+        """The whole body, decoded. Both what arrives and what it expands to stay under max_download_mb, and the
+        time is checked for every piece that arrives (a compressed answer can stay empty as long as it likes)."""
+        def too_large() -> DownloadTooLarge:
+            return DownloadTooLarge(f"file larger than {self.settings.max_download_mb:g} MB, download stopped")
 
-        def check_time() -> None:
-            if self.clock() > stop_at:
-                raise DownloadTooSlow(self.settings.max_download_seconds)
-        response.stream = _TimedStream(response.stream, check_time)
+        gunzip = _Gunzip(self.max_bytes, too_large) if _is_gzip(response) else None
+        declared = response.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit() and int(declared[:20]) > self.max_bytes:
+            raise DownloadTooLarge(f"file too large ({int(declared[:20]) / 1048576:.1f} MB > "
+                                   f"{self.settings.max_download_mb:g} MB), not downloaded")
+        deadline = _DEADLINE.get() or _Deadline(self.settings.max_download_seconds, self.clock)
         chunks, size = [], 0
-        for chunk in response.iter_bytes():
-            size += len(chunk)
+        for piece in response.stream:           # the bytes of the wire: httpx would undo any number of compressions
+            deadline.check()
+            size += len(piece)
             if size > self.max_bytes:
-                raise DownloadTooLarge(f"file larger than {self.settings.max_download_mb:g} MB, download stopped")
-            chunks.append(chunk)
-        return b"".join(chunks)
+                raise too_large()
+            if gunzip is None:
+                chunks.append(piece)
+            else:
+                gunzip.feed(piece)
+        return b"".join(chunks) if gunzip is None else gunzip.finish()
 
     def robots_check(self, url: str) -> str | None:
         """None if allowed; otherwise why it is blocked. Network errors propagate."""
@@ -315,10 +570,13 @@ class PoliteFetcher:
     def _load_robots(self, origin: str) -> RobotFileParser | str:
         url = origin + "/robots.txt"
         for _ in range(MAX_REDIRECTS + 1):
-            response = self._send(url)
+            try:
+                response = self._send(url)
+            except RestrictedSite as exc:       # only a redirect can lead there: fetch() has checked the site itself
+                return f"robots.txt redirects to a restricted site ({exc.host}); treated as disallow all"
             try:
                 if response.is_redirect and response.headers.get("location"):
-                    url = urljoin(url, response.headers["location"])
+                    url = _redirect_target(url, response)
                     continue
                 if response.status_code >= 500:
                     return (f"robots.txt returned HTTP {response.status_code}; "
@@ -334,12 +592,21 @@ class PoliteFetcher:
         return "robots.txt redirected too many times; treated as disallow all"
 
     def fetch(self, url: str) -> tuple[Outcome | None, bytes, str, str]:
-        """Return (outcome if stopped early, body, final URL, content-type header)."""
+        """Return (outcome if stopped early, body, final URL, content-type header).
+
+        All of it together (redirects, robots.txt) may take max_download_seconds; then DownloadTooSlow."""
+        token = _DEADLINE.set(_Deadline(self.settings.max_download_seconds, self.clock))
+        try:
+            return self._fetch(url)
+        finally:
+            _DEADLINE.reset(token)
+
+    def _fetch(self, url: str) -> tuple[Outcome | None, bytes, str, str]:
         for _ in range(MAX_REDIRECTS + 1):
-            host = _host(url)
-            if self.settings.is_restricted(host):
-                return Outcome(EXTRACT_RESTRICTED, f"restricted site ({host}): link and snippet only",
-                               final_url=url), b"", url, ""
+            try:
+                self.vet(url)
+            except RestrictedSite as exc:
+                return Outcome(EXTRACT_RESTRICTED, str(exc), final_url=url), b"", url, ""
             blocked = self.robots_check(url)
             if blocked:
                 return Outcome(EXTRACT_BLOCKED, blocked, final_url=url), b"", url, ""
@@ -347,7 +614,7 @@ class PoliteFetcher:
             try:
                 code = response.status_code
                 if response.is_redirect and response.headers.get("location"):
-                    url = urljoin(url, response.headers["location"])
+                    url = _redirect_target(url, response)
                     continue
                 if code in (401, 402):
                     return Outcome(EXTRACT_RESTRICTED, f"HTTP {code} (login or payment required)",
@@ -363,11 +630,18 @@ class PoliteFetcher:
         return Outcome(EXTRACT_FAILED, f"more than {MAX_REDIRECTS} redirects", final_url=url), b"", url, ""
 
 
+def _redirect_target(url: str, response: httpx.Response) -> str:
+    try:
+        return urljoin(url, response.headers["location"])
+    except ValueError:
+        raise MalformedUrl("redirect to an address that is not valid") from None
+
+
 # ---------- parsing ----------
 
 def _clean(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\x00", "")
-    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"(?<![ \t])[ \t]++\n", "\n", text)       # starts at the first space of a run only: linear
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -384,7 +658,96 @@ def _to_date(value) -> date | None:
         return None
 
 
+# ---------- is a page safe to parse ----------
+#
+# The HTML parser compares every attribute of a tag with all the others, so one tag with 40,000 attributes costs
+# seconds and a tag of 2 MB minutes, inside C code that cannot be stopped. page_problem() finds such tags first, in
+# time that grows with the length of the page only. It reads tags the way the parser does, for both tokenizers the
+# parser library has had (2.11 and older; 2.14 and newer, which follows HTML5), and it looks at every "<letter"
+# wherever it stands: what is a comment, a script or a quoted value for one reader can be a tag for the other.
+
+MAX_PARSE_HTML_BYTES = 5 * 1024 * 1024      # of a page; the rest is not read (and the activity row says so)
+MAX_PARSE_HTML_SECONDS = 60                 # for a page that is read in its own process
+MAX_TAG_MARKUP_CHARS = 64 * 1024            # one tag without its quoted values (an inline image is a long value)
+MAX_ATTRIBUTE_WORK = 50_000_000             # attributes of a tag x different ones, summed over the page: below 1 s
+_LARGE_PAGE_CHARS = 1024 * 1024             # a page with more text or more tags than this gets its own process
+_LARGE_PAGE_TAGS = 10_000
+
+_WS = r"[ \t\n\r\f]"
+_TAG_START = r"</?[A-Za-z_:.]"
+_VALUE = (rf"(?:{_WS}*+=(?:{_WS}*+(?:\"[^\"]*+\"|'[^']*+'|[^ \t\n\r\f>\"'][^ \t\n\r\f>]*+))?+)?+")
+_NAME_HTML5 = r"=[^ \t\n\r\f/>=]*+|[^ \t\n\r\f/>=]++"
+_NAME_OLD = r"[A-Za-z_:.][A-Za-z0-9_:.-]*+"
+_NOT_A_NAME_OLD = r"[^ \t\n\r\f>]++"                        # the older one skips to the next space
+# For each tokenizer: one attribute (its name is group 1) and a whole tag (what follows its name is group 1).
+_TOKENIZERS = [
+    (re.compile(rf"({_NAME_HTML5}){_VALUE}"),
+     re.compile(rf"{_TAG_START}[^ \t\n\r\f/>]*+((?:[ \t\n\r\f/]++|(?:{_NAME_HTML5}){_VALUE})*+)")),
+    (re.compile(rf"({_NAME_OLD}){_VALUE}|{_NOT_A_NAME_OLD}"),
+     re.compile(rf"{_TAG_START}[A-Za-z0-9_:.-]*+((?:{_WS}++|{_NAME_OLD}{_VALUE}|{_NOT_A_NAME_OLD})*+)")),
+]
+_ANY_TAG = re.compile(_TAG_START)
+_QUOTED = re.compile(r"=[ \t\n\r\f]*+(?:\"[^\"]*+\"|'[^']*+')")
+_SHORT_TAG_CHARS = 200                      # cannot hold enough attributes to matter
+
+
+def page_problem(text: str) -> str | None:
+    """Why this HTML must not be given to a parser, or None. Takes linear time."""
+    work = 50 * len(text) + 5_000_000       # tags inside quoted values are read again: allowed, but not without end
+    cost = 0
+    for start in _ANY_TAG.finditer(text):
+        for attribute, whole_tag in _TOKENIZERS:
+            begin, end = whole_tag.match(text, start.start()).span(1)
+            length = end - begin
+            work -= length
+            if work < 0:
+                return "tags inside tags without end"
+            if length <= _SHORT_TAG_CHARS:
+                continue
+            inside = text[begin:end]
+            if length > MAX_TAG_MARKUP_CHARS:
+                quoted = sum(m.end() - m.start() for m in _QUOTED.finditer(inside))
+                if length - quoted > MAX_TAG_MARKUP_CHARS:
+                    return f"a tag longer than {MAX_TAG_MARKUP_CHARS // 1024} KB"
+            names = [m.group(1) for m in attribute.finditer(inside)]
+            cost += len(names) * len(set(names))
+            if cost > MAX_ATTRIBUTE_WORK:
+                return "tags with an absurd number of attributes"
+    return None
+
+
+# Characters that are not allowed in HTML. The text library drops them before it parses, so they go before the check.
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _page_to_parse(body: bytes) -> tuple[bytes, bool]:
+    """(the page as UTF-8 exactly as the text library will parse it, whether it was cut). Raises PageRefused.
+
+    The library unpacks and decodes what it is given by itself, so that is done here first, with its own function:
+    otherwise a compressed or UTF-16 page would pass the check unseen. The result is bytes, never str: htmldate
+    takes a str that looks like an address for a page to download."""
+    from trafilatura.utils import decode_file
+
+    text = _CONTROL_CHARACTERS.sub("", decode_file(_first_part(body, MAX_PARSE_HTML_BYTES)))
+    page = text.encode("utf-8", errors="replace")
+    data = _first_part(page, MAX_PARSE_HTML_BYTES)
+    cut = len(body) > MAX_PARSE_HTML_BYTES or len(data) < len(page)
+    text = data.decode("utf-8", errors="replace")
+    if decode_file(data) != text:
+        raise PageRefused("compressed data inside compressed data")
+    problem = page_problem(text)
+    if problem:
+        raise PageRefused(problem)
+    return data, cut
+
+
 def parse_html(body: bytes, url: str, today: date) -> Outcome:
+    """The text, publisher, date and title of a page. Raises PageRefused for a page that is not safe to parse."""
+    data, cut = _page_to_parse(body)
+    return _parse_checked_html(data, url, today, cut)
+
+
+def _parse_checked_html(body: bytes, url: str, today: date, cut: bool) -> Outcome:
     import trafilatura
     from htmldate import find_date
 
@@ -405,8 +768,60 @@ def parse_html(body: bytes, url: str, today: date) -> Outcome:
             published = None
         source = "htmldate extensive search" if published else None
     return Outcome(EXTRACT_OK, text=text, published_at=published, date_source=source,
+                   reason=f"only the first {MAX_PARSE_HTML_BYTES / 1048576:g} MB of the page were read" if cut else "",
                    publisher=(doc.sitename if doc and doc.sitename else None) or _host(url),
                    title=(doc.title if doc else None) or None, final_url=url, content_type="html")
+
+
+def _html_child(conn, body: bytes, url: str, today: date, cut: bool, max_memory_bytes: int = 0) -> None:
+    """Runs in a child process: the text library needs minutes for some pages with many small elements."""
+    try:
+        _apply_memory_limit(max_memory_bytes)
+        conn.send(("ok", _parse_checked_html(body, url, today, cut)))
+    except MemoryError:
+        conn.send(("memory", ""))
+    except Exception as exc:  # noqa: BLE001 - reported back to the parent as a failure reason
+        conn.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        conn.close()
+
+
+def parse_html_limited(body: bytes, url: str, today: date, settings: ExtractSettings) -> Outcome:
+    """parse_html with a time limit. A page of normal size is read here; a large one in a separate process that is
+    stopped after MAX_PARSE_HTML_SECONDS. Raises PageRefused."""
+    data, cut = _page_to_parse(body)
+    if len(data) <= _LARGE_PAGE_CHARS and data.count(b"<") <= _LARGE_PAGE_TAGS:
+        return _parse_checked_html(data, url, today, cut)
+    kind, value = _run_child(_html_child, (data, url, today, cut, int(settings.pdf_max_memory_mb * 1024 * 1024)),
+                             MAX_PARSE_HTML_SECONDS)
+    if kind == "ok":
+        return value
+    raise PageRefused({"timeout": f"reading it took longer than {MAX_PARSE_HTML_SECONDS:g}s, stopped",
+                       "memory": "reading it needs too much memory",
+                       "died": f"the reader stopped unexpectedly (exit code {value}), possibly out of memory",
+                       }.get(kind, value))
+
+
+def _run_child(job, args: tuple, seconds: float) -> tuple[str, object]:
+    """job(connection, *args) in a child process that is stopped after `seconds`. Returns what it sent, as
+    (kind, value), or ("timeout", None) or ("died", exit code)."""
+    ctx = multiprocessing.get_context("spawn")
+    receiver, sender = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=job, daemon=True, args=(sender, *args))
+    proc.start()
+    sender.close()
+    try:
+        if not receiver.poll(seconds):
+            return "timeout", None
+        return receiver.recv()
+    except (EOFError, OSError):
+        proc.join(5)
+        return "died", proc.exitcode
+    finally:
+        receiver.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
 
 
 # pypdf 7 Configuration fields that cap how large one stream may grow when decoded.
@@ -499,35 +914,18 @@ def _pdf_worker(conn, body: bytes, url: str, max_pages: int, max_stream_bytes: i
 
 def parse_pdf_isolated(body: bytes, url: str, settings: ExtractSettings) -> Outcome:
     """parse_pdf in a separate process with a time limit. Never raises."""
-    ctx = multiprocessing.get_context("spawn")
-    receiver, sender = ctx.Pipe(duplex=False)
     max_stream = int(settings.pdf_max_decompressed_mb * 1024 * 1024)
     max_memory = int(settings.pdf_max_memory_mb * 1024 * 1024)
-    proc = ctx.Process(target=_pdf_worker, daemon=True,
-                       args=(sender, body, url, settings.max_pdf_pages, max_stream, max_memory))
-    proc.start()
-    sender.close()
-    try:
-        if not receiver.poll(settings.pdf_parse_timeout_seconds):
-            return Outcome(EXTRACT_FAILED, f"PDF parsing took longer than "
-                                           f"{settings.pdf_parse_timeout_seconds:g}s, stopped",
-                           final_url=url, content_type="pdf")
-        kind, value = receiver.recv()
-    except (EOFError, OSError):
-        proc.join(5)
-        return Outcome(EXTRACT_FAILED, f"PDF parser stopped unexpectedly (exit code {proc.exitcode}); "
-                                       "possibly out of memory", final_url=url, content_type="pdf")
-    finally:
-        receiver.close()
-        if proc.is_alive():
-            proc.kill()
-        proc.join(5)
-    if kind == "memory":
-        return Outcome(EXTRACT_FAILED, f"PDF 超過記憶體上限（{settings.pdf_max_memory_mb:g} MB）",
-                       final_url=url, content_type="pdf")
-    if kind == "error":
-        return Outcome(EXTRACT_FAILED, f"PDF: {value}", final_url=url, content_type="pdf")
-    return value
+    kind, value = _run_child(_pdf_worker, (body, url, settings.max_pdf_pages, max_stream, max_memory),
+                             settings.pdf_parse_timeout_seconds)
+    if kind == "ok":
+        return value
+    reason = {
+        "timeout": f"PDF parsing took longer than {settings.pdf_parse_timeout_seconds:g}s, stopped",
+        "died": f"PDF parser stopped unexpectedly (exit code {value}); possibly out of memory",
+        "memory": f"PDF 超過記憶體上限（{settings.pdf_max_memory_mb:g} MB）",
+    }.get(kind, f"PDF: {value}")
+    return Outcome(EXTRACT_FAILED, reason, final_url=url, content_type="pdf")
 
 
 # ---------- links to the full report, and forms (full report B) ----------
@@ -542,6 +940,7 @@ MAX_FORM_CTA = 5
 MAX_SCAN_HTML_BYTES = 2 * 1024 * 1024
 MAX_SCAN_ELEMENTS = 20000
 MAX_SCAN_TEXT_CHARS = 2_000_000
+MAX_FORM_VISITS = 300_000           # elements passed while the fields of all forms are looked for
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.IGNORECASE)
 _NOT_FILLED_IN = ("hidden", "submit", "button", "image", "reset")      # input types a person does not fill in
 
@@ -562,25 +961,38 @@ def _decode_html(body: bytes) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+def _text_to_parse(body: bytes) -> str:
+    """The first part of a page as _html_tree gives it to the parser."""
+    return _decode_html(_scan_part(body)).replace("\x00", "").replace("\x0c", " ")
+
+
 def _html_tree(body: bytes):
     """The parsed page, or None when there is nothing to parse. Comments are dropped; broken markup is repaired
-    by the parser. Raises only what lxml raises (the two callers catch everything)."""
+    by the parser. Raises PageRefused and what lxml raises (the two callers catch everything)."""
     from lxml import etree
 
-    text = _decode_html(body).replace("\x00", "")
+    text = _text_to_parse(body)
     if not text.strip():
         return None
+    problem = page_problem(text)
+    if problem:
+        raise PageRefused(problem)
     parser = etree.HTMLParser(recover=True, remove_comments=True, remove_pis=True, no_network=True,
                               encoding="utf-8")
     return etree.fromstring(text.encode("utf-8", errors="replace"), parser)
 
 
 def _scan_part(body: bytes) -> bytes:
-    """The first MAX_SCAN_HTML_BYTES of a page (all of a normal page). The cut never ends inside a UTF-8
-    character, so a long UTF-8 page still decodes as UTF-8."""
-    if len(body) <= MAX_SCAN_HTML_BYTES:
+    """The first MAX_SCAN_HTML_BYTES of a page (all of a normal page)."""
+    return _first_part(body, MAX_SCAN_HTML_BYTES)
+
+
+def _first_part(body: bytes, limit: int) -> bytes:
+    """At most the first `limit` bytes. The cut never ends inside a UTF-8 character, so a long UTF-8 page still
+    decodes as UTF-8."""
+    if len(body) <= limit:
         return body
-    cut = body[:MAX_SCAN_HTML_BYTES]
+    cut = body[:limit]
     for back in (1, 2, 3):                  # a character cut in two has its first byte among the last three
         byte = cut[-back]
         if byte >= 0xC0:                    # first byte of a character of 2, 3 or 4 bytes
@@ -592,8 +1004,9 @@ def _scan_part(body: bytes) -> bytes:
 
 
 class _TextBudget:
-    """Counts the visible text read during one scan. Elements can be nested, so the texts of many elements can
-    add up to far more than the page itself: once MAX_SCAN_TEXT_CHARS were read the scan stops (`spent`)."""
+    """Counts the visible text read and the elements visited during one scan. Elements can be nested, so the texts
+    of many elements can add up to far more than the page itself: once MAX_SCAN_TEXT_CHARS were read (an element
+    without text counts as one) the scan stops, also in the middle of an element (`spent`)."""
 
     def __init__(self) -> None:
         self.read = 0
@@ -604,8 +1017,20 @@ class _TextBudget:
 
     def text_of(self, element) -> str:
         """The text of an element as one line (scripts and styles inside it left out)."""
-        parts = element.xpath(".//text()[not(ancestor::script or ancestor::style)]")
-        self.read += sum(len(part) for part in parts) + 1
+        from lxml import etree
+
+        parts: list[str] = []
+        walker = etree.iterwalk(element, events=("start", "end"))
+        for event, node in walker:
+            if event == "start" and node.tag in ("script", "style"):
+                walker.skip_subtree()
+                continue
+            part = node.text if event == "start" else node.tail if node is not element else None
+            self.read += 1 + len(part or "")
+            if part:
+                parts.append(part)
+            if self.spent:
+                break
         return _one_line("".join(parts))
 
 
@@ -679,7 +1104,7 @@ def find_report_links(body: bytes, base_url: str, settings: FullReportSettings) 
     The work is bounded whatever the page holds: only the first MAX_SCAN_HTML_BYTES are read, at most
     MAX_SCAN_ELEMENTS links are looked at, and the scan stops once nothing more can be added."""
     try:
-        tree = _html_tree(_scan_part(body))
+        tree = _html_tree(body)
         anchors = iter(()) if tree is None else islice(_content_links(tree), MAX_SCAN_ELEMENTS)
     except Exception:  # noqa: BLE001 - a page that cannot be parsed has no links
         return []
@@ -749,6 +1174,19 @@ def detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
         return None
 
 
+def html_page_problem(body: bytes) -> str | None:
+    """Why find_report_links and detect_form will not look at this page, or None."""
+    return page_problem(_text_to_parse(body))
+
+
+def _visited(root, tags: tuple[str, ...], visits):
+    """The elements of root with one of these tags. Every element passed on the way uses up one of `visits`, also
+    when it is passed again for another form around it."""
+    for element, _ in zip(root.iter(), visits):
+        if element.tag in tags:
+            yield element
+
+
 def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
     body = _scan_part(body)
     low = _decode_html(body).lower()
@@ -759,12 +1197,14 @@ def _detect_form(body: bytes, settings: FullReportSettings) -> dict | None:
     if tree is not None:
         # every loop below stops at its cap and looks at MAX_SCAN_ELEMENTS elements at most (all loops together)
         looked_at = 0
+        visits = iter(range(MAX_FORM_VISITS))
         seen_fields: set[str] = set()
         for form in tree.iter("form"):
             looked_at += 1
             if looked_at > MAX_SCAN_ELEMENTS or (len(fields) >= MAX_FORM_FIELDS and "form" in signals):
                 break
-            inputs = list(islice(form.iter("input", "select", "textarea"), MAX_SCAN_ELEMENTS - looked_at + 1))
+            inputs = list(islice(_visited(form, ("input", "select", "textarea"), visits),
+                                 MAX_SCAN_ELEMENTS - looked_at + 1))
             looked_at += len(inputs)
             if _is_search_form(form, inputs) or not any(_is_email_input(i) for i in inputs):
                 continue
@@ -824,9 +1264,9 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date,
             if outcome.status != EXTRACT_OK:
                 return outcome
             if fullreport is not None:
-                outcome.report_links = [{"url": final_url, "text": "", "kind": "pdf"}]
+                outcome.report_links = [{"url": stored_url(url, final_url), "text": "", "kind": "pdf"}]
         elif kind == "html":
-            outcome = parse_html(body, final_url, today)
+            outcome = parse_html_limited(body, final_url, today, fetcher.settings)
             if fullreport is not None:
                 outcome.report_links = find_report_links(body, final_url, fullreport)
                 outcome.form = detect_form(body, fullreport)
@@ -838,6 +1278,10 @@ def extract_url(url: str, fetcher: PoliteFetcher, today: date,
                            final_url=final_url)
     except UnsafeAddress as exc:
         return Outcome(EXTRACT_BLOCKED, f"internal address: {exc}")
+    except CredentialsInUrl as exc:
+        return Outcome(EXTRACT_BLOCKED, str(exc))
+    except FetchRefused as exc:
+        return Outcome(EXTRACT_FAILED, str(exc))
     except httpx.TimeoutException as exc:
         return Outcome(EXTRACT_FAILED, f"timeout after {timeout_seconds_of(exc, fetcher.settings):g}s")
     except httpx.HTTPError as exc:
@@ -905,7 +1349,7 @@ def _save(engine, report_id: int, outcome: Outcome, *, retry: bool = False,
         r.extract_status = outcome.status
         r.extract_error = None if outcome.status == EXTRACT_OK else (reason or None)
         r.extracted_at = datetime.now(UTC)
-        r.final_url = outcome.final_url
+        r.final_url = stored_url(r.url, outcome.final_url) if outcome.final_url else None
         if outcome.status == EXTRACT_OK:
             r.extracted_text = outcome.text
         if outcome.report_links is not None:      # the page was read: what it offers replaces what was stored
@@ -955,9 +1399,9 @@ def run_extract(*, engine=None, settings: ExtractSettings | None = None,
             date_note = f" ({outcome.date_source})" if outcome.date_source else ""
             detail = (f"{outcome.status} | chars={chars} | type={outcome.content_type or '-'} | "
                       f"publisher={outcome.publisher or '-'} | published={published or 'unknown'}"
-                      f"{date_note} | report_id={report_id} | url={url}")
+                      f"{date_note} | report_id={report_id} | url={display_url(url)}")
             if outcome.final_url and outcome.final_url != url:
-                detail += f" | final_url={outcome.final_url}"
+                detail += f" | final_url={display_url(outcome.final_url)}"
             if is_retry:
                 detail += " | retry"
             if reason and outcome.status != EXTRACT_FAILED:

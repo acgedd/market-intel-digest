@@ -70,7 +70,7 @@ class ExtractSettings:
     pdf_parse_timeout_seconds: float = 60.0
     pdf_max_decompressed_mb: float = 50.0  # per compressed stream inside the PDF
     pdf_max_memory_mb: float = 1024.0      # address-space limit of the PDF child process (Linux only)
-    max_download_seconds: float = 120.0    # one answer as a whole (timeout_seconds is for each wait in between)
+    max_download_seconds: float = 120.0    # one fetch as a whole (timeout_seconds is for each wait in between)
 
     def is_restricted(self, domain: str) -> bool:
         return domain_matches(domain, self.restricted_domains)
