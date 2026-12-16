@@ -264,7 +264,7 @@ def test_fp27_the_text_of_a_pdf_is_cleaned_before_it_is_stored(engine, frs, pdf_
     data = pdf_bytes("odd-text")
     monkeypatch.setattr(fullreport, "parse_pdf_isolated", lambda body, url, settings: extract.Outcome(
         EXTRACT_OK, text=BAD_TEXT, final_url=url, content_type="pdf", pages=3))
-    first = add_report(engine, f"{SITE}/news/1", links=[link()])
+    first = add_report(engine, f"{SITE}/news/1", links=[link()], title="Industrial Ethernet report")
     s = run(engine, Web({PDF_URL: pdf(data)}), frs)         # must not raise
     r = get(engine, first)
     assert s.counts["free"] == 1 and r.report_access == "free" and r.pdf_sha256 == sha256(data)

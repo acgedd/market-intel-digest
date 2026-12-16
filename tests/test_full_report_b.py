@@ -8,6 +8,8 @@ columns and migrate, the PDF folder, the command line, the deploy bundle. The ot
     tests/test_full_report_b_api.py       has_pdf / summary_source, detail fields, GET /api/reports/{id}/pdf
     tests/test_full_report_b_outputs.py   export zip and newsletter labels
     tests/test_full_report_b_pipeline.py  the new pipeline step
+    tests/test_full_report_b_hardening.py bounded work on hostile pages and PDFs, text-aware cost estimate
+    tests/test_full_report_b_review.py    the rules added after the code and security reviews (marked [R] below)
     tests/full_report_b_support.py        builders shared by these files (not a test module)
 
 INTERFACE CONTRACT (what these tests check; the implementation follows it)
@@ -38,6 +40,7 @@ reports:
 - report_text     TEXT: the text of the whole PDF (never cut in the database, never returned by the API).
 - report_text_used_chars Integer: how many characters of report_text the saved summary was written from (set by the
   summary step; NULL when the summary was not written from the PDF).
+- report_retries Integer [R]: how often a failed report was tried again without --redo (NULL or 0: never).
 
 reports.report_access (exists since part A) is now written by the full-report step. report_curation is never written
 by it: a manual type or access always wins and stays (FP-26).
@@ -59,6 +62,17 @@ mir.settings.FULLREPORT_SETTINGS_PATH is <project>/config/fullreport.toml):
                 Eloqua = ["elqform", "eloqua"]
 - relevance_levels = ["高", "中"]
 - min_pdf_text_chars = 200
+[R] Newer keys; a file without them loads with these defaults:
+- max_pdf_text_chars = 3000000     a PDF with more text is not saved
+- max_retries = 2                  further tries of a failed report by later runs (0 = none)
+- max_reports_per_run = 40         for one run of the pipeline (the command line has its own --limit, default none)
+- min_title_match_words = 2        see "matches the report" in section 4
+- title_stop_words                 never compared (the, and, for, with, from, report, white, paper, whitepaper,
+                                   download, pdf, new, 報告, 白皮書 ...)
+- title_generic_words              count, but never alone (state, global, annual, market, technology ...)
+- other_document_words             a file whose name has one is another document (terms, privacy, brochure ...)
+Whole numbers of at least 1 (max_retries: 0); lists of strings, stored in lower case; else SettingsError.
+config/extract.toml: max_download_seconds = 120 (ExtractSettings; default when missing; a positive number).
 The fields have these names; dataclasses.replace(settings, max_connections_per_report=1) works. Missing file, a
 missing key, or a wrong type or value (max_connections_per_report not an integer of at least 1, link_words not a
 non-empty list of strings, a relevance level outside 高 / 中 / 低, min_pdf_text_chars below 1, a form_signals entry
@@ -86,6 +100,8 @@ find_report_links(body: bytes, base_url: str, settings: FullReportSettings) -> l
   kind "page";
 - URLs are made absolute against base_url; only http/https; fragment removed (the query string is kept); mailto:,
   javascript:, data: and links back to base_url itself are dropped; duplicates dropped (first wins);
+- [R] links inside <header>, <nav>, <footer> or an element with role banner, navigation or contentinfo are left out;
+  so are URLs with a user name or password;
 - "text" is the visible text of the link with runs of white space made one space, at most 120 characters;
 - order: all "pdf" before all "page", each in document order; at most 5 in total.
 
@@ -103,23 +119,38 @@ load_fullreport_settings(). When the report's own URL is a PDF, report_links is
 [{"url": <final url>, "text": "", "kind": "pdf"}]. Nothing else about the extract step changes (statuses, reasons,
 activity rows, extracted_text).
 
+[R] PoliteFetcher: one answer may take max_download_seconds as a whole, counted on the bytes as they arrive; then it
+is a timeout ("timeout after <N>s" in the extract step, 逾時（<N> 秒）in the full-report step). A host written with a
+trailing dot (gartner.com.) is the same host, for _host and for the restricted list.
+
 4. Full-report step (new module src/mir/fullreport.py)
 ------------------------------------------------------
 run_fullreport(*, engine=None, settings: FullReportSettings | None = None, fetcher: PoliteFetcher | None = None,
                ids: list[int] | None = None, limit: int | None = None, redo: bool = False,
                today=None, run_id: str | None = None, echo=None) -> FullReportSummary
 FullReportSummary (a dataclass; only run_id is required): run_id, counts (Counter keyed by the access value written),
-report_ids (handled, in order), saved (number of PDFs stored by this run).
+report_ids (handled, in order), saved (number of PDFs stored by this run), waiting [R] (selected reports the limit
+left for a later run).
 
 CLI: python -m mir fullreport [--ids 1,2] [--limit N] [--redo] (mir.__main__.COMMANDS["fullreport"] ==
 "mir.fullreport"; mir.fullreport.main(argv) starts with sys.stdout.reconfigure(encoding="utf-8"), calls
 run_fullreport(ids=[1, 2], limit=N, redo=True/False, ...) and returns an int).
 
 Selection: status is not excluded, relevance in relevance_levels, EFFECTIVE type (curation.effective_content_type) is
-full_report, source_type != "upload", and reports.report_access IS NULL (never tried). redo=True also takes reports
-whose auto access is not NULL (their old pdf_* / report_error / access_evidence are replaced; the old file is left on
-disk). A report of any other type or relevance is never downloaded, even with ids (FP-15). Reports are handled in id
-order; limit cuts the list.
+full_report, source_type != "upload", and reports.report_access IS NULL (never tried) or worth another try [R]:
+access failed, EVERY reason in report_error is 逾時, 連線失敗, HTTP 5xx or 寫入失敗, and report_retries < max_retries.
+Such a try adds 1 to report_retries; every other failure is final until redo. redo=True takes reports whatever their
+auto access is (their old pdf_* / report_error / access_evidence are replaced, report_retries starts again).
+A report of any other type or relevance is never downloaded, even with ids (FP-15).
+[R] Order: never tried reports without a summary, never tried reports with one, then the retries (least often tried
+first), each group in id order; with redo plain id order. limit cuts that list, so reports that keep failing can
+never use up a limited run.
+
+[R] A redo that saves a DIFFERENT PDF: a summary written from the old one (summary_basis report_pdf) is cleared as
+python -m mir.summarize --redo does (the PDF columns stay, report_text_used_chars NULL), with an activity row of step
+summarize_reset naming report_id=<id>; the next summary run writes it again. The old <sha256>.pdf is removed when no
+other report has that sha256 (fullreport.remove_unreferenced_pdf); a file that cannot be removed is an error row,
+never an exception. A file written for a result that could then not be stored is removed the same way.
 
 For each report, in this order:
 1. The report's own host is on the restricted list (ExtractSettings.is_restricted) or its extract result was
@@ -134,18 +165,31 @@ For each report, in this order:
    - kind "page": fetch; if the answer is itself a PDF -> check it. If HTML: find_report_links on it and only its "pdf"
      links are appended to the candidates (ONE level: a page found on a second page is never followed);
      detect_form on it is remembered (the form of the landing page counts as evidence).
+   - [R] a URL with a user name or password is never requested and is not a connection: 連結含帳號密碼 (the URL is
+     written without them). A file that a redirect to such a URL led to is not used either.
    Every request goes through PoliteFetcher.fetch (GET only, restricted list, robots.txt, SSRF guard, size limit,
    per-site interval, redirects). The module never sends POST/PUT, never fills in or submits a form (FP-05).
-4. Checking a downloaded PDF: parse_pdf_isolated (page limit, decompression limits, time limit; an encrypted or
-   broken file fails) and at least min_pdf_text_chars characters of text. A PDF that fails is NOT saved.
+4. Checking a downloaded PDF: it starts with %PDF- [R], parse_pdf_isolated (page limit, decompression limits, time
+   limit; an encrypted or broken file fails), between min_pdf_text_chars and max_pdf_text_chars [R] characters of
+   text, and it matches the report [R]. A PDF that fails is NOT saved; the next candidate is tried.
+   [R] Matches the report (mir.title_match.pdf_matches_title): the words of the report's title are looked for in the
+   link text, the file name of the URL, the title inside the PDF and the first 3,000 characters of its text. Words =
+   lower-cased runs of letters/digits of 3 or more characters, in Chinese every two characters in a row, without
+   title_stop_words. Enough: min_title_match_words different words, or half of them when the title has fewer than 4;
+   at least one of them is not a year and not in title_generic_words. A title with no usable word at all: accepted.
+   A title of nothing but general words and years (2025 Annual Report): all the general words must be in the link
+   text, the file name or the PDF's own title. A file name (or a link text that does not name the subject) with one
+   of other_document_words that is not in the title: not the report. A PDF at the report's own address (url or
+   final_url, or what that address leads to) is accepted without this check.
 5. First PDF that passes: written to pdf_path(sha256 of the bytes) (folder created if missing; written to a temporary
    name and renamed, no temporary file is left behind; if the file already exists it is not written again: FP-16),
    and the report gets pdf_url, pdf_sha256, pdf_bytes, pdf_pages, pdf_source="download", pdf_fetched_at, report_text,
    report_error=NULL, access free, evidence 下載成功：<pdf url>. Remaining candidates are not tried.
 6. No PDF saved -> exactly one of, in this priority:
-   - form_required: a form was detected (on the report's page or on a landing page) AND (the detection has a cta, or
-     it was found on a landing page reached through a candidate link). Evidence names the signals, the cta text when
-     there is one, and the URL of the page the form is on.
+   - form_required [R]: detect_form of the report's page or of a landing page has at least one entry in signals AND
+     one in cta. A landing page also counts when it has "form" in signals, no PDF link, and the text of the link to
+     it has one of link_words. A button alone, a tracker alone or a newsletter form alone never counts. Evidence
+     names the signals, the cta text when there is one, and the URL of the page the form is on.
    - paid: a candidate was refused as restricted site (evidence contains 「付費網站清單」) or HTTP 401/402 (evidence
      contains "HTTP 401" / "HTTP 402").
    - failed: at least one candidate was tried and failed. report_error = the reasons of the attempts joined with 「；」
@@ -160,9 +204,13 @@ For each report, in this order:
          internal address                 內部位址
          too little text                  沒有可讀文字
          write error                      寫入失敗
+         [R] too much text                文字過長
+         [R] another document             PDF 與報告不符
+         [R] user name in the URL         連結含帳號密碼
      Evidence: 取得失敗：<first reason>.
    - unknown: no candidate and no qualifying form. Evidence: 沒有找到下載連結.
-   For form_required, paid, unknown report_error is NULL.
+   [R] report_error lists the failed attempts for form_required and paid too (NULL when none failed; unknown has
+   none). Only for access failed is the activity row an error.
    (Not decided here: a "page" candidate that was read but offered no PDF link, with nothing else failing and no
    form. The tests accept failed or unknown for it.)
 7. One activity_log row per report, step "fullreport": reason contains report_id=<id> and access=<value>; error= the
@@ -183,6 +231,8 @@ costs US$0, count = reports handled, failed = how many ended failed. Its detail 
 Chinese labels (免費下載 N、需提供個人資料 N、需付費 N、取得失敗 N、未確認 N) and its params hold the same counts under
 the access values (free, form_required, paid, failed, unknown); its activity row has the reason code
 activity.pipeline_step.fullreport. Failed downloads do not make the step an error (the following steps still run).
+[R] One run handles at most max_reports_per_run reports (also with all pending, as the weekly schedule runs it); when
+that left some out, the detail says so (還有 N 篇等下次) and params has "waiting": N.
 Skipped with "沒有新報告" like the others. Existing tests that list the steps or count the step rows change
 accordingly.
 
@@ -200,6 +250,12 @@ sent; the report is summarized from the web page as before (basis full_text or s
 stays NULL, and reports.report_error = 預估費用 US$<x> 超過單份上限 US$<y>，沒有讀全文; an activity row of that run
 records it (its reason or error contains 沒有讀全文) (FP-21). The saved PDF and the access free stay.
 
+[R] Before each further AI call for a report read from its PDF (rewrite after a failed check, rewrite of reader
+reasons): what the report has cost so far + the estimate of one more read > max_cost_usd_per_report -> no call; the
+answer so far is kept, summary_check needs_review, summary_check_note ends with 超過單份費用上限，沒有重寫 (and
+reader_reason_flag says it for reasons); one activity row of step summarize_result with that text as its error. The
+quality check keeps the note while the problem is still there.
+
 Monthly cap (MonthlyBudgetExceeded): unchanged behaviour: the run stops, the report stays without a summary and is
 picked up later; nothing is labelled 全文 (FP-22).
 
@@ -216,7 +272,8 @@ summary_basis is report_pdf (its first report_text_used_chars characters when th
 summary_source for a report (helper in the backend, one place):
 - "report_pdf"  the saved summary has summary_basis == "report_pdf"                           -> shown as 全文
 - "web_intro"   EFFECTIVE type is full_report, it has a summary, and the basis is not report_pdf -> 僅網頁介紹
-- null          everything else (News, Short Article, no summary yet): shown exactly as before part B.
+- null          everything else (News, Short Article, no summary yet): shown exactly as before part B. Also every
+                report with source_type "upload" [R]: its summary comes from the uploaded file, never from a web page.
 
 API (GET /api/reports, GET /api/curation/reports items, GET /api/reports/{id}):
 - list items and detail: "has_pdf": bool (pdf_sha256 is set and is 64 lowercase hex characters; anything else counts
@@ -226,9 +283,11 @@ API (GET /api/reports, GET /api/curation/reports items, GET /api/reports/{id}):
   "report_text_used_chars".
 - report_text is NEVER in any response (like extracted_text); pdf_sha256 (the file name on the server) is not
   returned either.
-- number evidence of a report_pdf summary is looked up in report_text (of any other summary in the web text, as
-  before); the per-report cap on quoted source text (30 % and at most 2,000 characters) applies to it the same way,
-  the 30 % being of report_text.
+- number evidence of a report_pdf summary is looked up in the part of report_text the summary was written from [R]:
+  its first report_text_used_chars characters, or max_report_chars when that is NULL (of any other summary in the web
+  text, as before); the per-report cap on quoted source text (30 % and at most 2,000 characters) applies to it the
+  same way, the 30 % being of that part.
+- [R] access_evidence is null while the client's manual access differs from the automatic one.
 
 Export zip: no PDF and no report_text. metadata.csv 摘要依據 column: for an effective Full Report 全文 (report_pdf)
 or 僅網頁介紹; other types unchanged (全文 / 僅搜尋摘要). Each report's .md has the same word (僅網頁介紹 appears
@@ -244,10 +303,11 @@ GET /api/reports/{report_id}/pdf and GET /api/reports/{report_id}/pdf?download=1
   the SQLite limit or when it is not a whole number.
 - 404 {"code": "report.not_found"} when there is no such report (0 and negative numbers included, as on the detail
   route); 404 {"code": "report.pdf_not_found"} when the report
-  has no saved PDF, when pdf_sha256 is not 64 hex characters, or when the file is not on disk (the last case also
-  writes an activity row with status error whose reason contains report_id=<id>: it must not pass silently).
-- 200: body = the file; headers Content-Type: application/pdf, X-Content-Type-Options: nosniff,
-  Cache-Control: no-store,
+  has no saved PDF, when pdf_sha256 is not 64 hex characters, or when the file is not on disk, is larger than the
+  download limit or does not start with %PDF- [R] (these also write an activity row with status error whose reason
+  contains report_id=<id>: it must not pass silently).
+- 200: body = the file, sent in pieces and never read into memory as a whole [R]; headers Content-Length,
+  Content-Type: application/pdf, X-Content-Type-Options: nosniff, Cache-Control: no-store,
   Content-Disposition: inline; filename="report-<id>.pdf"; filename*=UTF-8''<percent-encoded title>.pdf
   (attachment instead of inline with download=1; any other value of download is 422).
   The title in filename* has path separators (/ and backslash), control characters and double quotes removed; empty
@@ -281,7 +341,8 @@ Detail page (ReportDetailPage):
 - data-testid="access-evidence": the access_evidence text, for an effective Full Report that has one.
 - data-testid="report-error": ALERT_WARN with 取得失敗：<report_error> / Could not get the full report: <report_error>
   when report_error is set; the original link stays visible on the page. No 全文 label in that case unless
-  summary_source says so.
+  summary_source says so. [R] With has_pdf it is the reason alone, without 取得失敗： / Could not get the full report:
+  (the PDF is there; the reason says why it was not read).
 Activity page: the new pipeline step has a label (activity.pipeline_step.fullreport: 完整報告 / Full reports) and the
 step fullreport / fullreport_run rows show like other steps (zh and en keys both exist; the i18n key parity test
 must pass).
@@ -321,7 +382,7 @@ from tests.test_curate_api import make_old_db, run_migrate, sqlite_url
 ROOT = Path(__file__).resolve().parents[1]
 NEW_REPORT_COLUMNS = {"report_links", "form_fields", "access_evidence", "report_error", "pdf_url", "pdf_sha256",
                       "pdf_bytes", "pdf_pages", "pdf_source", "pdf_fetched_at", "report_text",
-                      "report_text_used_chars"}
+                      "report_text_used_chars", "report_retries"}
 GOOD_SHA = "0123456789abcdef" * 4
 
 
@@ -533,6 +594,7 @@ def test_fp28_migrate_adds_the_columns_to_an_older_database(tmp_path):
         con.close()
     assert NEW_REPORT_COLUMNS <= columns and titles == ["Old report"]
     assert "reports.report_links" in out and "reports.pdf_sha256" in out      # the upgrade says what it added
+    assert "reports.report_retries" in out
     code, out = run_migrate(path)
     assert code == 0 and "不需要升級" in out
 
