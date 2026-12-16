@@ -16,14 +16,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from mir.coded import CodedError
-from mir.db import (ACCESS_UNKNOWN, BASIS_REPORT_PDF, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED,
-                    DECISION_UNDECIDED,
-                    DECISIONS, INTERNAL_LIBRARY, REPORT_ACCESS_VALUES, STATUS_EXCLUDED, CurationHistory,
-                    Report, ReportCuration, summary_is_from_saved_pdf)
+from mir.db import (ACCESS_FORM_REQUIRED, ACCESS_UNKNOWN, BASIS_REPORT_PDF, CONTENT_FULL_REPORT, CONTENT_TYPES,
+                    DECISION_ADOPTED, DECISION_REJECTED, DECISION_UNDECIDED, DECISIONS, INTERNAL_LIBRARY,
+                    REPORT_ACCESS_VALUES, REPORT_UPLOAD_PROCESSING, STATUS_EXCLUDED, CurationHistory, Report,
+                    ReportCuration, summary_is_from_saved_pdf, upload_in_progress)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
@@ -31,6 +31,8 @@ FIELD_LIBRARY = "library"
 FIELD_CATEGORY = "category"
 FIELD_CONTENT_TYPE = "content_type"          # full report A
 FIELD_REPORT_ACCESS = "report_access"
+FIELD_SKIP_DOWNLOAD = "skip_download"        # full report C: 不下載, yes or no; there is no automatic value
+SKIP_TRUE = "true"                           # ... as curation_history writes it (not marked = NULL)
 # what the client can classify, with the only values accepted
 ALLOWED_VALUES = {FIELD_LIBRARY: LIBRARIES, FIELD_CATEGORY: SHAREPOINT_SUBFOLDERS,
                   FIELD_CONTENT_TYPE: CONTENT_TYPES, FIELD_REPORT_ACCESS: REPORT_ACCESS_VALUES}
@@ -127,6 +129,44 @@ def summary_source(report: Report, row: ReportCuration | None) -> str | None:
     return None
 
 
+def skip_download(row: ReportCuration | None) -> bool:
+    """The client marked the report 不下載."""
+    return bool(row is not None and row.skip_download)
+
+
+def is_hidden(report: Report) -> bool:
+    """Not on the dashboard by default (stage 2 decision 5): excluded, a near duplicate, or 內容不足."""
+    return (report.status == STATUS_EXCLUDED or report.duplicate_of is not None
+            or bool(report.content_insufficient))
+
+
+def visible_condition():
+    """not is_hidden, as SQL."""
+    return and_(Report.status != STATUS_EXCLUDED, Report.duplicate_of.is_(None),
+                or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
+
+
+def download_pending(report: Report, row: ReportCuration | None) -> bool:
+    """待下載 (full report C): a Full Report that asks for personal data, and the client still has to get the PDF. Not
+    when there is a PDF already, one is being read, the client said 不下載 or 不採用, or the report is hidden."""
+    return (effective_access(report, row) == ACCESS_FORM_REQUIRED
+            and report.pdf_sha256 is None
+            and not upload_in_progress(report)
+            and not skip_download(row)
+            and (row is None or row.decision != DECISION_REJECTED)
+            and not is_hidden(report))
+
+
+def download_pending_condition():
+    """download_pending as SQL, for the filter and the count. Needs report_curation outer joined to reports."""
+    return and_(effective_access_column() == ACCESS_FORM_REQUIRED,
+                Report.pdf_sha256.is_(None),
+                func.coalesce(Report.report_upload_status, "") != REPORT_UPLOAD_PROCESSING,
+                func.coalesce(ReportCuration.skip_download, False).is_(False),
+                func.coalesce(ReportCuration.decision, "") != DECISION_REJECTED,
+                visible_condition())
+
+
 def full_report_first():
     """Sort key: effective Full Reports first (0), everything else after (1)."""
     return case((effective_column(FIELD_CONTENT_TYPE) == CONTENT_FULL_REPORT, 0), else_=1)
@@ -176,12 +216,16 @@ def set_decision(session: Session, report_id: int, decision: str, user: str, now
     return Result(report, row, (change,))
 
 
-def set_classification(session: Session, report_id: int, values: Mapping[str, str | None], user: str,
+def set_classification(session: Session, report_id: int, values: Mapping[str, str | bool | None], user: str,
                        now: datetime) -> Result:
     """Set or revert the client's classification. In `values` a string sets that field, None goes
     back to the automatic value, and a field that is absent stays as it is. A value equal to the
-    automatic one is still stored: the client confirmed it. reports is not touched."""
+    automatic one is still stored: the client confirmed it. skip_download is True or False. reports is not touched."""
     for field, value in values.items():
+        if field == FIELD_SKIP_DOWNLOAD:
+            if not isinstance(value, bool):
+                raise ValueError(f"{field} 只能是 true 或 false")
+            continue
         if field not in ALLOWED_VALUES or (value is not None and value not in ALLOWED_VALUES[field]):
             raise ValueError(f"分類欄位或值不在允許清單：{field}={value!r}")
     report, row = load(session, report_id)
@@ -192,6 +236,9 @@ def set_classification(session: Session, report_id: int, values: Mapping[str, st
         old = getattr(row, f"user_{field}") if row else None
         if old != values[field]:
             changes.append(FieldChange(field, old, values[field]))
+    if FIELD_SKIP_DOWNLOAD in values and values[FIELD_SKIP_DOWNLOAD] != skip_download(row):
+        marked = values[FIELD_SKIP_DOWNLOAD]
+        changes.append(FieldChange(FIELD_SKIP_DOWNLOAD, None if marked else SKIP_TRUE, SKIP_TRUE if marked else None))
     # an access only exists for a Full Report: judged on the type as it will be after this same request
     new_access = values.get(FIELD_REPORT_ACCESS)
     if new_access is not None:
@@ -207,7 +254,10 @@ def set_classification(session: Session, report_id: int, values: Mapping[str, st
         return Result(report, row, ())
     row = _row_for_change(session, report_id, row)
     for change in changes:
-        setattr(row, f"user_{change.field}", change.new)
+        if change.field == FIELD_SKIP_DOWNLOAD:
+            row.skip_download = change.new == SKIP_TRUE
+        else:
+            setattr(row, f"user_{change.field}", change.new)
     row.updated_at = now
     _record(session, report_id, changes, user, now)
     return Result(report, row, tuple(changes))
