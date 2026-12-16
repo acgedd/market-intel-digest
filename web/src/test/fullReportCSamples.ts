@@ -1,4 +1,5 @@
 import type { Curation, CurationListItem, ReportDetail } from "../lib/types";
+import { json, type FakeHandler } from "./fakeFetch";
 import { fpCuration, fpDetail, fpItem } from "./fullReportBSamples";
 
 /**
@@ -58,6 +59,18 @@ export function fgCuration(id: number, skip: boolean | undefined = false, access
   const state = { ...fpCuration(id, kind, access) } as unknown as Record<string, unknown>;
   if (skip !== undefined) state.skip_download = skip;
   return state as unknown as Curation;
+}
+
+/** A fake server that keeps the curation state of one report: a saved 不下載 is in every later GET, as on the real one. */
+export function curationServer(initial: Curation): { get: FakeHandler; put: FakeHandler } {
+  let state = initial;
+  return {
+    get: () => json(200, { curation: state, history: [] }),
+    put: (_url, init) => {
+      state = { ...state, ...(JSON.parse(String(init.body)) as Partial<Curation>) };
+      return json(200, { curation: state, changed: true, warnings: [] });
+    },
+  };
 }
 
 /**
