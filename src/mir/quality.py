@@ -41,7 +41,7 @@ from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
-from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
+from mir.summarize import (INTERNAL_LIBRARY, OUTPUT_SPECS, REPORT_CAP_NO_REWRITE_NOTE, SNIPPET_LABEL, VAGUE_PHRASES, ReaderScore, SummaryOutputV2,
                            SummaryOutputV3, check_format, check_numbers, competitor_aliases, competitor_for,
                            main_topic_id, report_pdf_text, saved_summary_input, select_key_numbers,
                            sharepoint_category, summary_subject_texts)
@@ -189,6 +189,16 @@ def _format_problems(r: Report) -> list[str]:
     return check_format(out, vague)
 
 
+def _kept_notes(r: Report, problems: list[str]) -> list[str]:
+    """What this check cannot find out again: the summary step could not afford a rewrite of a report read from a
+    long PDF. The note (and with it 需人工確認) stays while the problem it was about is still there: a number or
+    format problem, or the banned phrases that only reader_reason_flag knows of."""
+    if REPORT_CAP_NO_REWRITE_NOTE not in (r.summary_check_note or ""):
+        return []
+    still = problems or REPORT_CAP_NO_REWRITE_NOTE in (r.reader_reason_flag or "")
+    return [REPORT_CAP_NO_REWRITE_NOTE] if still else []
+
+
 def run_quality(config: KeywordConfig | None = None, settings: QualitySettings | None = None,
                 summarize_settings: SummarizeSettings | None = None, *, engine=None,
                 run_id: str | None = None, echo=None, only_ids: Collection[int] | None = None) -> QualitySummary:
@@ -217,6 +227,7 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
             if prepared and r.cited_numbers is not None:
                 source = f"{r.title or ''}\n{prepared[1]}"
                 problems = check_numbers(_stored_output(r), source) + _format_problems(r)
+                problems += _kept_notes(r, problems)
                 new_check = CHECK_NEEDS_REVIEW if problems else CHECK_OK
                 if new_check != r.summary_check:
                     s.rechecked.append((r.id, r.summary_check or "-", new_check))

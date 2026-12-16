@@ -68,6 +68,7 @@ from mir.settings import SummarizeSettings, load_summarize_settings
 STEP_CALL = "summarize"            # one row per AI call (written by llm.py)
 STEP_RESULT = "summarize_result"   # one row per report
 STEP_RUN = "summarize_run"         # one row per run
+STEP_RESET = "summarize_reset"     # one row per summary that was cleared so it is written again
 
 SNIPPET_LABEL = "【僅依搜尋摘要】"
 SNIPPET_BASIS_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
@@ -75,6 +76,7 @@ PDF_BASIS_LABEL = "完整報告 PDF 全文"
 PDF_NOT_READ = "沒有讀全文"          # end of the note in reports.report_error when the cost cap kept the PDF from the AI
 DATE_UNKNOWN_NOTE = "日期不明"
 MONTHLY_NO_REWRITE_NOTE = "已達本月 AI 花費上限，沒有重寫"
+REPORT_CAP_NO_REWRITE_NOTE = "超過單份費用上限，沒有重寫"     # a rewrite would send the text of a long PDF once more
 EVENT_ID_PREFIX = "EV"
 EVENT_CATEGORY = "Industry Event"
 READERS = ("業務", "研發", "PM", "主管")
@@ -772,8 +774,8 @@ def estimate_text_cost_usd(text: str, settings: SummarizeSettings) -> float:
     text. chars_per_token holds for English; a character that is not ASCII is about one token or more, so each
     is counted as OTHER_TOKENS_PER_CHAR tokens (never less than the plain formula gives it). Without this a long
     Chinese PDF would be estimated at a fraction of its cost and the cap would never stop it.
-    The amount is for ONE read of the text: a rewrite after a failed check sends the text again, so one report
-    can cost about twice the estimate (the cap of the whole run and the monthly cap still count every call)."""
+    The amount is for ONE read of the text. A rewrite sends the text again: before each one the estimate is added
+    to what the report has already cost, and above the cap the first answer is kept (REPORT_CAP_NO_REWRITE_NOTE)."""
     ascii_chars = len(text.encode("ascii", "ignore"))
     per_char = 1 / settings.chars_per_token
     tokens = ascii_chars * per_char + (len(text) - ascii_chars) * max(OTHER_TOKENS_PER_CHAR, per_char)
@@ -843,6 +845,7 @@ class SummaryRow:
     reason_flag: str | None = None      # v3: banned phrase still there after the rewrite
     used_chars: int | None = None       # basis report_pdf: characters of the PDF text that were sent
     pdf_note: str | None = None         # the saved PDF was not sent to the AI (cost cap): why
+    pdf_read_usd: float = 0.0           # basis report_pdf: the estimated cost of sending that text once
 
     def add(self, result: LLMResult) -> None:
         self.attempts += 1
@@ -1009,10 +1012,28 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             return out, check_numbers(out, source) + check_format(out, vague)
         return out, check_numbers(out, source)
 
+    def rewrite_too_costly(row: SummaryRow, r: Report) -> bool:
+        """True when one more read of this report's PDF would go over the cap of one report. The answer so far is
+        then kept, the note makes it 需人工確認, and an activity row says so (once per report)."""
+        if row.basis != BASIS_REPORT_PDF or row.cost_usd + row.pdf_read_usd <= settings.max_cost_usd_per_report:
+            return False
+        if REPORT_CAP_NO_REWRITE_NOTE not in row.problems:
+            row.problems = row.problems + [REPORT_CAP_NO_REWRITE_NOTE]
+            log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0,
+                         reason=(f"report_id={r.id} | basis={row.basis} | 已花 US${row.cost_usd:.4f}，再讀一次預估 "
+                                 f"US${row.pdf_read_usd:.4f}，單份上限 US${settings.max_cost_usd_per_report:g}"),
+                         error=REPORT_CAP_NO_REWRITE_NOTE, engine=engine)
+            echo(f"  [不重寫] #{r.id} {REPORT_CAP_NO_REWRITE_NOTE}")
+        return True
+
     def fix_reasons(row: SummaryRow, prompt: str, r: Report) -> None:
         """v3: banned phrase in a reader reason -> rewrite only those reasons once; still there -> flag."""
         hits = banned_hits(row.output, banned)
         if not hits:
+            return
+        if rewrite_too_costly(row, r):
+            row.reason_flag = f"{REPORT_CAP_NO_REWRITE_NOTE}；{format_hits(hits)}"
             return
         row.reasons_rewritten = True
         echo(f"  [重寫理由] #{r.id} 命中禁用句：{format_hits(hits)}")
@@ -1065,7 +1086,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                     row.pdf_note = pdf_not_read_note(estimate, settings.max_cost_usd_per_report)
                     echo(f"  [不讀全文] #{r.id} {row.pdf_note}")
                 else:
-                    prepared, row.used_chars = (BASIS_REPORT_PDF, sent), len(sent)
+                    prepared, row.used_chars, row.pdf_read_usd = (BASIS_REPORT_PDF, sent), len(sent), estimate
             prepared = prepared or report_input(r, settings.max_input_chars)
             if prepared is None:
                 raise OutputError("沒有全文也沒有搜尋摘要，無法摘要")
@@ -1079,7 +1100,7 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
                 raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
             row.output, row.problems = review(parse_output(result.text, model), source)
 
-            if row.problems:   # one rewrite with the problems listed
+            if row.problems and not rewrite_too_costly(row, r):   # one rewrite with the problems listed
                 echo(f"  [重寫] #{r.id} 數字檢查沒過：{'；'.join(row.problems)}")
                 retry = prompt + "\n\n" + load_prompt(f"{version}_retry",
                                                       problems="\n".join(f"- {p}" for p in row.problems))
@@ -1165,6 +1186,21 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
     return summary
 
 
+def clear_summary(r: Report) -> None:
+    """Take the summary of a report away, so the next summary run writes it again. The saved PDF and its text stay;
+    only "how much of it was read" goes."""
+    r.status = "new"
+    r.summary = r.key_points = r.cited_numbers = r.readers = None
+    r.primary_reader = r.reader_reason_flag = None
+    r.category = r.subcategory = r.category_note = None
+    if not r.internal_only:
+        r.library = None
+    r.summary_basis = r.summary_check = r.summary_check_note = None
+    r.report_text_used_chars = None
+    r.summary_prompt_version = r.summarized_at = r.summary_error = None
+    clear_english(r)
+
+
 def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> int:
     """Clear earlier summaries for these reports so they are summarized again."""
     engine = init_db(engine or get_engine())
@@ -1173,18 +1209,9 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
         for r in session.scalars(select(Report).where(Report.id.in_(ids))):
             if r.status not in ("new", STATUS_SUMMARIZED):
                 continue
-            r.status = "new"
-            r.summary = r.key_points = r.cited_numbers = r.readers = None
-            r.primary_reader = r.reader_reason_flag = None
-            r.category = r.subcategory = r.category_note = None
-            if not r.internal_only:
-                r.library = None
-            r.summary_basis = r.summary_check = r.summary_check_note = None
-            r.report_text_used_chars = None       # the saved PDF and its text stay; only "how much was read" goes
-            r.summary_prompt_version = r.summarized_at = r.summary_error = None
-            clear_english(r)
+            clear_summary(r)
             count += 1
-            log_activity("summarize_reset", run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
+            log_activity(STEP_RESET, run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, reason=f"report_id={r.id}", engine=engine)
     return count
 
