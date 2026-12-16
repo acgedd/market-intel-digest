@@ -220,6 +220,11 @@ class Report(Base):
     # pdf_sha256 of the PDF a report_pdf summary was written from. NULL: not recorded (a web summary, or one written
     # before this column existed); a report_pdf summary without it counts as written from the saved PDF
     summary_pdf_sha256: Mapped[str | None] = mapped_column(String(64))
+    pdf_title: Mapped[str | None] = mapped_column(Text)              # the title stored inside the PDF
+    pdf_link_text: Mapped[str | None] = mapped_column(Text)          # text of the link it was downloaded with
+    # pdf_sha256 of the downloaded PDF that was found to be the report itself (identity.py, or the report's own
+    # address). NULL or another value: not checked yet
+    pdf_checked_sha256: Mapped[str | None] = mapped_column(String(64))
     full_text_tries: Mapped[int | None] = mapped_column(Integer)     # failed tries to write the summary again from this PDF
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC

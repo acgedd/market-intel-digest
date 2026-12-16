@@ -110,8 +110,9 @@ class SummarizeSettings:
     max_report_chars: int = 300000            # only the first N characters of the PDF text are sent to the AI
     max_cost_usd_per_report: float = 0.5      # estimated input cost above this: the PDF is not read
     chars_per_token: float = 2.5              # for that estimate
-    max_full_text_upgrades_per_run: int = 5   # summaries written again from a PDF that arrived after them
+    max_full_text_upgrades_per_run: int = 3   # summaries written again from a PDF that arrived after them
     max_full_text_tries: int = 2              # tries of one such rewrite before it is left alone
+    identity_prompt_version: str = "report_identity_v1"   # the question whether a downloaded PDF is the report
 
 
 # Is a downloaded PDF the report? Its words are compared with the words of the report's title (title_match.py).
@@ -128,8 +129,10 @@ TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (
 OTHER_DOCUMENT_WORDS = (   # a file or link named like this is another document (unless the title has the word too)
     "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
     "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-    "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
-    "條款", "隱私", "型錄", "樣本", "試閱", "目錄")
+    "order form", "solution brief", "product brief", "executive summary", "infographic", "press release",
+    "fact sheet", "platform overview", "product overview", "solution overview", "buyers guide", "buyer's guide",
+    "selection guide", "solution guide", "previous edition", "agenda", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+    "條款", "隱私", "型錄", "樣本", "試閱", "目錄", "使用手冊", "產品手冊", "解決方案", "摘要版", "懶人包")
 IGNORED_LINK_HOSTS = (     # share and follow buttons: never the way to a report (subdomains included)
     "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",
     "pinterest.com", "reddit.com", "t.me", "wa.me", "line.me", "social-plugins.line.me", "threads.net", "tiktok.com")
@@ -388,6 +391,8 @@ def _full_report_limits(data: dict, path: Path) -> dict:
     for key, minimum in (("max_full_text_upgrades_per_run", 0), ("max_full_text_tries", 1)):
         if key in table:
             limits[key] = _whole_number(table, key, minimum, path)
+    if "identity_prompt_version" in table:
+        limits["identity_prompt_version"] = _prompt_version({"prompt_version": table["identity_prompt_version"]}, path)
     for key in ("max_cost_usd_per_report", "chars_per_token"):
         if key in table:
             limits[key] = _positive(table, key, path)
