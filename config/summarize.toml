@@ -40,6 +40,22 @@ effort = "medium"
 max_output_tokens = 16000
 max_cost_usd_per_day = 1.0
 
+# Full reports: when the PDF of a report was downloaded and saved, the summary is written from its text.
+# max_report_chars: only the first N characters of the PDF text are sent to the AI (the stored text is never cut).
+# max_cost_usd_per_report: if reading one PDF is estimated to cost more than this (US$, input only), the PDF is
+#   not sent to the AI; the summary is written from the web page instead and the report page says why.
+# chars_per_token: characters per token, used only for that estimate (Chinese is about 1.5 to 2.5).
+[full_report]
+max_report_chars = 300000
+max_cost_usd_per_report = 0.5
+chars_per_token = 2.5
+# A PDF can arrive after the summary was written from the web page. Such summaries are written again from the PDF,
+# after all reports without a summary, at most this many in one run (0 = none). The old summary stays until the new
+# one passed its checks; after max_full_text_tries failed tries the report is left alone (python -m mir.summarize
+# --ids N --redo still works).
+max_full_text_upgrades_per_run = 5
+max_full_text_tries = 2
+
 # SharePoint sub folder for each topic category in the keyword workbook.
 # Allowed sub folders: Market Trend, Competitors, Technology, Exhibition.
 # Industry Event (EV topics) has its own sub folder: client 2026-11-22 (Q3).

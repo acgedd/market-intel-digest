@@ -31,7 +31,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, PROJECT_ROOT,
+from mir.db import (BASIS_FULL_TEXT, BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, PROJECT_ROOT,
                     STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.quality import newsletter_eligible
@@ -40,7 +40,8 @@ from mir.summarize import (READERS, SNIPPET_LABEL, _normalize, _token_pattern, d
 
 OUTPUT_PATH = PROJECT_ROOT / "output" / "review_stage1.md"
 RELEVANCE_ORDER = {"高": 0, "中": 1, "低": 2, "無關": 3}
-BASIS_LABEL = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要（搜尋摘要）"}
+BASIS_LABEL = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要（搜尋摘要）",
+               BASIS_REPORT_PDF: "完整報告 PDF 全文"}
 CHECK_LABEL = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}
 CONTEXT_CHARS = 60
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})

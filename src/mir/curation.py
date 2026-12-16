@@ -20,9 +20,10 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer
 
 from mir.coded import CodedError
-from mir.db import (ACCESS_UNKNOWN, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED, DECISION_UNDECIDED,
+from mir.db import (ACCESS_UNKNOWN, BASIS_REPORT_PDF, CONTENT_FULL_REPORT, CONTENT_TYPES, DECISION_ADOPTED,
+                    DECISION_UNDECIDED,
                     DECISIONS, INTERNAL_LIBRARY, REPORT_ACCESS_VALUES, STATUS_EXCLUDED, CurationHistory,
-                    Report, ReportCuration)
+                    Report, ReportCuration, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 FIELD_DECISION = "decision"
@@ -105,6 +106,27 @@ def effective_access_column():
                 else_=None)
 
 
+# What the saved summary of a report was written from, as the client is told (full report B)
+SOURCE_REPORT_PDF = "report_pdf"      # the text of the saved PDF
+SOURCE_WEB_INTRO = "web_intro"        # a Full Report whose summary was written from the web page or the snippet
+SUMMARY_SOURCE_LABELS = {SOURCE_REPORT_PDF: "全文", SOURCE_WEB_INTRO: "僅網頁介紹"}
+
+
+def summary_source(report: Report, row: ReportCuration | None) -> str | None:
+    """"report_pdf": the saved summary was written from the PDF that is saved now. "web_intro": the type in use is
+    Full Report, it has a summary, and that summary was not written from a PDF. None: everything else (News, Short
+    Article, not judged, no summary yet; an internal upload: its summary is written from the uploaded file, there is
+    no web page; a summary from an earlier PDF, until it is written again), shown as before. The one place this is
+    decided, for the API, the export and the newsletter."""
+    if report.source_type == "upload":
+        return None
+    if report.summary_basis == BASIS_REPORT_PDF:
+        return SOURCE_REPORT_PDF if summary_is_from_saved_pdf(report) else None
+    if report.summary and effective_content_type(report, row) == CONTENT_FULL_REPORT:
+        return SOURCE_WEB_INTRO
+    return None
+
+
 def full_report_first():
     """Sort key: effective Full Reports first (0), everything else after (1)."""
     return case((effective_column(FIELD_CONTENT_TYPE) == CONTENT_FULL_REPORT, 0), else_=1)
@@ -112,7 +134,7 @@ def full_report_first():
 
 def load(session: Session, report_id: int) -> tuple[Report, ReportCuration | None]:
     """One report (without its full text) and its curation row, if any."""
-    report = session.get(Report, report_id, options=[defer(Report.extracted_text)])
+    report = session.get(Report, report_id, options=[defer(Report.extracted_text), defer(Report.report_text)])
     if report is None:
         raise ReportNotFound(report_id)
     return report, session.get(ReportCuration, report_id)

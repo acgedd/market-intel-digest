@@ -6,6 +6,11 @@ relevance_levels (高 / 中) and that has no summary yet:
 1. Input: title, publisher, date, topics, and either the first max_input_chars
    of the full text or, for paid / blocked / failed pages, only the search
    snippet (summary_basis "snippet_only"). The stored full text is never cut.
+   A report whose PDF was saved (full report B, reports.report_text) is
+   summarized from the first max_report_chars of that text instead
+   (summary_basis "report_pdf"). If reading it is estimated to cost more than
+   max_cost_usd_per_report, the PDF is not sent: the summary is written from
+   the page as above and reports.report_error says why.
 2. Sonnet answers with structured outputs, validated by SummaryOutput
    (Pydantic). The system prompt (summarize_v1.md) is the same for every
    report and is prompt-cached.
@@ -25,6 +30,10 @@ relevance_levels (高 / 中) and that has no summary yet:
    set in config/summarize.toml.
 6. status becomes "summarized". Failures are logged and stored in
    summary_error; the report stays "new" and is retried next run.
+7. Without --ids, after all of these: at most max_full_text_upgrades_per_run
+   summaries whose PDF was saved after they were written are written again from
+   it (select_for_full_text). The old summary stays until the new one passed
+   its checks, then is replaced in one transaction (write_summary_from_pdf).
 
 Each AI call logs tokens, cache tokens and cost (llm.py, step "summarize");
 each report adds a "summarize_result" row; the run ends with "summarize_run".
@@ -49,24 +58,29 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from mir.db import (BASIS_FULL_TEXT, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK,
-                    INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity, new_run_id)
+from mir.db import (BASIS_FULL_TEXT, BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK,
+                    EXTRACT_OK, INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity,
+                    new_run_id, summary_is_from_saved_pdf)
 from mir.keywords import KeywordConfig, load_keyword_config
-from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
+from mir.llm import PRICES, SONNET, LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import SummarizeSettings, load_summarize_settings
 
 STEP_CALL = "summarize"            # one row per AI call (written by llm.py)
 STEP_RESULT = "summarize_result"   # one row per report
 STEP_RUN = "summarize_run"         # one row per run
+STEP_RESET = "summarize_reset"     # one row per summary that was cleared so it is written again
 
 SNIPPET_LABEL = "【僅依搜尋摘要】"
 SNIPPET_BASIS_LABEL = "只有摘要（搜尋結果附的一小段文字，不是全文）"
+PDF_BASIS_LABEL = "完整報告 PDF 全文"
+PDF_NOT_READ = "沒有讀全文"          # end of the note in reports.report_error when the cost cap kept the PDF from the AI
 DATE_UNKNOWN_NOTE = "日期不明"
 MONTHLY_NO_REWRITE_NOTE = "已達本月 AI 花費上限，沒有重寫"
+REPORT_CAP_NO_REWRITE_NOTE = "超過單份費用上限，沒有重寫"     # a rewrite would send the text of a long PDF once more
 EVENT_ID_PREFIX = "EV"
 EVENT_CATEGORY = "Industry Event"
 READERS = ("業務", "研發", "PM", "主管")
@@ -130,6 +144,14 @@ class OutputError(ValueError):
 
 
 # ---------- summarize_v2: every reader scored 1-3 ----------
+
+class ReportTooCostly(OutputError):
+    """Reading the saved PDF would cost more than one report may; nothing was sent to the AI."""
+
+
+class SummaryNotReplaced(OutputError):
+    """The new summary failed its checks, so the one that passed them stays."""
+
 
 class ReaderScore(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -349,8 +371,10 @@ def months_to_numbers(text: str) -> str:
     return text
 
 
-# Numbers joined by "-" such as 4-1, 62443-4-1, 2026-2034, 2025-11-15.
-_COMPOUND_RE = re.compile(r"\d+(?:[.,]\d+)*(?:-\d+(?:[.,]\d+)*)+")
+# Numbers joined by "-" such as 4-1, 62443-4-1, 2026-2034, 2025-11-15. It starts only where a number starts and never
+# gives a digit back, so a page of digits is read once; what it matches is the same as without these two.
+_COMPOUND_RE = re.compile(r"(?<!\d)(?<!\d[.,])\d++(?:[.,]\d++)*+(?:-\d++(?:[.,]\d++)*+)++")
+MAX_ID_TAIL_PARTS = 40          # no real ID has more parts; the tails of one with thousands would fill the memory
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
 
@@ -378,7 +402,8 @@ def identifier_pieces(compound: str) -> list[str]:
     number when it has 3+ digits (62443, 60802) and a trailing year (60802-2026 -> 2026).
     Never a lone small part: the 1 in 4-1 is not a number of its own."""
     parts = compound.replace(",", "").split("-")
-    pieces = ["-".join(parts)] + ["-".join(parts[i:]) for i in range(1, len(parts) - 1)]
+    pieces = ["-".join(parts)] + ["-".join(parts[i:]) for i in range(max(1, len(parts) - MAX_ID_TAIL_PARTS),
+                                                                     len(parts) - 1)]
     if len(parts[0]) >= 3:
         pieces.append(parts[0])
     if _YEAR_RE.fullmatch(parts[-1]):
@@ -392,22 +417,17 @@ def numbers_in(text: str) -> list[str]:
     4-1 and 62443, never '4' or '1'. So a lone 1 does not match 4-1, and 4-1 matches only
     text that says 4-1 (also as the tail of 62443-4-1). Decimals stay whole: '3.1' is not '1'."""
     text = _normalize(text)
-    ids = _identifier_spans(text)
-    found = []
-
-    def add(token: str) -> None:
-        token = token.replace(",", "")
-        if token not in found:
-            found.append(token)
-
+    ids = iter(_identifier_spans(text))
+    start, end = next(ids, (len(text), len(text)))          # the first ID that is not behind us
+    found: dict[str, None] = {}                             # in the order they were found
     for m in _NUMBER_RE.finditer(text):
-        span = next(((s, e) for s, e in ids if s <= m.start() < e), None)
-        if span is None:
-            add(m.group())
-        elif m.start() == span[0]:
-            for piece in identifier_pieces(text[span[0]:span[1]]):
-                add(piece)
-    return found
+        while m.start() >= end:
+            start, end = next(ids, (len(text), len(text)))
+        if m.start() < start:
+            found[m.group().replace(",", "")] = None
+        elif m.start() == start:
+            found.update(dict.fromkeys(identifier_pieces(text[start:end])))
+    return list(found)
 
 
 # Only "data" numbers are checked: money, percentages (incl. CAGR), forecast years,
@@ -441,12 +461,16 @@ def data_numbers_in(text: str) -> list[str]:
     """Numbers that are data (money, %, CAGR, forecast years, quantities), normalized like numbers_in."""
     text = _normalize(text)
     date_spans = [m.span() for rx in _DATE_RES for m in rx.finditer(text)]
-    skip_spans = date_spans + _identifier_spans(text)     # part / clause IDs (4-1, 62443-4-1) are not data
-    found = []
+    skip_spans = sorted(date_spans + _identifier_spans(text))   # part / clause IDs (4-1, 62443-4-1) are not data
+    passed, skip_to = 0, -1                     # the spans that started so far reach up to skip_to
+    found: dict[str, None] = {}
     for m in _NUMBER_RE.finditer(text):
         start, end = m.span()
         token = m.group().replace(",", "")
-        if any(s <= start and end <= e for s, e in skip_spans):
+        while passed < len(skip_spans) and skip_spans[passed][0] <= start:
+            skip_to = max(skip_to, skip_spans[passed][1])
+            passed += 1
+        if end <= skip_to:
             continue
         before, after = text[max(0, start - 12):start], text[end:end + 16]
         money = _CURRENCY_BEFORE.search(before) is not None
@@ -455,11 +479,10 @@ def data_numbers_in(text: str) -> list[str]:
         if re.fullmatch(r"0\d+", token):          # zero-padded: 01, 007 (IDs, numbering)
             continue
         is_year = re.fullmatch(r"(?:19|20)\d\d", token) is not None
-        is_big = "," in m.group() or (token.isdigit() and int(token) >= 1000)
-        if (money or _UNIT_AFTER.match(after) or is_year or is_big) \
-                and token not in found:
-            found.append(token)
-    return found
+        is_big = "," in m.group() or (token.isdigit() and (len(token) > 18 or int(token) >= 1000))
+        if money or _UNIT_AFTER.match(after) or is_year or is_big:
+            found[token] = None
+    return list(found)
 
 
 def unsupported_numbers(written: str, source: str) -> list[str]:
@@ -734,8 +757,64 @@ def report_input(r: Report, max_chars: int) -> tuple[str, str] | None:
     return None
 
 
+def report_pdf_text(r: Report) -> str | None:
+    """The text of the report's saved PDF, or None when there is none (an empty text does not count)."""
+    return r.report_text if r.report_text and r.report_text.strip() else None
+
+
+def saved_summary_input(r: Report, max_chars: int) -> tuple[str, str] | None:
+    """(basis, content) the SAVED summary of a report was written from: the part of the PDF text it read when
+    its basis is report_pdf, else what report_input gives. The number re-check (quality.py) and the English
+    version (summarize_en.py) read the same text as the Chinese summary did, also when a PDF arrived later.
+    None when the summary was written from an earlier PDF: its text is not kept."""
+    if r.summary_basis == BASIS_REPORT_PDF and not summary_is_from_saved_pdf(r):
+        return None
+    if r.summary_basis == BASIS_REPORT_PDF and report_pdf_text(r) is not None:
+        used = r.report_text_used_chars
+        return BASIS_REPORT_PDF, r.report_text[:used] if used else r.report_text
+    return report_input(r, max_chars)
+
+
+def estimate_input_cost_usd(chars: int, settings: SummarizeSettings) -> float:
+    """What sending this many characters to Sonnet costs as input (US$), before it is sent: characters over
+    chars_per_token tokens at the input price in llm.PRICES (per million tokens). An estimate, used only to
+    decide whether one long PDF is read at all."""
+    return chars / settings.chars_per_token * PRICES[SONNET][0] / 1_000_000
+
+
+OTHER_TOKENS_PER_CHAR = 1.5     # tokens counted for one character that is not ASCII (Chinese, Japanese, symbols)
+
+
+def estimate_text_cost_usd(text: str, settings: SummarizeSettings) -> float:
+    """The estimate the cost cap of one report decides with: like estimate_input_cost_usd, but it looks at the
+    text. chars_per_token holds for English; a character that is not ASCII is about one token or more, so each
+    is counted as OTHER_TOKENS_PER_CHAR tokens (never less than the plain formula gives it). Without this a long
+    Chinese PDF would be estimated at a fraction of its cost and the cap would never stop it.
+    The amount is for ONE read of the text. A rewrite sends the text again: before each one the estimate is added
+    to what the report has already cost, and above the cap the first answer is kept (REPORT_CAP_NO_REWRITE_NOTE)."""
+    ascii_chars = len(text.encode("ascii", "ignore"))
+    per_char = 1 / settings.chars_per_token
+    tokens = ascii_chars * per_char + (len(text) - ascii_chars) * max(OTHER_TOKENS_PER_CHAR, per_char)
+    return max(tokens * PRICES[SONNET][0] / 1_000_000, estimate_input_cost_usd(len(text), settings))
+
+
+def pdf_not_read_note(estimate: float, limit: float) -> str:
+    """The sentence stored in reports.report_error. Both amounts are written with as many decimals as it takes
+    for the first to read larger than the second."""
+    shown, cap = f"{estimate:.2f}", f"{limit:.2f}"
+    for digits in (2, 3, 4, 6, 8):
+        shown, cap = f"{estimate:.{digits}f}", f"{limit:.{digits}f}"
+        if float(shown) > float(cap):
+            break
+    return f"預估費用 US${shown} 超過單份上限 US${cap.rstrip('0').rstrip('.')}，{PDF_NOT_READ}"
+
+
 def build_user_prompt(r: Report, basis: str, content: str, version: str, max_chars: int) -> str:
-    if basis == BASIS_FULL_TEXT:
+    if basis == BASIS_REPORT_PDF:
+        full_len = len(r.report_text or "")
+        label = (f"{PDF_BASIS_LABEL}前 {len(content)} 字（全文共 {full_len} 字）" if full_len > len(content)
+                 else PDF_BASIS_LABEL)
+    elif basis == BASIS_FULL_TEXT:
         full_len = len(r.extracted_text or "")
         label = f"全文前 {max_chars} 字（全文共 {full_len} 字）" if full_len > max_chars else "全文"
     else:
@@ -780,6 +859,10 @@ class SummaryRow:
     final_summary: str | None = None
     reasons_rewritten: bool = False     # v3: a reasons-only rewrite was asked for
     reason_flag: str | None = None      # v3: banned phrase still there after the rewrite
+    used_chars: int | None = None       # basis report_pdf: characters of the PDF text that were sent
+    pdf_note: str | None = None         # the saved PDF was not sent to the AI (cost cap): why
+    pdf_read_usd: float = 0.0           # basis report_pdf: the estimated cost of sending that text once
+    pdf_sha256: str | None = None       # basis report_pdf: the saved PDF that text belongs to
 
     def add(self, result: LLMResult) -> None:
         self.attempts += 1
@@ -796,6 +879,8 @@ class SummarizeSummary:
     rows: list[SummaryRow] = field(default_factory=list)
     stopped_for_budget: bool = False       # the per-run cap or the monthly AI cap stopped the run
     monthly_budget_stop: bool = False      # ... and it was the monthly cap (stopped_for_budget is set too)
+    upgraded: list[int] = field(default_factory=list)   # summaries replaced by one from a PDF that arrived later
+    full_text_waiting: int = 0             # ... and how many still wait for that (only counted without ids)
 
     @property
     def cost_usd(self) -> float:
@@ -825,8 +910,10 @@ def select_for_summary(session: Session, levels: tuple[str, ...], ids: list[int]
 
 
 def _sample_key(r: Report) -> tuple:
-    """Full text before snippet only; then newest published first (unknown date last); then id."""
-    full = r.extract_status == EXTRACT_OK and bool(r.extracted_text and r.extracted_text.strip())
+    """Full text (of the page or of a saved PDF) before snippet only; then newest published first (unknown
+    date last); then id."""
+    full = (r.extract_status == EXTRACT_OK and bool(r.extracted_text and r.extracted_text.strip())
+            or report_pdf_text(r) is not None)
     published = r.published_at.toordinal() if r.published_at else 0
     return (0 if full else 1, -published, r.id)
 
@@ -906,6 +993,14 @@ def _save(engine, row: SummaryRow, version: str) -> None:
             INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
             cat.subcategory, cat.note)
         r.summary_basis = row.basis
+        r.report_text_used_chars = row.used_chars
+        r.summary_pdf_sha256 = row.pdf_sha256
+        r.full_text_tries = None
+        if row.basis == BASIS_REPORT_PDF:
+            if r.pdf_sha256 == row.pdf_sha256:
+                r.report_error = None      # the PDF was read: an earlier "not read" note no longer holds
+        elif row.pdf_note:
+            r.report_error = row.pdf_note
         r.summary_check = row.check
         r.summary_check_note = "；".join(row.problems) or None
         r.summary_prompt_version = version
@@ -916,44 +1011,65 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         clear_english(r)          # an English version of the old summary no longer matches
 
 
-def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSettings | None = None, *,
-                      ids: list[int] | None = None, limit: int | None = None, engine=None, client=None,
-                      run_id: str | None = None, echo=None) -> SummarizeSummary:
-    engine = init_db(engine or get_engine())
-    config = config or load_keyword_config()
-    settings = settings or load_summarize_settings()
-    echo = echo or (lambda *_: None)
-    summary = SummarizeSummary(run_id=run_id or new_run_id())
-    version = settings.prompt_version
-    model = output_spec(version)[0]
-    is_v3 = issubclass(model, SummaryOutputV3)
-    banned = settings.banned_reason_phrases if is_v3 else ()
-    system = (load_prompt(version, banned="、".join(f"「{p}」" for p in banned) or "（無）")
-              if is_v3 else load_prompt(version))
+class _SummaryWriter:
+    """Writes summaries with one set of settings: the AI calls, the checks and the rewrites of one report at a time.
+    Nothing is saved before save() is called. per_report_cap: whether max_cost_usd_per_report holds."""
 
-    def review(out, source: str):
+    def __init__(self, config: KeywordConfig, settings: SummarizeSettings, engine, client, run_id: str, echo,
+                 per_report_cap: bool = True):
+        self.config, self.settings, self.engine, self.client = config, settings, engine, client
+        self.run_id, self.echo, self.per_report_cap = run_id, echo, per_report_cap
+        self.version = settings.prompt_version
+        self.model = output_spec(self.version)[0]
+        self.is_v3 = issubclass(self.model, SummaryOutputV3)
+        self.banned = settings.banned_reason_phrases if self.is_v3 else ()
+        self.system = (load_prompt(self.version, banned="、".join(f"「{p}」" for p in self.banned) or "（無）")
+                       if self.is_v3 else load_prompt(self.version))
+
+    def review(self, out, source: str):
         """(possibly normalized output, problems) for one answer."""
-        if issubclass(model, SummaryOutputV2):
+        if issubclass(self.model, SummaryOutputV2):
             out = normalize_v2(out)
-            vague = () if is_v3 else VAGUE_PHRASES   # v3: banned phrases get a reasons-only rewrite
+            vague = () if self.is_v3 else VAGUE_PHRASES   # v3: banned phrases get a reasons-only rewrite
             return out, check_numbers(out, source) + check_format(out, vague)
         return out, check_numbers(out, source)
 
-    def fix_reasons(row: SummaryRow, prompt: str, r: Report) -> None:
+    def rewrite_too_costly(self, row: SummaryRow, r: Report) -> bool:
+        """True when one more read of this report's PDF would go over the cap of one report. The answer so far is
+        then kept, the note makes it 需人工確認, and an activity row says so (once per report)."""
+        limit = self.settings.max_cost_usd_per_report
+        if (not self.per_report_cap or row.basis != BASIS_REPORT_PDF
+                or row.cost_usd + row.pdf_read_usd <= limit):
+            return False
+        if REPORT_CAP_NO_REWRITE_NOTE not in row.problems:
+            row.problems = row.problems + [REPORT_CAP_NO_REWRITE_NOTE]
+            log_activity(STEP_RESULT, run_id=self.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0,
+                         reason=(f"report_id={r.id} | basis={row.basis} | 已花 US${row.cost_usd:.4f}，再讀一次預估 "
+                                 f"US${row.pdf_read_usd:.4f}，單份上限 US${limit:g}"),
+                         error=REPORT_CAP_NO_REWRITE_NOTE, engine=self.engine)
+            self.echo(f"  [不重寫] #{r.id} {REPORT_CAP_NO_REWRITE_NOTE}")
+        return True
+
+    def fix_reasons(self, row: SummaryRow, prompt: str, r: Report) -> None:
         """v3: banned phrase in a reader reason -> rewrite only those reasons once; still there -> flag."""
-        hits = banned_hits(row.output, banned)
+        settings = self.settings
+        hits = banned_hits(row.output, self.banned)
         if not hits:
             return
+        if self.rewrite_too_costly(row, r):
+            row.reason_flag = f"{REPORT_CAP_NO_REWRITE_NOTE}；{format_hits(hits)}"
+            return
         row.reasons_rewritten = True
-        echo(f"  [重寫理由] #{r.id} 命中禁用句：{format_hits(hits)}")
+        self.echo(f"  [重寫理由] #{r.id} 命中禁用句：{format_hits(hits)}")
         current = "\n".join(f"- {x.reader}（{x.score} 分）：{x.reason}" for x in row.output.readers
                             if x.reader in hits)
-        ask = prompt + "\n\n" + load_prompt(f"{version}_reasons", readers=current,
-                                            hits=format_hits(hits), banned="、".join(banned))
+        ask = prompt + "\n\n" + load_prompt(f"{self.version}_reasons", readers=current,
+                                            hits=format_hits(hits), banned="、".join(self.banned))
         try:
-            result = call_sonnet(ask, step=STEP_CALL, system=system, max_tokens=settings.max_output_tokens,
+            result = call_sonnet(ask, step=STEP_CALL, system=self.system, max_tokens=settings.max_output_tokens,
                                  effort=settings.effort, json_schema=REASON_REWRITE_SCHEMA, cache_system=True,
-                                 run_id=summary.run_id, keyword_id=r.keyword_id, client=client, engine=engine)
+                                 run_id=self.run_id, keyword_id=r.keyword_id, client=self.client, engine=self.engine)
             row.add(result)
             if result.truncated:
                 raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
@@ -962,9 +1078,217 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
         except (LLMError, OutputError) as exc:
             row.reason_flag = f"理由重寫失敗：{exc}；{format_hits(hits)}"
             return
-        left = banned_hits(row.output, banned)
+        left = banned_hits(row.output, self.banned)
         if left:
             row.reason_flag = f"重寫後仍有禁用句：{format_hits(left)}"
+
+    def pdf_input(self, r: Report, row: SummaryRow) -> tuple[str, str] | None:
+        """(basis, content) from the saved PDF, None when there is none. Raises ReportTooCostly (nothing was sent)
+        when reading it is estimated to cost more than one report may."""
+        text = report_pdf_text(r)
+        if text is None:
+            return None
+        sent = text[:self.settings.max_report_chars]
+        estimate, limit = estimate_text_cost_usd(sent, self.settings), self.settings.max_cost_usd_per_report
+        if self.per_report_cap and estimate > limit:
+            raise ReportTooCostly(pdf_not_read_note(estimate, limit))
+        row.used_chars, row.pdf_read_usd, row.pdf_sha256 = len(sent), estimate, r.pdf_sha256
+        return BASIS_REPORT_PDF, sent
+
+    def _ask(self, prompt: str, r: Report, row: SummaryRow, source: str) -> None:
+        result = _call(prompt, self.system, self.settings, r, self.run_id, self.client, self.engine)
+        row.add(result)
+        if result.truncated:
+            raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
+        row.output, row.problems = self.review(parse_output(result.text, self.model), source)
+
+    def write(self, r: Report, row: SummaryRow, prepared: tuple[str, str]) -> None:
+        """Fill `row` with a complete, checked summary. Raises MonthlyBudgetExceeded, LLMError or OutputError when
+        there is no usable answer."""
+        row.basis, content = prepared
+        source = f"{r.title or ''}\n{content}"     # what the model saw = what numbers are checked against
+        prompt = build_user_prompt(r, row.basis, content, self.version, self.settings.max_input_chars)
+        self._ask(prompt, r, row, source)
+
+        if row.problems and not self.rewrite_too_costly(row, r):   # one rewrite with the problems listed
+            self.echo(f"  [重寫] #{r.id} 數字檢查沒過：{'；'.join(row.problems)}")
+            retry = prompt + "\n\n" + load_prompt(f"{self.version}_retry",
+                                                  problems="\n".join(f"- {p}" for p in row.problems))
+            try:
+                self._ask(retry, r, row, source)
+            except MonthlyBudgetExceeded:   # the first call used up the monthly cap: keep its answer
+                row.problems = row.problems + [MONTHLY_NO_REWRITE_NOTE]
+            except OutputError as exc:   # keep the first answer, flag it for a person
+                row.problems = row.problems + [f"重寫失敗：{exc}"]
+        if self.is_v3:
+            self.fix_reasons(row, prompt, r)
+
+        row.check = CHECK_NEEDS_REVIEW if row.problems else CHECK_OK
+        competitor = competitor_for(summary_subject_texts(r.title, row.output.summary),
+                                    competitor_aliases(self.config, self.settings.extra_competitors))
+        row.category = sharepoint_category(main_topic_id(r), self.config, self.settings, competitor)
+        row.final_summary = with_snippet_label(row.output.summary, row.basis)
+
+    def save(self, r: Report, row: SummaryRow) -> None:
+        """Store the summary (one transaction) and its activity row."""
+        _save(self.engine, row, self.version)
+        cat = row.category
+        log_activity(STEP_RESULT, run_id=self.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                     result_count=1, kept_count=1,
+                     reason=(f"{CHECK_LABEL[row.check]} | basis={row.basis} | attempts={row.attempts} | "
+                             f"{cat.library} / {cat.subfolder or '-'}{' (' + cat.note + ')' if cat.note else ''} | "
+                             f"readers={','.join(x.reader + (f':{x.score}' if hasattr(x, 'score') else '') for x in row.output.readers)} | "
+                             + (f"primary={row.output.primary_reader} | " if self.is_v3 else "")
+                             + f"{len(row.output.summary)} chars | report_id={r.id}"
+                             + (" | replaces an earlier summary" if r.summary else "")
+                             + (" | reasons_rewritten" if row.reasons_rewritten else "")
+                             + (f" | reason_flag: {row.reason_flag}" if row.reason_flag else "")
+                             + (f" | problems: {'；'.join(row.problems)}" if row.problems else "")),
+                     reason_code="activity.summarize_result",
+                     reason_params={"report_id": r.id, "check": row.check, "basis": row.basis,
+                                    "attempts": row.attempts, "library": cat.library,
+                                    "subfolder": cat.subfolder or "", "chars": len(row.output.summary),
+                                    "problems": len(row.problems)},
+                     engine=self.engine)
+        self.echo(f"  [{CHECK_LABEL[row.check]}] #{r.id} {cat.subfolder or '-'} {row.final_summary[:40]}…")
+
+    def from_pdf(self, r: Report, row: SummaryRow, accept_needs_review: bool) -> None:
+        """Write a summary from the saved PDF and put it in the place of the one that is there. Until the new one is
+        complete nothing is changed; every way to fail raises."""
+        prepared = self.pdf_input(r, row)
+        if prepared is None:
+            raise OutputError("這篇報告沒有已保存的 PDF 全文")
+        self.write(r, row, prepared)
+        if (row.check == CHECK_NEEDS_REVIEW and not accept_needs_review
+                and r.summary and r.summary_check != CHECK_NEEDS_REVIEW):
+            raise SummaryNotReplaced("新的摘要沒有通過檢查：" + "；".join(row.problems))
+        self.save(r, row)
+
+
+def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = None,
+                           settings: SummarizeSettings | None = None, engine=None, client=None,
+                           run_id: str | None = None, echo=None, per_report_cap: bool = True,
+                           accept_needs_review: bool = False) -> SummaryRow:
+    """Write the summary of ONE report from its saved PDF (reports.report_text) and replace the one it has, if any.
+    Relevance, duplicates and earlier refusals are not asked: that is the caller's choice.
+
+    Replace only on success: the old summary, its key points, numbers, readers, flags and English version stay as
+    they are until the new summary is complete; then everything is replaced in one transaction. What the client chose
+    by hand (report_curation) is never touched.
+
+    per_report_cap=False: max_cost_usd_per_report does not hold (the monthly cap always does).
+    accept_needs_review=True: an answer that still fails the checks after its rewrite is saved as 需人工確認 like any
+    other summary; otherwise it does not replace a summary that passed them.
+
+    Returns the row that was saved (check, cost_usd, problems). Raises, with nothing changed in the report:
+    MonthlyBudgetExceeded; ReportTooCostly (cap of one report, nothing was sent); SummaryNotReplaced (the new one
+    failed its checks); another OutputError (no such report, no PDF text, unusable answer) or LLMError. The caller
+    records the failure."""
+    engine = init_db(engine or get_engine())
+    writer = _SummaryWriter(config or load_keyword_config(), settings or load_summarize_settings(), engine, client,
+                            run_id or new_run_id(), echo or (lambda *_: None), per_report_cap)
+    r = _load_report(engine, report_id)
+    if r is None:
+        raise OutputError("找不到這篇報告")
+    row = SummaryRow(report_id=r.id, title=r.title or "")
+    writer.from_pdf(r, row, accept_needs_review)
+    return row
+
+
+def _load_report(engine, report_id: int) -> Report | None:
+    with Session(engine, expire_on_commit=False) as session:
+        return session.get(Report, report_id)
+
+
+def select_for_full_text(session: Session, settings: SummarizeSettings) -> list[int]:
+    """Reports whose summary was not written from the PDF that is saved for them (it arrived later, or another one
+    took its place), and that are worth writing again: relevant, not excluded, no near duplicate, the PDF was not
+    refused for its cost, and not tried max_full_text_tries times in vain. The least often tried first, then by id, so
+    one that keeps failing never stands in the way of the others."""
+    return list(session.scalars(
+        select(Report.id)
+        .where(Report.status == STATUS_SUMMARIZED, Report.summary.is_not(None),
+               Report.relevance_level.in_(settings.relevance_levels), Report.duplicate_of.is_(None),
+               Report.pdf_sha256.is_not(None), func.trim(func.coalesce(Report.report_text, "")) != "",
+               or_(func.coalesce(Report.summary_basis, "") != BASIS_REPORT_PDF,
+                   and_(Report.summary_pdf_sha256.is_not(None), Report.summary_pdf_sha256 != Report.pdf_sha256)),
+               func.coalesce(Report.report_error, "").not_like(f"%{PDF_NOT_READ}%"),
+               func.coalesce(Report.full_text_tries, 0) < settings.max_full_text_tries)
+        .order_by(func.coalesce(Report.full_text_tries, 0), Report.id)))
+
+
+def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, limit: int | None) -> None:
+    """After the reports without a summary: write some summaries again from a PDF that arrived after them, inside the
+    cost caps of the run. Reaching the cap of the run here is no error: the rest is simply left for the next run."""
+    settings, engine = writer.settings, writer.engine
+    with Session(engine) as session:
+        waiting = select_for_full_text(session, settings)
+    left = settings.max_full_text_upgrades_per_run
+    if limit:
+        left = min(left, limit - len(summary.rows))
+    for report_id in waiting:
+        if left <= 0 or summary.cost_usd >= settings.max_cost_usd_per_run:
+            break
+        r = _load_report(engine, report_id)
+        row = SummaryRow(report_id=r.id, title=r.title or "")
+        summary.rows.append(row)
+        try:
+            writer.from_pdf(r, row, accept_needs_review=False)
+            summary.upgraded.append(r.id)
+        except MonthlyBudgetExceeded as exc:
+            summary.rows.pop()
+            _stop_for_month(writer, summary, exc, len(waiting) - len(summary.upgraded))
+            break
+        except ReportTooCostly as exc:      # costs nothing: the next one takes its turn
+            summary.rows.pop()
+            _update_report(engine, r.id, report_error=str(exc))
+            log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0, reason=f"report_id={r.id} | 已存的 PDF 沒有送給 AI，保留原本的摘要",
+                         error=str(exc), engine=engine)
+            writer.echo(f"  [不讀全文] #{r.id} {exc}")
+            continue
+        except (LLMError, OutputError) as exc:
+            row.error, row.check = f"改用 PDF 全文重寫失敗，保留原本的摘要：{exc}", None
+            if MONTHLY_NO_REWRITE_NOTE not in row.problems:     # the month ran out half-way: not the report's fault
+                _update_report(engine, r.id, full_text_tries=(r.full_text_tries or 0) + 1)
+            log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0, reason=f"report_id={r.id} | basis={BASIS_REPORT_PDF}",
+                         reason_code="activity.summarize_error",
+                         reason_params={"report_id": r.id, "basis": BASIS_REPORT_PDF}, error=row.error, engine=engine)
+            writer.echo(f"  [錯誤] #{r.id} {row.error}")
+        left -= 1
+
+
+def _update_report(engine, report_id: int, **fields) -> None:
+    with Session(engine) as session, session.begin():
+        r = session.get(Report, report_id)
+        for name, value in fields.items():
+            setattr(r, name, value)
+
+
+def _stop_for_month(writer: _SummaryWriter, summary: SummarizeSummary, exc: MonthlyBudgetExceeded,
+                    remaining: int) -> None:
+    """Not a problem with one report: stop here, once, and leave the rest waiting (no summary_error)."""
+    summary.stopped_for_budget = summary.monthly_budget_stop = True
+    log_activity(STEP_RUN, run_id=writer.run_id,
+                 reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未摘要",
+                 reason_code="activity.summarize_monthly_stop",
+                 reason_params={"spent": round(summary.cost_usd, 4), "remaining": remaining},
+                 error=str(exc), engine=writer.engine)
+    writer.echo(f"  {exc}。尚有 {remaining} 篇未摘要。")
+
+
+def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSettings | None = None, *,
+                      ids: list[int] | None = None, limit: int | None = None, engine=None, client=None,
+                      run_id: str | None = None, echo=None) -> SummarizeSummary:
+    """Summarize the relevant reports that have no summary yet. Without `ids` (everything that waits) also write some
+    summaries again whose PDF arrived after them (_upgrade_to_full_text)."""
+    engine = init_db(engine or get_engine())
+    settings = settings or load_summarize_settings()
+    echo = echo or (lambda *_: None)
+    summary = SummarizeSummary(run_id=run_id or new_run_id())
+    version = settings.prompt_version
+    writer = _SummaryWriter(config or load_keyword_config(), settings, engine, client, summary.run_id, echo)
 
     with Session(engine, expire_on_commit=False) as session:
         reports = select_for_summary(session, settings.relevance_levels, ids, limit)
@@ -986,46 +1310,18 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
         row = SummaryRow(report_id=r.id, title=r.title or "")
         summary.rows.append(row)
         try:
-            prepared = report_input(r, settings.max_input_chars)
+            try:
+                prepared = writer.pdf_input(r, row)
+            except ReportTooCostly as exc:          # too expensive: the page is summarized instead
+                prepared, row.pdf_note = None, str(exc)
+                echo(f"  [不讀全文] #{r.id} {row.pdf_note}")
+            prepared = prepared or report_input(r, settings.max_input_chars)
             if prepared is None:
                 raise OutputError("沒有全文也沒有搜尋摘要，無法摘要")
-            row.basis, content = prepared
-            source = f"{r.title or ''}\n{content}"     # what the model saw = what numbers are checked against
-            prompt = build_user_prompt(r, row.basis, content, version, settings.max_input_chars)
-
-            result = _call(prompt, system, settings, r, summary.run_id, client, engine)
-            row.add(result)
-            if result.truncated:
-                raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
-            row.output, row.problems = review(parse_output(result.text, model), source)
-
-            if row.problems:   # one rewrite with the problems listed
-                echo(f"  [重寫] #{r.id} 數字檢查沒過：{'；'.join(row.problems)}")
-                retry = prompt + "\n\n" + load_prompt(f"{version}_retry",
-                                                      problems="\n".join(f"- {p}" for p in row.problems))
-                try:
-                    result = _call(retry, system, settings, r, summary.run_id, client, engine)
-                    row.add(result)
-                    if result.truncated:
-                        raise OutputError("AI 回答被截斷（max_output_tokens 太小）")
-                    row.output, row.problems = review(parse_output(result.text, model), source)
-                except MonthlyBudgetExceeded:   # the first call used up the monthly cap: keep its answer
-                    row.problems = row.problems + [MONTHLY_NO_REWRITE_NOTE]
-                except OutputError as exc:   # keep the first answer, flag it for a person
-                    row.problems = row.problems + [f"重寫失敗：{exc}"]
-            if is_v3:
-                fix_reasons(row, prompt, r)
+            writer.write(r, row, prepared)
         except MonthlyBudgetExceeded as exc:
-            # not a problem with this report: stop here, once, and leave the rest waiting (no summary_error)
             summary.rows.pop()
-            summary.stopped_for_budget = summary.monthly_budget_stop = True
-            remaining = len(reports) - len(summary.rows)
-            log_activity(STEP_RUN, run_id=summary.run_id,
-                         reason=f"已花 US${summary.cost_usd:.4f}；{exc}；尚有 {remaining} 篇未摘要",
-                         reason_code="activity.summarize_monthly_stop",
-                         reason_params={"spent": round(summary.cost_usd, 4), "remaining": remaining},
-                         error=str(exc), engine=engine)
-            echo(f"  {exc}。尚有 {remaining} 篇未摘要。")
+            _stop_for_month(writer, summary, exc, len(reports) - len(summary.rows))
             break
         except (LLMError, OutputError) as exc:
             row.error = str(exc)
@@ -1037,30 +1333,18 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             echo(f"  [錯誤] #{r.id} {row.error}")
             continue
 
-        row.check = CHECK_NEEDS_REVIEW if row.problems else CHECK_OK
-        competitor = competitor_for(summary_subject_texts(r.title, row.output.summary),
-                                    competitor_aliases(config, settings.extra_competitors))
-        row.category = sharepoint_category(main_topic_id(r), config, settings, competitor)
-        row.final_summary = with_snippet_label(row.output.summary, row.basis)
-        _save(engine, row, version)
-        cat = row.category
-        log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
-                     result_count=1, kept_count=1,
-                     reason=(f"{CHECK_LABEL[row.check]} | basis={row.basis} | attempts={row.attempts} | "
-                             f"{cat.library} / {cat.subfolder or '-'}{' (' + cat.note + ')' if cat.note else ''} | "
-                             f"readers={','.join(x.reader + (f':{x.score}' if hasattr(x, 'score') else '') for x in row.output.readers)} | "
-                             + (f"primary={row.output.primary_reader} | " if is_v3 else "")
-                             + f"{len(row.output.summary)} chars | report_id={r.id}"
-                             + (" | reasons_rewritten" if row.reasons_rewritten else "")
-                             + (f" | reason_flag: {row.reason_flag}" if row.reason_flag else "")
-                             + (f" | problems: {'；'.join(row.problems)}" if row.problems else "")),
-                     reason_code="activity.summarize_result",
-                     reason_params={"report_id": r.id, "check": row.check, "basis": row.basis,
-                                    "attempts": row.attempts, "library": cat.library,
-                                    "subfolder": cat.subfolder or "", "chars": len(row.output.summary),
-                                    "problems": len(row.problems)},
-                     engine=engine)
-        echo(f"  [{CHECK_LABEL[row.check]}] #{r.id} {cat.subfolder or '-'} {row.final_summary[:40]}…")
+        writer.save(r, row)
+        if row.pdf_note:       # shown on the dashboard: the saved PDF was not read, the summary is from the page
+            log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=0,
+                         reason=f"report_id={r.id} | basis={row.basis} | 已存的 PDF 沒有送給 AI，改用網頁內容摘要",
+                         error=row.pdf_note, engine=engine)
+
+    if ids is None:
+        if not summary.stopped_for_budget:
+            _upgrade_to_full_text(writer, summary, limit)
+        with Session(engine) as session:
+            summary.full_text_waiting = len(select_for_full_text(session, settings))
 
     c = summary.counts
     log_activity(STEP_RUN, run_id=summary.run_id, result_count=len(summary.rows),
@@ -1080,6 +1364,21 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
     return summary
 
 
+def clear_summary(r: Report) -> None:
+    """Take the summary of a report away, so the next summary run writes it again. The saved PDF and its text stay;
+    only "how much of it was read" goes."""
+    r.status = "new"
+    r.summary = r.key_points = r.cited_numbers = r.key_numbers = r.readers = None
+    r.primary_reader = r.reader_reason_flag = None
+    r.category = r.subcategory = r.category_note = None
+    if not r.internal_only:
+        r.library = None
+    r.summary_basis = r.summary_check = r.summary_check_note = None
+    r.report_text_used_chars = r.summary_pdf_sha256 = r.full_text_tries = None
+    r.summary_prompt_version = r.summarized_at = r.summary_error = None
+    clear_english(r)
+
+
 def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> int:
     """Clear earlier summaries for these reports so they are summarized again."""
     engine = init_db(engine or get_engine())
@@ -1088,17 +1387,9 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
         for r in session.scalars(select(Report).where(Report.id.in_(ids))):
             if r.status not in ("new", STATUS_SUMMARIZED):
                 continue
-            r.status = "new"
-            r.summary = r.key_points = r.cited_numbers = r.readers = None
-            r.primary_reader = r.reader_reason_flag = None
-            r.category = r.subcategory = r.category_note = None
-            if not r.internal_only:
-                r.library = None
-            r.summary_basis = r.summary_check = r.summary_check_note = None
-            r.summary_prompt_version = r.summarized_at = r.summary_error = None
-            clear_english(r)
+            clear_summary(r)
             count += 1
-            log_activity("summarize_reset", run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
+            log_activity(STEP_RESET, run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, reason=f"report_id={r.id}", engine=engine)
     return count
 
@@ -1106,9 +1397,11 @@ def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> 
 # ---------- command line ----------
 
 def print_summaries(s: SummarizeSummary) -> None:
-    basis_label = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要", None: "-"}
+    basis_label = {BASIS_FULL_TEXT: "全文", BASIS_SNIPPET_ONLY: "只有摘要", BASIS_REPORT_PDF: "完整報告 PDF", None: "-"}
     for row in s.rows:
         print(f"\n#{row.report_id}  {row.title[:80]}")
+        if row.pdf_note:
+            print(f"  注意：{row.pdf_note}")
         print(f"  依據：{basis_label[row.basis]}　呼叫 {row.attempts} 次　tokens：輸入 {row.input_tokens}"
               f"（快取讀 {row.cache_read_tokens}）、輸出 {row.output_tokens}　花費：US${row.cost_usd:.4f}")
         if row.error:
@@ -1139,6 +1432,9 @@ def print_summaries(s: SummarizeSummary) -> None:
     print(f"\nrun_id：{s.run_id}")
     print(f"本次：{len(s.rows)} 篇｜通過 {c[CHECK_OK]}、需人工確認 {c[CHECK_NEEDS_REVIEW]}、錯誤 {c['error']}")
     print(f"本次花費：US${s.cost_usd:.4f}｜快取節省：US${s.cache_savings_usd:.4f}")
+    if s.upgraded or s.full_text_waiting:
+        print(f"依後來存到的 PDF 全文重寫：{len(s.upgraded)} 篇"
+              + "".join(f" #{rid}" for rid in s.upgraded) + f"；還有 {s.full_text_waiting} 篇等下次")
     if s.monthly_budget_stop:
         print("已達本月 AI 花費上限，停止。到設定頁調整上限或等下個月。")
     elif s.stopped_for_budget:

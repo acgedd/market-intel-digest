@@ -3,7 +3,8 @@
 - config/search.toml  -> SearchSettings  (excluded domains, Technology modifiers, fallback threshold)
 - config/extract.toml -> ExtractSettings (User-Agent, restricted sites, politeness, limits)
 - config/filter.toml  -> FilterSettings  (AI input length cap, cost cap, prompt version)
-- config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping)
+- config/summarize.toml -> SummarizeSettings (input cap, cost cap, SharePoint category mapping, full report limits)
+- config/fullreport.toml -> FullReportSettings (download link words, form signals, connections per report)
 - config/newsletter.toml -> NewsletterSettings (prompts per reader, reports per newsletter, cost cap)
 - config/schedule.toml -> ScheduleSettings (weekly schedule defaults, monthly AI budget, per-run limits)
 
@@ -25,6 +26,7 @@ EXTRACT_SETTINGS_PATH = PROJECT_ROOT / "config" / "extract.toml"
 FILTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "filter.toml"
 SUMMARIZE_SETTINGS_PATH = PROJECT_ROOT / "config" / "summarize.toml"
 QUALITY_SETTINGS_PATH = PROJECT_ROOT / "config" / "quality.toml"
+FULLREPORT_SETTINGS_PATH = PROJECT_ROOT / "config" / "fullreport.toml"
 NEWSLETTER_SETTINGS_PATH = PROJECT_ROOT / "config" / "newsletter.toml"
 NEWSLETTER_READERS = ("業務", "研發", "PM", "主管")
 SHAREPOINT_SUBFOLDERS = ("Market Trend", "Competitors", "Technology", "Exhibition")
@@ -38,8 +40,9 @@ class SettingsError(ValueError):
 
 
 def domain_matches(domain: str, domains: tuple[str, ...]) -> bool:
-    """True if `domain` is one of `domains` or a subdomain of one."""
-    domain = domain.lower().removeprefix("www.")
+    """True if `domain` is one of `domains` or a subdomain of one. "example.com." (the same host, written with the
+    dot of the DNS root) counts as "example.com"."""
+    domain = domain.lower().rstrip(".").removeprefix("www.")
     return any(domain == d or domain.endswith("." + d) for d in domains)
 
 
@@ -67,6 +70,7 @@ class ExtractSettings:
     pdf_parse_timeout_seconds: float = 60.0
     pdf_max_decompressed_mb: float = 50.0  # per compressed stream inside the PDF
     pdf_max_memory_mb: float = 1024.0      # address-space limit of the PDF child process (Linux only)
+    max_download_seconds: float = 120.0    # one fetch as a whole (timeout_seconds is for each wait in between)
 
     def is_restricted(self, domain: str) -> bool:
         return domain_matches(domain, self.restricted_domains)
@@ -102,6 +106,54 @@ class SummarizeSettings:
     banned_reason_phrases: tuple[str, ...] = ()   # vague phrases not allowed in reader reasons (v3)
     extra_competitors: tuple[ExtraCompetitor, ...] = ()   # competitors added in config (Q4)
     extra_competitors_source: str = ""                    # who approved them and when
+    # [full_report]: a summary written from the text of a saved PDF (full report B)
+    max_report_chars: int = 300000            # only the first N characters of the PDF text are sent to the AI
+    max_cost_usd_per_report: float = 0.5      # estimated input cost above this: the PDF is not read
+    chars_per_token: float = 2.5              # for that estimate
+    max_full_text_upgrades_per_run: int = 5   # summaries written again from a PDF that arrived after them
+    max_full_text_tries: int = 2              # tries of one such rewrite before it is left alone
+
+
+# Is a downloaded PDF the report? Its words are compared with the words of the report's title (title_match.py).
+# These defaults hold for a config/fullreport.toml without the key; the project's file lists the same words.
+TITLE_STOP_WORDS = (       # say nothing about the subject: never compared
+    "the", "and", "for", "with", "from", "new", "how", "why", "what", "your", "our", "its", "into", "are",
+    "report", "reports", "white", "paper", "papers", "whitepaper", "whitepapers", "ebook", "book", "pdf",
+    "download", "free", "full", "read", "報告", "白皮書", "電子書", "下載", "免費", "完整")
+TITLE_GENERIC_WORDS = (    # stand in many titles: they count, but never alone (years are treated the same way)
+    "state", "global", "world", "annual", "market", "markets", "industry", "industries", "technology",
+    "technologies", "trend", "trends", "outlook", "survey", "study", "research", "analysis", "insight", "insights",
+    "guide", "overview", "edition", "future", "year", "全球", "台灣", "市場", "產業", "趨勢", "年度", "展望", "調查",
+    "研究", "分析", "指南", "最新", "發布")
+OTHER_DOCUMENT_WORDS = (   # a file or link named like this is another document (unless the title has the word too)
+    "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
+    "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
+    "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+    "條款", "隱私", "型錄", "樣本", "試閱", "目錄")
+IGNORED_LINK_HOSTS = (     # share and follow buttons: never the way to a report (subdomains included)
+    "facebook.com", "x.com", "twitter.com", "linkedin.com", "instagram.com", "youtube.com", "youtu.be",
+    "pinterest.com", "reddit.com", "t.me", "wa.me", "line.me", "social-plugins.line.me", "threads.net", "tiktok.com")
+TRACKER_MARKERS = ("munchkin", "pardot", "eloqua")     # markers of form_signals that only say who counts the visitors
+
+
+@dataclass(frozen=True)
+class FullReportSettings:
+    """config/fullreport.toml: how the full-report step looks for a free PDF (fullreport.py, extract.py)."""
+    max_connections_per_report: int               # page and file requests made for one report
+    link_words: tuple[str, ...]                   # lower case; a link or button with one is a download candidate
+    form_signals: dict[str, tuple[str, ...]]      # form service name -> markers looked for in the HTML (lower case)
+    relevance_levels: tuple[str, ...]
+    min_pdf_text_chars: int                       # a PDF with less text than this is not kept
+    max_pdf_text_chars: int = 3_000_000           # ... nor one with more
+    max_retries: int = 2                          # further tries after a failure that may go away by itself
+    max_reports_per_run: int = 40                 # for one run of the pipeline (the command line has --limit)
+    min_title_match_words: int = 2                # words of the title a PDF must have to be taken for the report
+    title_stop_words: tuple[str, ...] = TITLE_STOP_WORDS           # lower case, like the next two
+    title_generic_words: tuple[str, ...] = TITLE_GENERIC_WORDS
+    other_document_words: tuple[str, ...] = OTHER_DOCUMENT_WORDS
+    min_title_match_share: float = 0.6            # ... and this share of the title's subject words
+    ignored_link_hosts: tuple[str, ...] = IGNORED_LINK_HOSTS
+    tracker_markers: tuple[str, ...] = TRACKER_MARKERS
 
 
 @dataclass(frozen=True)
@@ -171,6 +223,21 @@ def _pdf_pages(data: dict, path: Path) -> int:
     return pages
 
 
+def _whole_number(data: dict, key: str, minimum: int, path: Path) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise SettingsError(f"{path.name}：{key} 必須是 {minimum} 以上的整數")
+    return value
+
+
+def _relevance_levels(data: dict, path: Path) -> tuple[str, ...]:
+    levels = _str_list(data, "relevance_levels", path, allow_empty=False)
+    bad = [x for x in levels if x not in ("高", "中", "低")]
+    if bad:
+        raise SettingsError(f"{path.name}：relevance_levels 只能是 高 / 中 / 低，不能是 {', '.join(bad)}")
+    return levels
+
+
 def _text(data: dict, key: str, path: Path) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -215,6 +282,8 @@ def load_extract_settings(path: str | Path = EXTRACT_SETTINGS_PATH) -> ExtractSe
         pdf_max_decompressed_mb=_positive(data, "pdf_max_decompressed_mb", path),
         pdf_max_memory_mb=(_positive(data, "pdf_max_memory_mb", path)
                            if "pdf_max_memory_mb" in data else 1024.0),
+        max_download_seconds=(_positive(data, "max_download_seconds", path)
+                              if "max_download_seconds" in data else ExtractSettings.max_download_seconds),
     )
 
 
@@ -283,10 +352,7 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
     effort = _text(data, "effort", path)
     if effort not in EFFORT_LEVELS:
         raise SettingsError(f"{path.name}：effort 只能是 {' / '.join(EFFORT_LEVELS)}")
-    levels = _str_list(data, "relevance_levels", path, allow_empty=False)
-    bad = [x for x in levels if x not in ("高", "中", "低")]
-    if bad:
-        raise SettingsError(f"{path.name}：relevance_levels 只能是 高 / 中 / 低，不能是 {', '.join(bad)}")
+    levels = _relevance_levels(data, path)
     mapping = _str_table(data, "subfolder_by_category", path)
     if not mapping:
         raise SettingsError(f"{path.name}：缺少 [subfolder_by_category]")
@@ -307,7 +373,62 @@ def load_summarize_settings(path: str | Path = SUMMARIZE_SETTINGS_PATH) -> Summa
         banned_reason_phrases=_str_list(data, "banned_reason_phrases", path, allow_empty=False),
         extra_competitors=_extra_competitors(data, path),
         extra_competitors_source=str(data.get("extra_competitors_source", "")).strip(),
+        **_full_report_limits(data, path),
     )
+
+
+def _full_report_limits(data: dict, path: Path) -> dict:
+    """The [full_report] table of config/summarize.toml. A key that is not there keeps its default."""
+    table = data.get("full_report", {})
+    if not isinstance(table, dict):
+        raise SettingsError(f"{path.name}：[full_report] 必須是一個區段")
+    limits: dict = {}
+    if "max_report_chars" in table:
+        limits["max_report_chars"] = _whole_number(table, "max_report_chars", 1, path)
+    for key, minimum in (("max_full_text_upgrades_per_run", 0), ("max_full_text_tries", 1)):
+        if key in table:
+            limits[key] = _whole_number(table, key, minimum, path)
+    for key in ("max_cost_usd_per_report", "chars_per_token"):
+        if key in table:
+            limits[key] = _positive(table, key, path)
+    return limits
+
+
+def load_fullreport_settings(path: str | Path = FULLREPORT_SETTINGS_PATH) -> FullReportSettings:
+    path = Path(path)
+    data = _read_toml(path)
+    table = data.get("form_signals")
+    if not isinstance(table, dict):
+        raise SettingsError(f"{path.name}：缺少 [form_signals] 區段")
+    signals = {}
+    for name, markers in table.items():
+        if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+            raise SettingsError(f"{path.name}：[form_signals] 的「{name}」必須是文字清單")
+        signals[name.strip()] = tuple(m.strip().lower() for m in markers if m.strip())
+    return FullReportSettings(
+        max_connections_per_report=_whole_number(data, "max_connections_per_report", 1, path),
+        link_words=tuple(w.lower() for w in _str_list(data, "link_words", path, allow_empty=False)),
+        form_signals=signals,
+        relevance_levels=_relevance_levels(data, path),
+        min_pdf_text_chars=_whole_number(data, "min_pdf_text_chars", 1, path),
+        **_newer_fullreport_keys(data, path),
+    )
+
+
+def _newer_fullreport_keys(data: dict, path: Path) -> dict:
+    """Keys added to config/fullreport.toml later. One that is not there keeps its default, so an older file loads."""
+    minimums = {"max_pdf_text_chars": 1, "max_retries": 0, "max_reports_per_run": 1, "min_title_match_words": 1}
+    found: dict = {key: _whole_number(data, key, minimum, path) for key, minimum in minimums.items() if key in data}
+    for key in ("title_stop_words", "title_generic_words", "other_document_words", "tracker_markers"):
+        if key in data:
+            found[key] = tuple(word.lower() for word in _str_list(data, key, path, allow_empty=True))
+    if "ignored_link_hosts" in data:
+        found["ignored_link_hosts"] = _domain_list(data, "ignored_link_hosts", path)
+    if "min_title_match_share" in data:
+        found["min_title_match_share"] = _positive(data, "min_title_match_share", path)
+        if found["min_title_match_share"] > 1:
+            raise SettingsError(f"{path.name}：min_title_match_share 不能大於 1")
+    return found
 
 
 def _ratio(data: dict, key: str, path: Path) -> float:

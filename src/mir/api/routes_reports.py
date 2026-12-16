@@ -1,6 +1,7 @@
-"""Reports: list with filters, filter options, detail. Read only.
+"""Reports: list with filters, filter options, detail, and the saved PDF of a report. Read only.
 
-The full text (extracted_text) never leaves the API. The detail does return,
+The full text (extracted_text, and report_text: the text of a saved PDF) never leaves the API, and neither does
+the name of a saved PDF on the server (pdf_sha256). The detail does return,
 for every data number in the summary, key points and reader reasons, the one
 source sentence that holds it (decision 6, for the s28 evidence view), using the
 same functions as the stage 1 manual spot-check list (review.py).
@@ -12,28 +13,36 @@ import json
 import os
 import re
 import sys
+import unicodedata
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated, BinaryIO, Literal
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from mir.api.config import read_topic_names
-from mir.api.errors import ApiError
+from mir.api.errors import INVALID, ApiError
 from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir import curation
-from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED, STATUS_SUMMARIZED,
-                    Report, ReportCuration)
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED,
+                    STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256, log_activity, redact,
+                    summary_is_from_saved_pdf)
 from mir.export import clip_quote, join_note, note_parts, short_value
+from mir.fullreport import PDF_START, pdf_path
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config, load_keyword_json
 from mir.quality import newsletter_eligible
 from mir.review import find_source_sentence, number_places, source_sentence, uncited_numbers
-from mir.settings import SHAREPOINT_SUBFOLDERS
+from mir.settings import (SHAREPOINT_SUBFOLDERS, SettingsError, SummarizeSettings, load_extract_settings,
+                          load_summarize_settings)
 from mir.summarize import READERS, SNIPPET_LABEL
 from mir.text_codes import (duplicate_reason_code, english_note_code, reader_reason_flag_code,
                             status_reason_code)
@@ -122,6 +131,8 @@ def list_item(r: Report, row: ReportCuration | None = None) -> dict:
         "subcategory": r.subcategory,
         "summary_preview": _preview(r.summary),
         "snippet_only": (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY,
+        "has_pdf": has_pdf(r),                                    # a PDF of the report is saved (full report B)
+        "summary_source": curation.summary_source(r, row),        # report_pdf / web_intro / None
         "needs_review": r.summary_check == CHECK_NEEDS_REVIEW,
         "summary_pending": bool(r.summary_pending),
         "duplicate_of": r.duplicate_of,
@@ -170,6 +181,39 @@ def omitted_reason(r: Report) -> str:
     return omitted_reason_code(r)[0]
 
 
+def _max_report_chars() -> int:
+    """How much of a PDF text the summary step reads at most. Only asked for when a report does not say how much
+    was read; a settings file that cannot be read never breaks the page of a report."""
+    try:
+        return load_summarize_settings().max_report_chars
+    except SettingsError as exc:
+        print(f"[api] config/summarize.toml 讀取失敗，用預設的字數上限：{exc}", file=sys.stderr)
+        return SummarizeSettings.max_report_chars
+
+
+def _from_earlier_pdf(r: Report) -> bool:
+    """The summary was written from a PDF that has been replaced since (the summary step will write it again)."""
+    return r.summary_basis == BASIS_REPORT_PDF and not summary_is_from_saved_pdf(r)
+
+
+def _summary_full_text(r: Report) -> str | None:
+    """The stored full text the saved summary was written from: for a report_pdf summary the part of the PDF text
+    that was read (the rest can be millions of characters and is not looked at), else the text of the web page
+    (also when a PDF arrived after the summary was written). None when the summary was written from an earlier PDF:
+    that text is not kept."""
+    if _from_earlier_pdf(r):
+        return None
+    if r.summary_basis == BASIS_REPORT_PDF and r.report_text:
+        return r.report_text[:r.report_text_used_chars or _max_report_chars()]
+    return r.extracted_text
+
+
+def _shown_evidence(r: Report, row: ReportCuration | None) -> str | None:
+    """Why the automatic access has its value; not next to a different value the client chose by hand."""
+    chosen = row.user_report_access if row is not None else None
+    return None if chosen is not None and chosen != r.report_access else r.access_evidence
+
+
 def _quote_items(items: list, field: str, value_key: str, warnings: WarningList) -> list[dict]:
     """cited_numbers / key_numbers with each quote clipped like a source sentence."""
     readable = [x for x in items if isinstance(x, dict) and short_value(x, value_key)]
@@ -191,9 +235,10 @@ def _limit_original_text(r: Report, evidence: list[dict], sentences: list[str | 
     becomes null and says so."""
     reason, reason_code = omitted_reason_code(r)
     limit = EVIDENCE_MAX_CHARS
-    if r.extracted_text:
-        limit = min(limit, len(r.extracted_text) * EVIDENCE_PERCENT // 100)
-    document = f"{r.title or ''}\n{r.extracted_text or r.snippet or ''}"
+    full_text = _summary_full_text(r)
+    if full_text:
+        limit = min(limit, len(full_text) * EVIDENCE_PERCENT // 100)
+    document = f"{r.title or ''}\n{full_text or r.snippet or ''}"
     order = sorted(range(len(evidence)), key=lambda i: (
         sentences[i] is None, 0 if sentences[i] is None else document.find(sentences[i])))
     slots = [(evidence[i], key) for key in ("source_sentence", "ai_quote") for i in order]
@@ -265,7 +310,8 @@ def number_evidence(r: Report, cited: list,
                     fields: list[tuple[str, str]]) -> tuple[list[dict], list[str | None]]:
     """Every data number in the checked fields with its source sentence, and those sentences as
     they are in the article. The caller applies _limit_original_text before returning them."""
-    source = r.extracted_text or r.snippet or ""
+    source = _summary_full_text(r) or r.snippet or ""
+    earlier_pdf = _from_earlier_pdf(r)      # its text is gone: nothing can be looked up, which says nothing about a number
     valid = [c for c in cited if isinstance(c, dict) and "number" in c and short_value(c, "number")]
     out, sentences = [], []
     for c in valid:
@@ -281,6 +327,11 @@ def number_evidence(r: Report, cited: list,
         sentence = find_source_sentence(number, source, r.title) if source else None
         out.append(_evidence(number, False, None, sentence, fields))
         sentences.append(sentence)
+    if earlier_pdf:
+        reason, reason_code = omitted_reason_code(r)
+        for entry in out:
+            entry.update(found=True, source_sentence=None, omitted=True, omitted_reason=reason, omitted_code=reason_code)
+        sentences = [None] * len(out)
     return out, sentences
 
 
@@ -349,6 +400,16 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
         "summarized_at": iso_utc(r.summarized_at),
         "summary_prompt_version": r.summary_prompt_version,
         "filter_prompt_version": r.filter_prompt_version,
+        # full report B: the saved PDF (never its text, never its file name) and why the access has its value
+        "pdf_pages": r.pdf_pages,
+        "pdf_bytes": r.pdf_bytes,
+        "pdf_source": r.pdf_source,
+        "pdf_url": r.pdf_url,
+        "access_evidence": _shown_evidence(r, row),
+        "report_error": r.report_error,
+        "report_text_used_chars": r.report_text_used_chars,
+        "report_text_cut": (r.report_text_used_chars is not None and not _from_earlier_pdf(r)
+                            and r.report_text_used_chars < len(r.report_text or "")),
     })
     item["number_evidence"] = evidence
     item["english"] = english_item(r, warnings)      # saved English version (routes_english), or None
@@ -460,7 +521,7 @@ def list_reports(
         total = session.scalar(select(func.count(Report.id)).outerjoin(ReportCuration, joined).where(where))
         rows = session.execute(
             select(Report, ReportCuration).outerjoin(ReportCuration, joined)
-            .options(defer(Report.extracted_text)).where(where)
+            .options(defer(Report.extracted_text), defer(Report.report_text)).where(where)
             .order_by(curation.full_report_first(), Report.created_at.desc(), Report.id.desc())
             .offset((page - 1) * page_size).limit(page_size)).all()
         items = [list_item(r, row) for r, row in rows]
@@ -508,6 +569,115 @@ def report_detail(report_id: BoundedId, request: Request) -> dict:
         return detail_item(r, session.get(ReportCuration, report_id))
 
 
+# ---------- the saved PDF of a report (full report B) ----------
+
+PDF_NOT_FOUND = "這篇報告沒有已保存的 PDF"
+STEP_PDF = "report_pdf"
+MAX_PDF_TITLE_CHARS = 150
+
+
+def pdf_file_title(title: str | None, report_id: int) -> str:
+    """The report's title as a file name: no path separators, no double quotes, no control or other invisible
+    characters (Unicode categories C*), at most MAX_PDF_TITLE_CHARS; empty -> report-<id>."""
+    cleaned = "".join(c for c in (title or "") if c not in '/\\"' and not unicodedata.category(c).startswith("C"))
+    return cleaned.strip()[:MAX_PDF_TITLE_CHARS].strip() or f"report-{report_id}"
+
+
+def pdf_disposition(report_id: int, title: str | None, download: bool) -> str:
+    """Content-Disposition of a saved PDF, ASCII only: a plain fallback name made of the report number, and the
+    title percent-encoded in filename* (RFC 5987), so nothing in a title can end or add a header."""
+    encoded = quote(pdf_file_title(title, report_id), safe="")
+    return (f"{'attachment' if download else 'inline'}; filename=\"report-{report_id}.pdf\"; "
+            f"filename*=UTF-8''{encoded}.pdf")
+
+
+def _pdf_max_bytes(app: FastAPI) -> int:
+    """No saved PDF is larger than the download limit of the extract settings (read once, on first use)."""
+    if getattr(app.state, "pdf_max_bytes", None) is None:
+        app.state.pdf_max_bytes = int(load_extract_settings().max_download_mb * 1024 * 1024)
+    return app.state.pdf_max_bytes
+
+
+PDF_CHUNK_BYTES = 256 * 1024
+
+
+def _open_saved_pdf(path: Path, max_bytes: int) -> tuple[BinaryIO, int]:
+    """The file opened at its first byte, and its size. Only the first bytes are read here. Raises OSError when it
+    is not there or is not a file, ValueError when it is larger than any PDF the system saves or is not a PDF."""
+    handle = open(path, "rb")
+    try:
+        size = os.fstat(handle.fileno()).st_size
+        if size > max_bytes:
+            raise ValueError("larger than the download limit")
+        if handle.read(len(PDF_START)) != PDF_START:
+            raise ValueError("not a PDF")
+        handle.seek(0)
+    except BaseException:
+        handle.close()
+        raise
+    return handle, size
+
+
+def _pdf_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
+    """The first `size` bytes of the file in pieces (the length already promised in Content-Length)."""
+    while size > 0 and (piece := handle.read(min(PDF_CHUNK_BYTES, size))):
+        size -= len(piece)
+        yield piece
+
+
+class SavedPdfResponse(StreamingResponse):
+    """Sends an open file piece by piece, so a large PDF is never held in memory, and closes it at the end, also
+    when the browser goes away. Not a FileResponse: that one adds ETag, Last-Modified and partial answers."""
+
+    def __init__(self, handle: BinaryIO, size: int, headers: dict[str, str]):
+        super().__init__(_pdf_chunks(handle, size), media_type="application/pdf",
+                         headers={**headers, "Content-Length": str(size)})
+        self._handle = handle
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._handle.close()
+
+
+def _log_missing_pdf(request: Request, report_id: int, why: str) -> None:
+    """A report says it has a PDF and the file cannot be served: never silent. The folder is not written down."""
+    try:
+        log_activity(STEP_PDF, result_count=1, kept_count=0,
+                     reason=f"report_id={report_id} | by {request.state.session.username}",
+                     error=f"資料庫記錄這篇報告有已保存的 PDF，但檔案無法提供（{why}）",
+                     engine=request.app.state.auth_log_engine)
+    except Exception as exc:
+        print(f"[api] PDF 的動態紀錄寫入失敗：{redact(f'{type(exc).__name__}: {exc}')}（report_id={report_id}）",
+              file=sys.stderr)
+
+
+def report_pdf(report_id: BoundedId, request: Request,
+               download: Annotated[str | None, Query(description="1：下載（attachment）；不給：在瀏覽器開啟")] = None,
+               ) -> Response:
+    """The saved PDF of a report (login required). The file is found only through the sha256 stored for the
+    report: nothing in the request names a file."""
+    if request.query_params.getlist("download") not in ([], ["1"]):
+        raise ApiError(422, "參數錯誤：download 只能是 1", code=INVALID)
+    with Session(request.app.state.engine) as session:
+        # below 1 there is no report; not asking also keeps huge negative numbers away from SQLite
+        found = (session.execute(select(Report.title, Report.pdf_sha256).where(Report.id == report_id)).first()
+                 if report_id >= 1 else None)
+    if found is None:
+        raise ApiError(404, "找不到這篇報告", code="report.not_found")
+    title, sha256 = found
+    if not is_pdf_sha256(sha256):
+        raise ApiError(404, PDF_NOT_FOUND, code="report.pdf_not_found")
+    try:
+        handle, size = _open_saved_pdf(pdf_path(sha256), _pdf_max_bytes(request.app))
+    except (OSError, ValueError) as exc:
+        _log_missing_pdf(request, report_id, type(exc).__name__)
+        raise ApiError(404, PDF_NOT_FOUND, code="report.pdf_not_found") from None
+    return SavedPdfResponse(handle, size, {"Content-Disposition": pdf_disposition(report_id, title, download == "1"),
+                                           "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 def default_keyword_loader(path=None):
     """Read the keyword workbook (or, for a .json path, the keywords.json of the server), re-reading only
     when the file changes."""
@@ -533,3 +703,6 @@ def register(app: FastAPI) -> None:
                       dependencies=login)
     app.add_api_route("/api/reports/{report_id}", report_detail, methods=["GET"], tags=["reports"],
                       dependencies=login)
+    app.state.pdf_max_bytes = None                         # read on first use
+    app.add_api_route("/api/reports/{report_id}/pdf", report_pdf, methods=["GET"], tags=["reports"],
+                      dependencies=login, response_class=Response)

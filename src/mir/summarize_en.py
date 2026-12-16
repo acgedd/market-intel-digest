@@ -35,13 +35,14 @@ from sqlalchemy.orm import Session
 
 from mir.budget import BUDGET_CODE, DAILY_CODE, budget_status, exceeded_message, exceeded_params
 from mir.coded import CodedError
-from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED, ActivityLog, Report,
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_SUMMARIZED,
+                    ActivityLog, Report,
                     log_activity)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
 from mir.prompts import load_prompt, neutralize_tags
-from mir.settings import EnglishSettings
-from mir.summarize import (DATE_UNKNOWN_NOTE, READERS, OutputError, parse_output, report_input,
-                           unsupported_numbers)
+from mir.settings import EnglishSettings, SummarizeSettings, load_summarize_settings
+from mir.summarize import (DATE_UNKNOWN_NOTE, READERS, OutputError, estimate_text_cost_usd, parse_output,
+                           saved_summary_input, unsupported_numbers)
 
 STEP_CALL = "summarize_en"            # one row per AI call (written by llm.py)
 STEP_RESULT = "summarize_en_result"   # one row per request
@@ -52,7 +53,8 @@ MAX_WORDS = 180
 CALL_TIMEOUT_SECONDS = 120
 CALL_MAX_RETRIES = 1
 READER_LABEL_EN = {"業務": "Sales", "研發": "R&D", "PM": "Product management", "主管": "Executives"}
-BASIS_LABEL_EN = {"full_text": "full text", BASIS_SNIPPET_ONLY: "search snippet only (not the full text)"}
+BASIS_LABEL_EN = {"full_text": "full text", BASIS_SNIPPET_ONLY: "search snippet only (not the full text)",
+                  BASIS_REPORT_PDF: "full text of the report PDF"}
 
 
 # ---------- model output ----------
@@ -181,6 +183,8 @@ def build_prompt(r: Report, basis: str, content: str, readers: list[dict], versi
     full_len = len(r.extracted_text or "")
     if basis == "full_text" and full_len > max_chars:
         label = f"first {max_chars} characters of the full text ({full_len} in all)"
+    if basis == BASIS_REPORT_PDF and len(r.report_text or "") > len(content):
+        label = f"first {len(content)} characters of the text of the report PDF ({len(r.report_text)} in all)"
     return load_prompt(
         f"{version}_input",
         title=neutralize_tags(r.title or "(no title)"),
@@ -214,10 +218,13 @@ def with_label(summary: str, basis: str | None) -> str:
 
 def write_english(report_id: int, *, settings: EnglishSettings, max_input_chars: int, engine, write_engine,
                   write_session: Callable[[], AbstractContextManager[Session]], by: str,
-                  client=None, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> EnglishResult:
+                  client=None, now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                  summarize_settings: SummarizeSettings | None = None) -> EnglishResult:
     """Write the English version of one report, or return the one already there.
 
     engine: read engine; write_engine: for activity_log rows; write_session(): one write transaction.
+    summarize_settings: the cost cap of one report for a summary read from a saved PDF ([full_report] in
+    config/summarize.toml); None = read from the project's file when it is needed.
     Raises an EnglishError subclass when nothing was written.
     """
     r = _load(report_id, engine)
@@ -227,7 +234,7 @@ def write_english(report_id: int, *, settings: EnglishSettings, max_input_chars:
         _refuse(r, by, write_engine, Busy("另一篇英文版正在產生，請稍候幾秒再按一次"))   # code english.busy
     try:
         return _write(_load(report_id, engine), settings, max_input_chars, engine, write_engine, write_session,
-                      by, client, now)
+                      by, client, now, summarize_settings)
     finally:
         _one_at_a_time.release()
 
@@ -270,14 +277,29 @@ def monthly_over_budget(engine, now: datetime) -> EnglishError | None:
     return OverBudget(exceeded_message(status), code=BUDGET_CODE, params=exceeded_params(status))
 
 
-def _write(r, settings, max_input_chars, engine, write_engine, write_session, by, client, now):
+def pdf_too_costly(content: str, summarize_settings: SummarizeSettings | None) -> NotReady | None:
+    """The same guard as the Chinese summary has before it sends the text of a saved PDF: the estimated input
+    cost of one read (summarize.estimate_text_cost_usd; a rewrite repeats it) must not be above the cap of one
+    report. The Chinese summary passed it with the same text, so this only refuses when the cap was lowered
+    since, or the summary was written before the guard looked at the text."""
+    cap = summarize_settings or load_summarize_settings()
+    estimate, limit = estimate_text_cost_usd(content, cap), cap.max_cost_usd_per_report
+    if estimate <= limit:
+        return None
+    return NotReady(f"這篇的完整報告 PDF 太長：英文版預估費用 US${estimate:.2f} 超過單份上限 US${limit:g}，沒有產生"
+                    "（上限在 config/summarize.toml 的 [full_report]）", code="english.report_too_costly",
+                    params={"estimate_usd": f"{estimate:.2f}", "limit_usd": f"{limit:g}"})
+
+
+def _write(r, settings, max_input_chars, engine, write_engine, write_session, by, client, now,
+           summarize_settings=None):
     report_id = r.id
     if r.summary_en:                       # written while this request waited for the lock
         return EnglishResult(report_id, generated=False, check=r.summary_en_check)
     if r.status != STATUS_SUMMARIZED or not r.summary:
         _refuse(r, by, write_engine, NotReady("這篇還沒有中文摘要，不能產生英文版", code="english.no_summary"))
     readers = readers_to_cover(r)
-    prepared = report_input(r, max_input_chars)
+    prepared = saved_summary_input(r, max_input_chars)     # the same source as the Chinese summary
     if not readers or prepared is None:
         _refuse(r, by, write_engine, NotReady("這篇的摘要資料不完整（沒有讀者或原文），不能產生英文版",
                                               code="english.incomplete"))
@@ -288,6 +310,9 @@ def _write(r, settings, max_input_chars, engine, write_engine, write_session, by
         _refuse(r, by, write_engine, refused)
 
     basis, content = prepared
+    too_costly = pdf_too_costly(content, summarize_settings) if basis == BASIS_REPORT_PDF else None
+    if too_costly:
+        _refuse(r, by, write_engine, too_costly)
     source = f"{r.title or ''}\n{content}"      # what the model saw = what numbers are checked against
     version = settings.prompt_version
     system = load_prompt(version)

@@ -361,7 +361,7 @@ def test_fp22_the_report_is_picked_up_once_the_cap_allows_it(engine):
 # a PDF that arrives after the summary: --redo
 # ======================================================================
 
-def test_fp18_a_summary_written_before_the_pdf_arrived_stays_until_it_is_redone(engine):
+def test_fp18_a_summary_written_before_the_pdf_arrived_stays_until_it_is_written_again(engine):
     rid = add(engine, report_text=None, web=ts.SOURCE)
     run(engine, ts.FakeClient(ts.output()))
     assert get(engine, rid).summary_basis == db.BASIS_FULL_TEXT
@@ -369,9 +369,11 @@ def test_fp18_a_summary_written_before_the_pdf_arrived_stays_until_it_is_redone(
         r = session.get(db.Report, rid)
         r.report_text, r.pdf_sha256, r.report_access = PDF_TEXT, SHA, "free"
     untouched = ts.FakeClient(ts.output())
-    assert run(engine, untouched).rows == [] and untouched.calls == []
+    assert run(engine, untouched, ids=[rid]).rows == [] and untouched.calls == []
     r = get(engine, rid)
     assert r.summary_basis == db.BASIS_FULL_TEXT and r.report_text_used_chars is None      # still 僅網頁介紹
+    run(engine, untouched)                                         # a run over everything that waits
+    assert get(engine, rid).summary_basis == "report_pdf" and PDF_MARK in prompt(untouched)
 
 
 def test_fp17_redo_after_the_pdf_arrived_writes_the_summary_from_the_pdf(engine):
