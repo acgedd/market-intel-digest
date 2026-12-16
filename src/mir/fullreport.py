@@ -17,7 +17,7 @@ be used up by reports that keep failing.
    A "pdf" link must answer with a PDF. A "page" link (a download button) is read once: a PDF is taken as it is;
    on an HTML page only its PDF links are added to the candidates (one level, never further) and its form is
    remembered.
-   A link that holds a user name or password is never requested.
+   A link that holds a user name or password, or that is not a valid address, is never requested.
 4. A downloaded file must start with %PDF-, is parsed in a separate process (page limit, decompression limits, time
    limit; an encrypted or broken file fails), must hold between min_pdf_text_chars and max_pdf_text_chars
    characters of text, and must be the report and not another file of the site (title_match.py; not asked when the
@@ -58,7 +58,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
-from urllib.parse import quote, urldefrag, urlsplit
+from urllib.parse import quote, urldefrag
 
 import httpx
 from sqlalchemy import and_, func, or_, select
@@ -68,9 +68,10 @@ from mir import curation
 from mir.db import (BASIS_REPORT_PDF, CONTENT_FULL_REPORT, EXTRACT_BLOCKED, EXTRACT_OK, EXTRACT_RESTRICTED,
                     PROJECT_ROOT, STATUS_EXCLUDED, Report, ReportCuration, get_engine, has_pdf, init_db, is_pdf_sha256,
                     log_activity, new_run_id, redact, summary_is_from_saved_pdf)
-from mir.extract import (DownloadTooLarge, PoliteFetcher, UnsafeAddress, _has_word, _host, _kind, detect_form,
-                         find_report_links, has_credentials, has_form_script, offers_another_document,
-                         parse_pdf_isolated, timeout_seconds_of)
+from mir.extract import (CredentialsInUrl, DownloadTooLarge, MalformedUrl, PoliteFetcher, RestrictedSite, UnsafeAddress,
+                         UnsupportedEncoding, _has_word, _host, _kind, detect_form, display_url, find_report_links,
+                         has_form_script, html_page_problem, offers_another_document, parse_pdf_isolated,
+                         stored_url, timeout_seconds_of)
 from mir.settings import (ExtractSettings, FullReportSettings, SettingsError, load_extract_settings,
                           load_fullreport_settings)
 from mir.title_match import link_scorer, pdf_matches_title
@@ -81,6 +82,7 @@ PDF_SOURCE_DOWNLOAD = "download"
 PDF_START = b"%PDF-"            # the first bytes of every file that is saved or served
 MAX_ERROR_CHARS = 500
 MAX_SHOWN_URL_CHARS = 120
+MAX_LINK_CHARS = 2000           # a longer link is not requested (what a redirect leads to may be longer)
 
 ACCESS_FREE = "free"
 ACCESS_FORM = "form_required"
@@ -103,6 +105,9 @@ WHY_NO_TEXT = "沒有可讀文字"
 WHY_TOO_LONG = "文字過長"
 WHY_OTHER_DOCUMENT = "PDF 與報告不符"
 WHY_CREDENTIALS = "連結含帳號密碼"
+WHY_MALFORMED = "連結格式不正確"
+WHY_ENCODING = "不支援的壓縮格式"
+WHY_PAGE = "網頁無法讀取"
 WHY_WRITE = "寫入失敗"
 WHY_STORE = "結果無法寫入資料庫"
 WHY_NETWORK = "連線失敗"
@@ -161,7 +166,7 @@ def pdf_path(sha256: str) -> Path:
 
 @dataclass
 class SavedPdf:
-    url: str                # final URL the file came from
+    url: str                # where the file came from, as it is shown: the final URL without a temporary key
     sha256: str
     size: int
     pages: int | None
@@ -238,12 +243,9 @@ def _candidates(links: list[dict], gated: bool) -> list[_Candidate]:
 
 
 def _shown(url: str) -> str:
-    """A URL as it is written into a reason: without a user name or password, without the character that separates
-    two reasons, and cut, so three reasons fit in report_error."""
-    parts = urlsplit(url)
-    if "@" in parts.netloc:
-        url = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
-    url = url.replace(REASON_SEPARATOR, quote(REASON_SEPARATOR))
+    """A URL as it is written into a reason: without a password or a temporary key (extract.display_url), without
+    the character that separates two reasons, and cut, so three reasons fit in report_error. Never raises."""
+    url = display_url(url).replace(REASON_SEPARATOR, quote(REASON_SEPARATOR))
     return url if len(url) <= MAX_SHOWN_URL_CHARS else url[:MAX_SHOWN_URL_CHARS] + "…"
 
 
@@ -289,7 +291,7 @@ def _form_evidence(form: dict, url: str) -> str:
         parts.append("表單：" + "、".join(form["signals"]))
     if form["cta"]:
         parts.append("按鈕「" + "」「".join(form["cta"][:2]) + "」")
-    return f"需要填表單才能取得（{'；'.join(parts) or '頁面上有表單'}）：{url}"
+    return f"需要填表單才能取得（{'；'.join(parts) or '頁面上有表單'}）：{display_url(url)}"
 
 
 def _pdf_problem(reason: str) -> str:
@@ -326,10 +328,17 @@ def _write_pdf(body: bytes, sha256: str) -> bool:
     return True
 
 
+# More than 100 spaces or 40 digits in a row: no text a person wrote. They only make every later step slower.
+_LONG_SPACE = re.compile(r"(?<![^\S\n])([^\S\n]{100})[^\S\n]++")
+_LONG_NUMBER = re.compile(r"(?<!\d)(\d{40})\d++")
+
+
 def storable(text: str) -> str:
     """Text as the database can hold it. What a PDF parser returns may hold NUL characters and halves of
-    surrogate pairs, which SQLite (UTF-8) refuses: NUL is dropped, what cannot be UTF-8 becomes "?"."""
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    surrogate pairs, which SQLite (UTF-8) refuses: NUL is dropped, what cannot be UTF-8 becomes "?". Absurd runs
+    of spaces and digits are cut to 100 and 40."""
+    text = text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    return _LONG_NUMBER.sub(r"\1", _LONG_SPACE.sub(r"\1", text))
 
 
 def remove_unreferenced_pdf(engine, sha256: str, *, report_id: int, run_id: str | None = None) -> bool:
@@ -385,24 +394,49 @@ def _check_and_save(search: _Search, body: bytes, final_url: str, candidate: _Ca
     except OSError as exc:          # the path stays out of the reason: it is shown to the client
         search.failures.append(f"{WHY_WRITE}（{type(exc).__name__}）：{_shown(final_url)}")
         return
-    search.pdf = SavedPdf(url=final_url, sha256=sha256, size=len(body), pages=outcome.pages, text=text,
-                          written=written)
+    search.pdf = SavedPdf(url=display_url(stored_url(candidate.url, final_url)), sha256=sha256, size=len(body),
+                          pages=outcome.pages, text=text, written=written)
+
+
+def _link_problem(fetcher: PoliteFetcher, url: str) -> str | None:
+    """Why a link is not requested at all, or None. A link to a restricted site is not a problem of the link:
+    fetch() answers it without connecting."""
+    if len(url) > MAX_LINK_CHARS:
+        return WHY_MALFORMED
+    try:
+        fetcher.vet(url)
+    except CredentialsInUrl:
+        return WHY_CREDENTIALS
+    except MalformedUrl:
+        return WHY_MALFORMED
+    except UnsafeAddress:               # the scheme, or no host
+        return WHY_SCHEME
+    except RestrictedSite:
+        return None
+    return None
 
 
 def _fetch(search: _Search, url: str):
     """One connection. Returns (body, final URL, content type), or None after noting why there is no answer.
     Anything unexpected is raised to the caller (the report is then written as failed)."""
-    if urlsplit(url).scheme not in ("http", "https"):
-        search.failures.append(f"{WHY_SCHEME}：{_shown(url)}")
-        return None
-    if has_credentials(url):
-        search.failures.append(f"{WHY_CREDENTIALS}：{_shown(url)}")
+    refused = _link_problem(search.fetcher, url)
+    if refused:                         # nothing is requested: not a connection
+        search.failures.append(f"{refused}：{_shown(url)}")
         return None
     search.connections += 1
     try:
         early, body, final_url, content_type = search.fetcher.fetch(url)
     except UnsafeAddress as exc:
         search.failures.append(f"{WHY_INTERNAL}（{exc}）：{_shown(url)}")
+        return None
+    except CredentialsInUrl as exc:     # a redirect leads there
+        search.failures.append(f"{WHY_CREDENTIALS}：{_shown(exc.url)}")
+        return None
+    except MalformedUrl:                # ... or to an address that is none
+        search.failures.append(f"{WHY_MALFORMED}：{_shown(url)}")
+        return None
+    except UnsupportedEncoding as exc:
+        search.failures.append(f"{WHY_ENCODING}（{exc.encoding}）：{_shown(url)}")
         return None
     except DownloadTooLarge as exc:
         search.failures.append(f"{WHY_TOO_LARGE}（{exc}）：{_shown(url)}")
@@ -414,10 +448,11 @@ def _fetch(search: _Search, url: str):
     except httpx.HTTPError as exc:
         search.failures.append(f"{WHY_NETWORK}（{type(exc).__name__}）：{_shown(url)}")
         return None
-    if early is None and has_credentials(final_url):     # a redirect led there: such an address is never stored
-        search.failures.append(f"{WHY_CREDENTIALS}：{_shown(final_url)}")
-        return None
     if early is None:
+        problem = html_page_problem(body) if _kind(content_type, body) == "html" else None
+        if problem:
+            search.failures.append(f"{WHY_PAGE}（{problem}）：{_shown(final_url)}")
+            return None
         return body, final_url, content_type
     reason, where = early.reason or "", _shown(early.final_url or url)
     code = _HTTP_CODE.search(reason)
@@ -512,7 +547,8 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
             body, final_url, content_type = answer
             found = _kind(content_type, body)
             if found == "pdf":                  # the report itself is a PDF
-                result.page_read, result.links = True, [{"url": final_url, "text": "", "kind": "pdf"}]
+                result.page_read, result.links = True, [{"url": stored_url(page_url, final_url), "text": "",
+                                                          "kind": "pdf"}]
                 search.own_urls |= {urldefrag(final_url)[0]}
                 _check_and_save(search, body, final_url, _Candidate(page_url, "pdf"))
             elif found == "html":
@@ -535,7 +571,7 @@ def find_full_report(report: Report, fetcher: PoliteFetcher, settings: FullRepor
     elif search.failures:
         result.access, result.evidence = ACCESS_FAILED, EVIDENCE_FAILED + search.failures[0]
     elif search.page_without_pdf:
-        result.evidence = EVIDENCE_NO_PDF_ON_PAGE + search.page_without_pdf
+        result.evidence = EVIDENCE_NO_PDF_ON_PAGE + display_url(search.page_without_pdf)
     elif search.untried:
         result.evidence = (f"已達每篇報告的連線上限（{settings.max_connections_per_report} 次），"
                            f"還有 {search.untried} 個連結沒有試")

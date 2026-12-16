@@ -33,7 +33,8 @@ min_interval_seconds = 1.0
 
 # Give up on a page after this many seconds.
 timeout_seconds = 20
-# ... and on a page or file that keeps coming in slowly after this many seconds in all.
+# ... and on a page or file that keeps coming in slowly after this many seconds in all
+# (redirects and robots.txt included).
 max_download_seconds = 120
 
 # Larger files are not downloaded (extract_status "failed", reason logged).

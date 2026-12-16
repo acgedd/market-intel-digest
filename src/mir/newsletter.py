@@ -40,7 +40,7 @@ from mir.coded import CodedError
 from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, STATUS_ERROR, STATUS_OK, STATUS_SUMMARIZED,
                     ActivityLog, NewsletterDraft, NewsletterUse, Report, ReportCuration, log_activity, redact)
 from mir.llm import LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet, has_api_key
-from mir.prompts import load_prompt, neutralize_tags
+from mir.prompts import bracket_tags, load_prompt, neutralize_tags
 from mir.quality import NEWSLETTER_LEVELS, newsletter_eligible
 from mir.settings import NEWSLETTER_SETTINGS_PATH, NewsletterSettings  # noqa: F401  (path re-exported for tests)
 from mir.summarize import OutputError, listed_readers, parse_output, unsupported_numbers
@@ -510,13 +510,12 @@ def check_output(out: NewsletterOutput, planned: list[Report], settings: Newslet
 
 # ---------- prompt ----------
 
-_REPORT_TAG_RE = re.compile(r"<\s*/?\s*reports?(?![A-Za-z0-9_])[^>]*>", re.IGNORECASE)
+_REPORT_TAG_RE = re.compile(r"<\s*+(?:/\s*+)?+reports?(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 def _fence(text: str) -> str:
     """Text from the web or the AI placed inside <report>: it cannot open or close the tags around it."""
-    text = neutralize_tags(text or "")
-    return _REPORT_TAG_RE.sub(lambda m: "[" + m.group(0).strip("<>").strip() + "]", text)
+    return bracket_tags(neutralize_tags(text or ""), _REPORT_TAG_RE)
 
 
 def _json_list(text: str | None) -> list:
