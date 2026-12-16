@@ -61,8 +61,8 @@ def through(engine, settings, monkeypatch, *, title, html, files, url=f"{SITE}/r
 FORTINET = "2026 State of OT Cybersecurity Report | Fortinet"
 WRONG = {
     "vendor brief": (FORTINET, "https://www.fortinet.com", "Fortinet", "/files/sb-sd-wan.pdf",
-                     "Solution brief: Secure SD-WAN", "Fortinet Secure SD-WAN solution brief. Copyright 2026 Fortinet"),
-    "vendor brief, host unknown": (FORTINET, SITE, None, "/files/sb-sd-wan.pdf", "Solution brief: Secure SD-WAN",
+                     "Secure SD-WAN for branches", "Fortinet Secure SD-WAN solution brief. Copyright 2026 Fortinet"),
+    "vendor brief, host unknown": (FORTINET, SITE, None, "/files/sb-sd-wan.pdf", "Secure SD-WAN for branches",
                                    "Fortinet Secure SD-WAN solution brief. Copyright 2026 Fortinet"),
     "customer story": ("OT Cybersecurity Report | Rockwell Automation", "https://www.rockwellautomation.com",
                        "Rockwell Automation", "/files/brewery.pdf", "Read more",
@@ -311,6 +311,48 @@ def test_fp01_the_extract_step_knows_the_title_of_the_page(engine):
                    title="Sample preparation in food plants")
     extract.run_extract(engine=engine, fetcher=fetcher(Web({url: page(html)})), today=date(2026, 12, 15), run_id="x")
     assert [x["url"] for x in json.loads(get(engine, rid).report_links)] == [f"{SITE}/files/sample-preparation.pdf"]
+
+
+SURVEY = "Sygnia Released the 2026 CISO Survey: The State of Incident Response Readiness"
+CRYPTO, BRIEF = f"{SITE}/up/Security-in-Crypto-2026-2.pdf", f"{SITE}/up/IR_Solution-Brief_Aug-2025.pdf"
+DATASHEET, SURVEY_PAGE = f"{SITE}/up/retainer.pdf", f"{SITE}/guides-and-tools/ciso-survey-2026/"
+SURVEY_HTML = (f'<a href="{CRYPTO}">Guides and tools The Crypto Threat Environment</a>'
+               f'<a href="{BRIEF}">Incident Response and Retainer</a>'
+               f'<a href="{DATASHEET}">Datasheet Incident Response and Retainer</a>'
+               + "".join(f'<a href="{SITE}/up/unrelated-{i}.pdf">Guide {i}</a>' for i in range(8))
+               + f'<a href="{SURVEY_PAGE}">Download the 2026 CISO Survey</a>')
+
+
+def test_fp03_the_link_that_names_the_report_is_kept_and_tried_before_unrelated_files(engine, project, pdf_dir,
+                                                                                     monkeypatch):
+    report_file = f"{SITE}/up/ciso-survey-2026.pdf"
+    fake_parser(monkeypatch, "The 2026 CISO survey. The state of incident response readiness. " + FILLER)
+    rid = add_report(engine, f"{SITE}/news/ciso", title=SURVEY, publisher="Sygnia", links=None)
+    web = Web({f"{SITE}/news/ciso": page(article(SURVEY_HTML, title=SURVEY)), report_file: pdf(pdf_bytes("survey")),
+               SURVEY_PAGE: page(article(f'<a href="/up/other.pdf">Other</a><a href="{report_file}">PDF</a>'))})
+    run(engine, web, project)
+    r = get(engine, rid)
+    assert web.fetched() == [f"{SITE}/news/ciso", SURVEY_PAGE, report_file]
+    assert r.report_access == "free" and r.pdf_url == report_file
+    stored = json.loads(r.report_links)
+    assert len(stored) == 5 and stored[0]["url"] == SURVEY_PAGE
+    assert not {BRIEF, DATASHEET} & {x["url"] for x in stored}              # a brief and a datasheet, as named
+
+
+def test_fp03_links_stored_in_the_old_order_are_sorted_when_they_are_tried(engine, project, pdf_dir):
+    old = [link(f"{SITE}/up/unrelated-{i}.pdf", text=f"Guide {i}") for i in range(4)]
+    rid = add_report(engine, title=SURVEY, links=[link(CRYPTO, text="The Crypto Threat Environment"), *old[:3],
+                                                  link(SURVEY_PAGE, "page", text="Download the 2026 CISO Survey")])
+    web = Web({SURVEY_PAGE: page(article('<form><input type="email" name="email"></form>'))})
+    run(engine, web, project)
+    assert web.fetched() == [SURVEY_PAGE, CRYPTO, old[0]["url"]]
+    assert get(engine, rid).report_access == "form_required"
+
+
+def test_fp04_links_that_match_equally_keep_the_old_order(project):
+    html = ('<a href="/p1">Download one</a><a href="/a.pdf">A</a><a href="/p2">Download two</a><a href="/b.pdf">B</a>')
+    for title in (None, "", "White paper", SURVEY):
+        assert links_of(html, project, title=title) == [f"{SITE}/{x}" for x in ("a.pdf", "b.pdf", "p1", "p2")]
 
 
 def write(tmp_path: Path, text: str, name: str) -> Path:

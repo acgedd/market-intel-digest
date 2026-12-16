@@ -120,7 +120,9 @@ find_report_links(body: bytes, base_url: str, settings: FullReportSettings, titl
 - [R2] left out: links to ignored_link_hosts, and links whose text or URL path has one of other_document_words that the
   title does not have (the text does not count against a file that is itself named like the report);
 - "text" is the visible text of the link with runs of white space made one space, at most 120 characters;
-- order: all "pdf" before all "page", each in document order; at most 5 in total.
+- order: [R2] by how many different title words are in the link text and the URL path (0 without a subject word), the
+  most first; equals, and everything without a title: all "pdf" before all "page", each in document order; at most 5
+  in total, the first ones of that order.
 
 detect_form(body: bytes, settings: FullReportSettings, title: str | None = None) -> dict | None
 - signals: names of the form_signals groups with a marker in the HTML, plus "form" when the page has a <form> with an
@@ -178,7 +180,8 @@ For each report, in this order:
    「付費網站清單」 for the list, and the HTTP status ("HTTP 401" / "HTTP 402", from extract_error) otherwise.
 2. Candidates = stored report_links. NULL (old report) -> the page (final_url or url) is fetched once (counts as one
    connection) and find_report_links / detect_form run on it; the results are stored.
-3. Try the candidates in order while fewer than max_connections_per_report connections were made (a connection = one
+3. Try the candidates ([R2] sorted the same way with the report's title, also the ones stored earlier; links found on
+   a landing page join that order) while fewer than max_connections_per_report connections were made (a connection = one
    call of PoliteFetcher.fetch for a page or a file):
    - kind "pdf": fetch; the answer is a PDF (content type or %PDF- start) -> check it (below).
      Anything else (an HTML page behind a .pdf link) -> that attempt failed: 連結不是 PDF.

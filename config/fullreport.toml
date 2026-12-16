@@ -61,7 +61,7 @@ title_generic_words = [
 other_document_words = [
   "terms", "general conditions", "conditions of sale", "privacy", "cookie", "cookies", "gdpr", "imprint", "eula",
   "license agreement", "code of conduct", "datasheet", "data sheet", "brochure", "catalog", "catalogue",
-  "order form", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
+  "order form", "solution brief", "sample", "flyer", "press kit", "presskit", "case study", "table of contents",
   "條款", "隱私", "型錄", "樣本", "試閱", "目錄",
 ]
 

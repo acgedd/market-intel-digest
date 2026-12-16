@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
@@ -75,7 +76,7 @@ def _canonical(text: str | None) -> str:
 
 def _has_phrase(phrase: str, text: str) -> bool:
     """`phrase` in `text` (both canonical), not in the middle of a longer Latin word or number."""
-    if not phrase:
+    if not phrase or phrase not in text:        # the second only saves time
         return False
     start = "" if _IS_CJK.match(phrase[0]) else rf"(?<![^\W_{_CJK}])"
     end = "" if _IS_CJK.match(phrase[-1]) else rf"(?![^\W_{_CJK}])"
@@ -96,9 +97,9 @@ def _canonical_stems(text: str | None) -> str:
 def names_another_document(text: str, title: str | None, settings: FullReportSettings) -> bool:
     """`text` (a file name, a link text, the path of a URL) has one of other_document_words, as whole words, and the
     title of the report does not: a sample, a brochure, the terms of the site."""
-    spoken, wanted = _canonical_stems(text), _canonical_stems(title)
-    return any(_has_phrase(phrase, spoken) and not _has_phrase(phrase, wanted)
-               for phrase in _phrases(settings.other_document_words))
+    spoken = _canonical_stems(text)
+    named = [phrase for phrase in _phrases(settings.other_document_words) if _has_phrase(phrase, spoken)]
+    return bool(named) and not all(_has_phrase(phrase, _canonical_stems(title)) for phrase in named)
 
 
 def url_words(url: str) -> str:
@@ -251,6 +252,21 @@ def file_names_report(url: str, title: str | None, settings: FullReportSettings)
     """The file name of a URL alone has enough words of the title."""
     name = url_words(url).rsplit("/", 1)[-1]
     return _named(_read_title(title, "", None, settings), _Said(names=(name,)), settings.min_title_match_words)
+
+
+def link_scorer(title: str | None, settings: FullReportSettings, host: str = "",
+                publisher: str | None = None) -> Callable[[str, str], int] | None:
+    """A function (link text, URL) -> how well the link names the report: how many words of the title are in its text
+    and the path of its URL, 0 without a word of the subject. None for a title without a subject (nothing to compare)."""
+    wanted = _read_title(title, host, publisher, settings)
+    if not wanted.subject:
+        return None
+
+    def score(link_text: str, url: str) -> int:
+        said = _Said(link_text, names=(url_words(url),))
+        subject = said.found(wanted.subject)
+        return len(subject) + len(said.found(wanted.general)) if subject else 0
+    return score
 
 
 def _is_piece_of_title(text: str, title: _Title) -> bool:

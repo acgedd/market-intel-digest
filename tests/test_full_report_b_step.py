@@ -225,7 +225,7 @@ def test_fp04_a_page_found_on_the_report_page_is_not_followed(engine, frs, pdf_d
 
 
 def test_fp04_pdf_links_of_the_landing_page_are_tried_after_the_stored_candidates(engine, frs, pdf_dir):
-    stored = f"{SITE}/files/old-link.pdf"
+    stored = f"{SITE}/files/ot-old-link.pdf"                       # names the report as well as the others do
     data = pdf_bytes("landing")
     rid = add_report(engine, links=[link(LANDING, "page"), link(stored)])
     web = Web({LANDING: page(article('<a href="/files/ot-white-paper.pdf">PDF</a>')), PDF_URL: pdf(data)})

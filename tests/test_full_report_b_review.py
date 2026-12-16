@@ -98,11 +98,12 @@ def test_fp01_a_pdf_that_is_not_the_report_is_not_saved(engine, frs, pdf_dir):
 
 def test_fp01_the_next_candidate_is_tried_after_a_pdf_that_does_not_match(engine, frs, pdf_dir):
     data = make_pdf(text="How operational technology is protected. " + PLAIN_TEXT)
-    rid = add_report(engine, title=LONG_TITLE, links=[link(TERMS_URL, text="Terms"), link(LONG_URL, text="Download")])
-    web = Web({TERMS_URL: pdf(make_pdf(text=TERMS_TEXT)), LONG_URL: pdf(data)})
+    terms = LONG_URL.replace(".pdf", "-terms.pdf")                # named as much like the report as the report itself
+    rid = add_report(engine, title=LONG_TITLE, links=[link(terms, text="Terms"), link(LONG_URL, text="Download")])
+    web = Web({terms: pdf(make_pdf(text=TERMS_TEXT)), LONG_URL: pdf(data)})
     run(engine, web, frs)
     r = get(engine, rid)
-    assert web.fetched() == [TERMS_URL, LONG_URL]
+    assert web.fetched() == [terms, LONG_URL]
     assert r.report_access == "free" and r.pdf_url == LONG_URL and r.report_error is None
     assert stored_files(pdf_dir) == [f"{sha256(data)}.pdf"]
 
