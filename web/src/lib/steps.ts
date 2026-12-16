@@ -24,6 +24,8 @@ export const STEP_KEYS: Record<string, MessageKey> = {
   quality_run: "step.quality_run",
   fullreport: "step.fullreport",
   fullreport_run: "step.fullreport_run",
+  report_identity: "step.report_identity",
+  report_identity_result: "step.report_identity_result",
   pipeline_step: "step.pipeline_step",
   pipeline_run: "step.pipeline_run",
   review_file: "step.review_file",
