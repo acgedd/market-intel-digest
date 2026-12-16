@@ -14,13 +14,15 @@ import os
 import re
 import sys
 import unicodedata
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, BinaryIO, Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session, defer
 
@@ -33,12 +35,13 @@ from mir import curation
 from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED,
                     STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256, log_activity, redact)
 from mir.export import clip_quote, join_note, note_parts, short_value
-from mir.fullreport import pdf_path
+from mir.fullreport import PDF_START, pdf_path
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
 from mir.keywords import KeywordConfig, load_keyword_config, load_keyword_json
 from mir.quality import newsletter_eligible
 from mir.review import find_source_sentence, number_places, source_sentence, uncited_numbers
-from mir.settings import SHAREPOINT_SUBFOLDERS, load_extract_settings
+from mir.settings import (SHAREPOINT_SUBFOLDERS, SettingsError, SummarizeSettings, load_extract_settings,
+                          load_summarize_settings)
 from mir.summarize import READERS, SNIPPET_LABEL
 from mir.text_codes import (duplicate_reason_code, english_note_code, reader_reason_flag_code,
                             status_reason_code)
@@ -177,12 +180,29 @@ def omitted_reason(r: Report) -> str:
     return omitted_reason_code(r)[0]
 
 
+def _max_report_chars() -> int:
+    """How much of a PDF text the summary step reads at most. Only asked for when a report does not say how much
+    was read; a settings file that cannot be read never breaks the page of a report."""
+    try:
+        return load_summarize_settings().max_report_chars
+    except SettingsError as exc:
+        print(f"[api] config/summarize.toml 讀取失敗，用預設的字數上限：{exc}", file=sys.stderr)
+        return SummarizeSettings.max_report_chars
+
+
 def _summary_full_text(r: Report) -> str | None:
-    """The stored full text the saved summary was written from: the text of the saved PDF for a report_pdf
-    summary, else the text of the web page (also when a PDF arrived after the summary was written)."""
+    """The stored full text the saved summary was written from: for a report_pdf summary the part of the PDF text
+    that was read (the rest can be millions of characters and is not looked at), else the text of the web page
+    (also when a PDF arrived after the summary was written)."""
     if r.summary_basis == BASIS_REPORT_PDF and r.report_text:
-        return r.report_text
+        return r.report_text[:r.report_text_used_chars or _max_report_chars()]
     return r.extracted_text
+
+
+def _shown_evidence(r: Report, row: ReportCuration | None) -> str | None:
+    """Why the automatic access has its value; not next to a different value the client chose by hand."""
+    chosen = row.user_report_access if row is not None else None
+    return None if chosen is not None and chosen != r.report_access else r.access_evidence
 
 
 def _quote_items(items: list, field: str, value_key: str, warnings: WarningList) -> list[dict]:
@@ -370,7 +390,7 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
         "pdf_bytes": r.pdf_bytes,
         "pdf_source": r.pdf_source,
         "pdf_url": r.pdf_url,
-        "access_evidence": r.access_evidence,
+        "access_evidence": _shown_evidence(r, row),
         "report_error": r.report_error,
         "report_text_used_chars": r.report_text_used_chars,
         "report_text_cut": (r.report_text_used_chars is not None
@@ -563,14 +583,47 @@ def _pdf_max_bytes(app: FastAPI) -> int:
     return app.state.pdf_max_bytes
 
 
-def _read_saved_pdf(path: Path, max_bytes: int) -> bytes:
-    """The whole file, read with a bound. Raises OSError when it is not there or is not a file, ValueError when
-    it is larger than any PDF the system saves."""
-    with open(path, "rb") as handle:
-        data = handle.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError("larger than the download limit")
-    return data
+PDF_CHUNK_BYTES = 256 * 1024
+
+
+def _open_saved_pdf(path: Path, max_bytes: int) -> tuple[BinaryIO, int]:
+    """The file opened at its first byte, and its size. Only the first bytes are read here. Raises OSError when it
+    is not there or is not a file, ValueError when it is larger than any PDF the system saves or is not a PDF."""
+    handle = open(path, "rb")
+    try:
+        size = os.fstat(handle.fileno()).st_size
+        if size > max_bytes:
+            raise ValueError("larger than the download limit")
+        if handle.read(len(PDF_START)) != PDF_START:
+            raise ValueError("not a PDF")
+        handle.seek(0)
+    except BaseException:
+        handle.close()
+        raise
+    return handle, size
+
+
+def _pdf_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
+    """The first `size` bytes of the file in pieces (the length already promised in Content-Length)."""
+    while size > 0 and (piece := handle.read(min(PDF_CHUNK_BYTES, size))):
+        size -= len(piece)
+        yield piece
+
+
+class SavedPdfResponse(StreamingResponse):
+    """Sends an open file piece by piece, so a large PDF is never held in memory, and closes it at the end, also
+    when the browser goes away. Not a FileResponse: that one adds ETag, Last-Modified and partial answers."""
+
+    def __init__(self, handle: BinaryIO, size: int, headers: dict[str, str]):
+        super().__init__(_pdf_chunks(handle, size), media_type="application/pdf",
+                         headers={**headers, "Content-Length": str(size)})
+        self._handle = handle
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._handle.close()
 
 
 def _log_missing_pdf(request: Request, report_id: int, why: str) -> None:
@@ -602,13 +655,12 @@ def report_pdf(report_id: BoundedId, request: Request,
     if not is_pdf_sha256(sha256):
         raise ApiError(404, PDF_NOT_FOUND, code="report.pdf_not_found")
     try:
-        data = _read_saved_pdf(pdf_path(sha256), _pdf_max_bytes(request.app))
+        handle, size = _open_saved_pdf(pdf_path(sha256), _pdf_max_bytes(request.app))
     except (OSError, ValueError) as exc:
         _log_missing_pdf(request, report_id, type(exc).__name__)
         raise ApiError(404, PDF_NOT_FOUND, code="report.pdf_not_found") from None
-    return Response(content=data, media_type="application/pdf",
-                    headers={"Content-Disposition": pdf_disposition(report_id, title, download == "1"),
-                             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    return SavedPdfResponse(handle, size, {"Content-Disposition": pdf_disposition(report_id, title, download == "1"),
+                                           "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
 
 def default_keyword_loader(path=None):
