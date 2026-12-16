@@ -34,6 +34,10 @@ relevance_levels (高 / 中) and that has no summary yet:
    summaries whose PDF was saved after they were written are written again from
    it (select_for_full_text). The old summary stays until the new one passed
    its checks, then is replaced in one transaction (write_summary_from_pdf).
+8. A PDF the client uploaded to a report (full report C) has its own process
+   (process_report_pdf.py): a report it is working on is left alone here, also
+   when the upload arrives while a summary is being written. The cost cap of
+   one report never holds for such a PDF: the client chose to have it read.
 
 Each AI call logs tokens, cache tokens and cost (llm.py, step "summarize");
 each report adds a "summarize_result" row; the run ends with "summarize_run".
@@ -62,8 +66,9 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from mir.db import (BASIS_FULL_TEXT, BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK,
-                    EXTRACT_OK, INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity,
-                    new_run_id, summary_is_from_saved_pdf)
+                    EXTRACT_OK, INTERNAL_LIBRARY, PDF_SOURCE_UPLOAD, REPORT_UPLOAD_DONE, REPORT_UPLOAD_FAILED,
+                    REPORT_UPLOAD_PROCESSING, STATUS_SUMMARIZED, Report, get_engine, init_db, lock_for_write,
+                    log_activity, new_run_id, summary_is_from_saved_pdf, upload_in_progress, when_not_locked)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.llm import PRICES, SONNET, LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
@@ -151,6 +156,11 @@ class ReportTooCostly(OutputError):
 
 class SummaryNotReplaced(OutputError):
     """The new summary failed its checks, so the one that passed them stays."""
+
+
+class SummarySuperseded(OutputError):
+    """The client uploaded a PDF to the report while this summary was being written: the summary of that PDF counts,
+    this one is not saved. Not a failure of the report."""
 
 
 class ReaderScore(BaseModel):
@@ -863,6 +873,7 @@ class SummaryRow:
     pdf_note: str | None = None         # the saved PDF was not sent to the AI (cost cap): why
     pdf_read_usd: float = 0.0           # basis report_pdf: the estimated cost of sending that text once
     pdf_sha256: str | None = None       # basis report_pdf: the saved PDF that text belongs to
+    superseded: str | None = None       # not saved: the client uploaded a PDF meanwhile (SummarySuperseded)
 
     def add(self, result: LLMResult) -> None:
         self.attempts += 1
@@ -897,10 +908,17 @@ class SummarizeSummary:
         return c
 
 
+def _no_upload_in_progress():
+    """SQL: no child process is reading a PDF the client uploaded to the report (db.upload_in_progress)."""
+    return func.coalesce(Report.report_upload_status, "") != REPORT_UPLOAD_PROCESSING
+
+
 def select_for_summary(session: Session, levels: tuple[str, ...], ids: list[int] | None = None,
                        limit: int | None = None) -> list[Report]:
+    """Reports that wait for their first summary. One with a PDF the client uploaded is wanted whatever its relevance."""
     stmt = (select(Report)
-            .where(Report.status == "new", Report.relevance_level.in_(levels), Report.summary.is_(None))
+            .where(Report.status == "new", Report.summary.is_(None), _no_upload_in_progress(),
+                   or_(Report.relevance_level.in_(levels), Report.pdf_source == PDF_SOURCE_UPLOAD))
             .order_by(Report.id))
     if ids:
         stmt = stmt.where(Report.id.in_(ids))
@@ -926,7 +944,7 @@ def pick_summary_sample(session: Session, ids: list[int] | None, levels: tuple[s
     duplicate and not 內容不足. Run quality.run_quality first so both are up to date.
     """
     stmt = select(Report).where(Report.status == "new", Report.relevance_level.in_(levels),
-                                Report.summary.is_(None), Report.duplicate_of.is_(None),
+                                Report.summary.is_(None), Report.duplicate_of.is_(None), _no_upload_in_progress(),
                                 or_(Report.content_insufficient.is_(None),
                                     Report.content_insufficient.is_(False)))
     if ids is not None:
@@ -949,6 +967,7 @@ def mark_summary_pending(ids: list[int] | None, levels: tuple[str, ...] = ("高"
     engine = init_db(engine or get_engine())
     count = 0
     with Session(engine) as session, session.begin():
+        lock_for_write(session)
         stmt = select(Report).where(Report.status == "new", Report.relevance_level.in_(levels),
                                     Report.summary.is_(None))
         if ids is not None:
@@ -978,10 +997,29 @@ def _save_error(engine, report_id: int, message: str) -> None:
         session.get(Report, report_id).summary_error = message
 
 
-def _save(engine, row: SummaryRow, version: str) -> None:
+def _superseded(r: Report, row: SummaryRow, from_upload: bool) -> bool:
+    """`r` as it is now: the client uploaded a PDF after the text of `row` was loaded, and the summary of that PDF is
+    being written or is there already."""
+    if r.pdf_source != PDF_SOURCE_UPLOAD:
+        return False
+    if r.pdf_sha256 != row.pdf_sha256:
+        return upload_in_progress(r) or r.summary is not None
+    return upload_in_progress(r) and not from_upload
+
+
+def _save(engine, row: SummaryRow, version: str, from_upload: bool = False) -> None:
+    """One transaction, tried again while another process holds the lock: the answer has been paid for.
+    from_upload: called by the process that reads the uploaded PDF. Raises SummarySuperseded, with nothing written."""
+    when_not_locked(lambda: _write_row(engine, row, version, from_upload))
+
+
+def _write_row(engine, row: SummaryRow, version: str, from_upload: bool) -> None:
     out, cat = row.output, row.category
     with Session(engine) as session, session.begin():
+        lock_for_write(session)
         r = session.get(Report, row.report_id)
+        if _superseded(r, row, from_upload):
+            raise SummarySuperseded("寫摘要的時候，這篇報告有新上傳的 PDF；以那份 PDF 的摘要為準，這份沒有儲存")
         r.summary = row.final_summary
         r.key_points = json.dumps(out.key_points, ensure_ascii=False)
         r.cited_numbers = json.dumps([c.model_dump() for c in out.cited_numbers], ensure_ascii=False)
@@ -999,7 +1037,9 @@ def _save(engine, row: SummaryRow, version: str) -> None:
         if row.basis == BASIS_REPORT_PDF:
             if r.pdf_sha256 == row.pdf_sha256:
                 r.report_error = None      # the PDF was read: an earlier "not read" note no longer holds
-        elif row.pdf_note:
+                if r.report_upload_status == REPORT_UPLOAD_FAILED:     # ... nor does "the uploaded PDF failed"
+                    r.report_upload_status = REPORT_UPLOAD_DONE
+        elif row.pdf_note and r.pdf_source != PDF_SOURCE_UPLOAD:
             r.report_error = row.pdf_note
         r.summary_check = row.check
         r.summary_check_note = "；".join(row.problems) or None
@@ -1013,12 +1053,14 @@ def _save(engine, row: SummaryRow, version: str) -> None:
 
 class _SummaryWriter:
     """Writes summaries with one set of settings: the AI calls, the checks and the rewrites of one report at a time.
-    Nothing is saved before save() is called. per_report_cap: whether max_cost_usd_per_report holds."""
+    Nothing is saved before save() is called. per_report_cap: whether max_cost_usd_per_report holds (never for a PDF
+    the client uploaded). from_upload: this is the process that reads the PDF the client just uploaded."""
 
     def __init__(self, config: KeywordConfig, settings: SummarizeSettings, engine, client, run_id: str, echo,
-                 per_report_cap: bool = True):
+                 per_report_cap: bool = True, from_upload: bool = False):
         self.config, self.settings, self.engine, self.client = config, settings, engine, client
         self.run_id, self.echo, self.per_report_cap = run_id, echo, per_report_cap
+        self.from_upload = from_upload
         self.version = settings.prompt_version
         self.model = output_spec(self.version)[0]
         self.is_v3 = issubclass(self.model, SummaryOutputV3)
@@ -1034,11 +1076,15 @@ class _SummaryWriter:
             return out, check_numbers(out, source) + check_format(out, vague)
         return out, check_numbers(out, source)
 
+    def capped(self, r: Report) -> bool:
+        """max_cost_usd_per_report holds for this report. The client chose an uploaded PDF, so it is always read."""
+        return self.per_report_cap and r.pdf_source != PDF_SOURCE_UPLOAD
+
     def rewrite_too_costly(self, row: SummaryRow, r: Report) -> bool:
         """True when one more read of this report's PDF would go over the cap of one report. The answer so far is
         then kept, the note makes it 需人工確認, and an activity row says so (once per report)."""
         limit = self.settings.max_cost_usd_per_report
-        if (not self.per_report_cap or row.basis != BASIS_REPORT_PDF
+        if (not self.capped(r) or row.basis != BASIS_REPORT_PDF
                 or row.cost_usd + row.pdf_read_usd <= limit):
             return False
         if REPORT_CAP_NO_REWRITE_NOTE not in row.problems:
@@ -1090,7 +1136,7 @@ class _SummaryWriter:
             return None
         sent = text[:self.settings.max_report_chars]
         estimate, limit = estimate_text_cost_usd(sent, self.settings), self.settings.max_cost_usd_per_report
-        if self.per_report_cap and estimate > limit:
+        if self.capped(r) and estimate > limit:
             raise ReportTooCostly(pdf_not_read_note(estimate, limit))
         row.used_chars, row.pdf_read_usd, row.pdf_sha256 = len(sent), estimate, r.pdf_sha256
         return BASIS_REPORT_PDF, sent
@@ -1130,8 +1176,8 @@ class _SummaryWriter:
         row.final_summary = with_snippet_label(row.output.summary, row.basis)
 
     def save(self, r: Report, row: SummaryRow) -> None:
-        """Store the summary (one transaction) and its activity row."""
-        _save(self.engine, row, self.version)
+        """Store the summary (one transaction) and its activity row. Raises SummarySuperseded."""
+        _save(self.engine, row, self.version, self.from_upload)
         cat = row.category
         log_activity(STEP_RESULT, run_id=self.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                      result_count=1, kept_count=1,
@@ -1168,7 +1214,7 @@ class _SummaryWriter:
 def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = None,
                            settings: SummarizeSettings | None = None, engine=None, client=None,
                            run_id: str | None = None, echo=None, per_report_cap: bool = True,
-                           accept_needs_review: bool = False) -> SummaryRow:
+                           accept_needs_review: bool = False, from_upload: bool = False) -> SummaryRow:
     """Write the summary of ONE report from its saved PDF (reports.report_text) and replace the one it has, if any.
     Relevance, duplicates and earlier refusals are not asked: that is the caller's choice.
 
@@ -1179,14 +1225,17 @@ def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = Non
     per_report_cap=False: max_cost_usd_per_report does not hold (the monthly cap always does).
     accept_needs_review=True: an answer that still fails the checks after its rewrite is saved as 需人工確認 like any
     other summary; otherwise it does not replace a summary that passed them.
+    from_upload=True: the caller is the process of the PDF the client uploaded (process_report_pdf.py). Anyone else
+    leaves a report alone while that process works on it.
 
     Returns the row that was saved (check, cost_usd, problems). Raises, with nothing changed in the report:
     MonthlyBudgetExceeded; ReportTooCostly (cap of one report, nothing was sent); SummaryNotReplaced (the new one
-    failed its checks); another OutputError (no such report, no PDF text, unusable answer) or LLMError. The caller
+    failed its checks); SummarySuperseded (the client uploaded another PDF meanwhile); another OutputError (no such
+    report, no PDF text, unusable answer) or LLMError. The caller
     records the failure."""
     engine = init_db(engine or get_engine())
     writer = _SummaryWriter(config or load_keyword_config(), settings or load_summarize_settings(), engine, client,
-                            run_id or new_run_id(), echo or (lambda *_: None), per_report_cap)
+                            run_id or new_run_id(), echo or (lambda *_: None), per_report_cap, from_upload)
     r = _load_report(engine, report_id)
     if r is None:
         raise OutputError("找不到這篇報告")
@@ -1204,11 +1253,13 @@ def select_for_full_text(session: Session, settings: SummarizeSettings) -> list[
     """Reports whose summary was not written from the PDF that is saved for them (it arrived later, or another one
     took its place), and that are worth writing again: relevant, not excluded, no near duplicate, the PDF was not
     refused for its cost, and not tried max_full_text_tries times in vain. The least often tried first, then by id, so
-    one that keeps failing never stands in the way of the others."""
+    one that keeps failing never stands in the way of the others. A PDF the client uploaded is one of them when its own
+    process failed, not while that process is at work."""
     return list(session.scalars(
         select(Report.id)
         .where(Report.status == STATUS_SUMMARIZED, Report.summary.is_not(None),
                Report.relevance_level.in_(settings.relevance_levels), Report.duplicate_of.is_(None),
+               _no_upload_in_progress(),
                Report.pdf_sha256.is_not(None), func.trim(func.coalesce(Report.report_text, "")) != "",
                or_(func.coalesce(Report.summary_basis, "") != BASIS_REPORT_PDF,
                    and_(Report.summary_pdf_sha256.is_not(None), Report.summary_pdf_sha256 != Report.pdf_sha256)),
@@ -1233,15 +1284,17 @@ def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, lim
         row = SummaryRow(report_id=r.id, title=r.title or "")
         summary.rows.append(row)
         try:
-            writer.from_pdf(r, row, accept_needs_review=False)
+            writer.from_pdf(r, row, accept_needs_review=r.pdf_source == PDF_SOURCE_UPLOAD)    # as its own process does
             summary.upgraded.append(r.id)
+        except SummarySuperseded as exc:
+            _leave_to_the_upload(writer, r, row, exc)
         except MonthlyBudgetExceeded as exc:
             summary.rows.pop()
             _stop_for_month(writer, summary, exc, len(waiting) - len(summary.upgraded))
             break
         except ReportTooCostly as exc:      # costs nothing: the next one takes its turn
             summary.rows.pop()
-            _update_report(engine, r.id, report_error=str(exc))
+            _update_report(engine, r, report_error=str(exc))
             log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, kept_count=0, reason=f"report_id={r.id} | 已存的 PDF 沒有送給 AI，保留原本的摘要",
                          error=str(exc), engine=engine)
@@ -1250,7 +1303,7 @@ def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, lim
         except (LLMError, OutputError) as exc:
             row.error, row.check = f"改用 PDF 全文重寫失敗，保留原本的摘要：{exc}", None
             if MONTHLY_NO_REWRITE_NOTE not in row.problems:     # the month ran out half-way: not the report's fault
-                _update_report(engine, r.id, full_text_tries=(r.full_text_tries or 0) + 1)
+                _update_report(engine, r, full_text_tries=(r.full_text_tries or 0) + 1)
             log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, kept_count=0, reason=f"report_id={r.id} | basis={BASIS_REPORT_PDF}",
                          reason_code="activity.summarize_error",
@@ -1259,11 +1312,24 @@ def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, lim
         left -= 1
 
 
-def _update_report(engine, report_id: int, **fields) -> None:
+def _update_report(engine, report: Report, **fields) -> None:
+    """Write what was found out about the saved PDF of `report` (as it was loaded), unless another PDF has taken its
+    place since: it would be said of the wrong one."""
     with Session(engine) as session, session.begin():
-        r = session.get(Report, report_id)
+        lock_for_write(session)
+        r = session.get(Report, report.id)
+        if r.pdf_sha256 != report.pdf_sha256 or upload_in_progress(r):
+            return
         for name, value in fields.items():
             setattr(r, name, value)
+
+
+def _leave_to_the_upload(writer: _SummaryWriter, r: Report, row: SummaryRow, exc: SummarySuperseded) -> None:
+    """The summary was paid for and is not used: said in the log, not an error of the report."""
+    row.check, row.superseded = None, str(exc)
+    log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                 result_count=1, kept_count=0, reason=f"report_id={r.id} | {exc}", engine=writer.engine)
+    writer.echo(f"  [不儲存] #{r.id} {exc}")
 
 
 def _stop_for_month(writer: _SummaryWriter, summary: SummarizeSummary, exc: MonthlyBudgetExceeded,
@@ -1333,7 +1399,11 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
             echo(f"  [錯誤] #{r.id} {row.error}")
             continue
 
-        writer.save(r, row)
+        try:
+            writer.save(r, row)
+        except SummarySuperseded as exc:
+            _leave_to_the_upload(writer, r, row, exc)
+            continue
         if row.pdf_note:       # shown on the dashboard: the saved PDF was not read, the summary is from the page
             log_activity(STEP_RESULT, run_id=summary.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, kept_count=0,
@@ -1380,18 +1450,25 @@ def clear_summary(r: Report) -> None:
 
 
 def reset_summary(ids: list[int], *, engine=None, run_id: str | None = None) -> int:
-    """Clear earlier summaries for these reports so they are summarized again."""
+    """Clear earlier summaries for these reports so they are summarized again. A report whose uploaded PDF is being read
+    keeps its summary: it gets a new one anyway, and the old one is needed if that fails."""
     engine = init_db(engine or get_engine())
-    count = 0
+    cleared, notes = 0, []
     with Session(engine) as session, session.begin():
+        lock_for_write(session)
         for r in session.scalars(select(Report).where(Report.id.in_(ids))):
             if r.status not in ("new", STATUS_SUMMARIZED):
                 continue
+            if upload_in_progress(r):
+                notes.append((r.keyword_id, r.source_domain, f"report_id={r.id} | 上傳的 PDF 正在處理，沒有清除摘要"))
+                continue
             clear_summary(r)
-            count += 1
-            log_activity(STEP_RESET, run_id=run_id, keyword_id=r.keyword_id, source=r.source_domain,
-                         result_count=1, reason=f"report_id={r.id}", engine=engine)
-    return count
+            cleared += 1
+            notes.append((r.keyword_id, r.source_domain, f"report_id={r.id}"))
+    for keyword_id, source, reason in notes:        # after the transaction: it held the write lock
+        log_activity(STEP_RESET, run_id=run_id, keyword_id=keyword_id, source=source, result_count=1, reason=reason,
+                     engine=engine)
+    return cleared
 
 
 # ---------- command line ----------
@@ -1406,6 +1483,9 @@ def print_summaries(s: SummarizeSummary) -> None:
               f"（快取讀 {row.cache_read_tokens}）、輸出 {row.output_tokens}　花費：US${row.cost_usd:.4f}")
         if row.error:
             print(f"  錯誤：{row.error}")
+            continue
+        if row.superseded:
+            print(f"  沒有儲存：{row.superseded}")
             continue
         out, cat = row.output, row.category
         print(f"  數字檢查：{CHECK_LABEL[row.check]}" + (f"（{'；'.join(row.problems)}）" if row.problems else ""))
