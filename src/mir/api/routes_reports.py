@@ -33,7 +33,8 @@ from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir import curation
 from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED,
-                    STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256, log_activity, redact)
+                    STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256, log_activity, redact,
+                    summary_is_from_saved_pdf)
 from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.fullreport import PDF_START, pdf_path
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
@@ -190,10 +191,18 @@ def _max_report_chars() -> int:
         return SummarizeSettings.max_report_chars
 
 
+def _from_earlier_pdf(r: Report) -> bool:
+    """The summary was written from a PDF that has been replaced since (the summary step will write it again)."""
+    return r.summary_basis == BASIS_REPORT_PDF and not summary_is_from_saved_pdf(r)
+
+
 def _summary_full_text(r: Report) -> str | None:
     """The stored full text the saved summary was written from: for a report_pdf summary the part of the PDF text
     that was read (the rest can be millions of characters and is not looked at), else the text of the web page
-    (also when a PDF arrived after the summary was written)."""
+    (also when a PDF arrived after the summary was written). None when the summary was written from an earlier PDF:
+    that text is not kept."""
+    if _from_earlier_pdf(r):
+        return None
     if r.summary_basis == BASIS_REPORT_PDF and r.report_text:
         return r.report_text[:r.report_text_used_chars or _max_report_chars()]
     return r.extracted_text
@@ -302,6 +311,7 @@ def number_evidence(r: Report, cited: list,
     """Every data number in the checked fields with its source sentence, and those sentences as
     they are in the article. The caller applies _limit_original_text before returning them."""
     source = _summary_full_text(r) or r.snippet or ""
+    earlier_pdf = _from_earlier_pdf(r)      # its text is gone: nothing can be looked up, which says nothing about a number
     valid = [c for c in cited if isinstance(c, dict) and "number" in c and short_value(c, "number")]
     out, sentences = [], []
     for c in valid:
@@ -317,6 +327,11 @@ def number_evidence(r: Report, cited: list,
         sentence = find_source_sentence(number, source, r.title) if source else None
         out.append(_evidence(number, False, None, sentence, fields))
         sentences.append(sentence)
+    if earlier_pdf:
+        reason, reason_code = omitted_reason_code(r)
+        for entry in out:
+            entry.update(found=True, source_sentence=None, omitted=True, omitted_reason=reason, omitted_code=reason_code)
+        sentences = [None] * len(out)
     return out, sentences
 
 
@@ -393,7 +408,7 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
         "access_evidence": _shown_evidence(r, row),
         "report_error": r.report_error,
         "report_text_used_chars": r.report_text_used_chars,
-        "report_text_cut": (r.report_text_used_chars is not None
+        "report_text_cut": (r.report_text_used_chars is not None and not _from_earlier_pdf(r)
                             and r.report_text_used_chars < len(r.report_text or "")),
     })
     item["number_evidence"] = evidence

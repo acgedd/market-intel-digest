@@ -30,13 +30,14 @@ from mir.api.timefmt import iso_date, iso_utc
 from mir.coded import CodedError
 from mir.curation import (FIELD_CATEGORY, FIELD_LIBRARY, INTERNAL_LIBRARY, SUMMARY_SOURCE_LABELS, effective_access,
                           effective_content_type, effective_value, summary_source)
-from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, CONTENT_FULL_REPORT, STATUS_EXCLUDED, Report,
-                    ReportCuration, has_pdf)
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, CONTENT_FULL_REPORT,
+                    STATUS_EXCLUDED, Report, ReportCuration, has_pdf, summary_is_from_saved_pdf)
 from mir.settings import LIBRARIES, SHAREPOINT_SUBFOLDERS
 
 UNCLASSIFIED = "未分類"
 METADATA_NAME = "metadata.csv"
 NO_LINK = "無可用的原文連結"
+EARLIER_PDF_LABEL = "前一版 PDF 全文"            # the saved PDF was replaced and the summary is not written again yet
 UPLOAD_NO_LINK = "內部購買（無公開連結）"      # same words as the detail page and newsletter.UPLOAD_NO_LINK
 BAD_DATA = "資料格式錯誤，部分內容無法讀取"
 # full report B: the zip never holds a PDF, its text, its file name or a link to it; only this sentence
@@ -576,6 +577,8 @@ def _entry(r: Report, row: ReportCuration) -> _Entry:
     # full report B: a Full Report says what its summary was written from (全文 / 僅網頁介紹)
     full_report = effective_content_type(r, row) == CONTENT_FULL_REPORT
     source_label = SUMMARY_SOURCE_LABELS.get(summary_source(r, row) or "") if full_report else None
+    if r.summary_basis == BASIS_REPORT_PDF and not summary_is_from_saved_pdf(r):
+        source_label = EARLIER_PDF_LABEL
     if source_label:
         lines.append(f"- 摘要依據：{source_label}")
     if has_pdf(r):
