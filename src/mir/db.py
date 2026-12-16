@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import time
 import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -47,6 +48,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -82,10 +84,18 @@ CONTENT_TYPES = ("full_report", "news", "short_article")
 CONTENT_FULL_REPORT = "full_report"
 REPORT_ACCESS_VALUES = ("free", "form_required", "paid", "failed", "unknown")
 ACCESS_UNKNOWN = "unknown"
+ACCESS_FORM_REQUIRED = "form_required"
 BASIS_FULL_TEXT = "full_text"        # first N chars of the extracted text
 BASIS_SNIPPET_ONLY = "snippet_only"  # 只有摘要: search snippet only (paid, blocked or failed page)
 BASIS_REPORT_PDF = "report_pdf"      # full report B: the text of the saved PDF (reports.report_text)
 STATUS_FILTERED_OUT = "filtered_out"
+# Full report C: where the saved PDF came from (reports.pdf_source), and how far the PDF the client uploaded to a
+# report has been read (reports.report_upload_status; NULL = never uploaded one)
+PDF_SOURCE_DOWNLOAD = "download"     # the full-report step (fullreport.py)
+PDF_SOURCE_UPLOAD = "upload"         # the client got it by registering and uploaded it: no automatic step replaces it
+REPORT_UPLOAD_PROCESSING = "processing"
+REPORT_UPLOAD_DONE = "done"
+REPORT_UPLOAD_FAILED = "failed"      # the reason is in reports.report_error
 
 # Summary step (reports.summary_check)
 STATUS_SUMMARIZED = "summarized"
@@ -213,7 +223,7 @@ class Report(Base):
     pdf_sha256: Mapped[str | None] = mapped_column(String(64))       # the file is <MIR_PDF_DIR>/<pdf_sha256>.pdf
     pdf_bytes: Mapped[int | None] = mapped_column(Integer)
     pdf_pages: Mapped[int | None] = mapped_column(Integer)
-    pdf_source: Mapped[str | None] = mapped_column(String(16))       # download
+    pdf_source: Mapped[str | None] = mapped_column(String(16))       # download / upload
     pdf_fetched_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     report_text: Mapped[str | None] = mapped_column(Text)            # text of the whole PDF; never cut, not in the API
     report_text_used_chars: Mapped[int | None] = mapped_column(Integer)   # characters of it the saved summary read
@@ -221,6 +231,10 @@ class Report(Base):
     # before this column existed); a report_pdf summary without it counts as written from the saved PDF
     summary_pdf_sha256: Mapped[str | None] = mapped_column(String(64))
     full_text_tries: Mapped[int | None] = mapped_column(Integer)     # failed tries to write the summary again from this PDF
+    # Full report C: the page the form is on (written with access form_required), and the last PDF the client uploaded
+    form_page_url: Mapped[str | None] = mapped_column(Text)
+    report_upload_status: Mapped[str | None] = mapped_column(String(16))   # processing / done / failed
+    report_processing_started_at: Mapped[datetime | None] = mapped_column(DateTime)    # UTC; when it last became "processing"
     filter_prompt_version: Mapped[str | None] = mapped_column(String(32))
     filtered_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     filter_error: Mapped[str | None] = mapped_column(Text)           # last failure; cleared on success
@@ -282,6 +296,11 @@ def summary_is_from_saved_pdf(report: Report) -> bool:
             and report.summary_pdf_sha256 in (None, report.pdf_sha256))
 
 
+def upload_in_progress(report: Report) -> bool:
+    """A child process is reading the PDF the client uploaded to this report: no other step writes its summary."""
+    return report.report_upload_status == REPORT_UPLOAD_PROCESSING
+
+
 class ActivityLog(Base):
     __tablename__ = "activity_log"
 
@@ -321,6 +340,7 @@ class ReportCuration(Base):
     user_category: Mapped[str | None] = mapped_column(String(64))   # NULL = use reports.category
     user_content_type: Mapped[str | None] = mapped_column(String(16))   # NULL = use reports.content_type
     user_report_access: Mapped[str | None] = mapped_column(String(16))  # NULL = use reports.report_access
+    skip_download: Mapped[bool | None] = mapped_column(Boolean)      # true = 不下載; NULL or false = not marked
     decided_by: Mapped[str | None] = mapped_column(String(200))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
     updated_at: Mapped[datetime | None] = mapped_column(DateTime)   # UTC
@@ -332,7 +352,7 @@ class CurationHistory(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     report_id: Mapped[int] = mapped_column(Integer, ForeignKey("reports.id"), index=True)
-    field: Mapped[str] = mapped_column(String(16))                  # decision / library / category / content_type / report_access
+    field: Mapped[str] = mapped_column(String(16))                  # decision / library / category / content_type / report_access / skip_download
     old_value: Mapped[str | None] = mapped_column(String(64))       # user value; NULL = undecided / automatic
     new_value: Mapped[str | None] = mapped_column(String(64))
     changed_by: Mapped[str] = mapped_column(String(200))
@@ -524,6 +544,32 @@ def add_missing_columns(conn: Connection) -> None:
                 raise RuntimeError(f"{table.name}.{col.name} 是必填欄位，無法自動新增，需要手動遷移")
             col_type = col.type.compile(conn.dialect)
             conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
+
+
+def lock_for_write(session: Session) -> None:
+    """Take SQLite's write lock now, before anything is read. A plain session locks only at its first UPDATE, so what
+    it read before that may be out of date by the time it writes. Call it first in a short read-then-write transaction,
+    and do not call log_activity inside (its own connection would wait for this lock)."""
+    conn = session.connection()
+    if conn.dialect.name == "sqlite" and not conn.connection.dbapi_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")        # constant SQL, no input
+
+
+LOCK_TRIES = 6
+LOCK_WAIT_SECONDS = 1.0
+
+
+def when_not_locked(work):
+    """Run work() (one whole transaction) and return its result; try again a few times while another process holds the
+    write lock longer than the busy timeout. For results that cost money or must be recorded."""
+    for attempt in range(1, LOCK_TRIES + 1):
+        try:
+            return work()
+        except OperationalError as exc:
+            message = str(exc.orig)
+            if attempt == LOCK_TRIES or not ("locked" in message or "busy" in message):
+                raise
+            time.sleep(LOCK_WAIT_SECONDS)
 
 
 def new_run_id() -> str:

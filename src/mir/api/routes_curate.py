@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.orm import Session, defer
 
@@ -23,7 +23,7 @@ from mir.api.database import write_session
 from mir.api.errors import ApiError
 from mir.api.ids import ReportId
 from mir.api.routes_reports import (DATE_PATTERN, DOMAIN_PATTERN, TOPIC_PATTERN, AccessFilter, AccessName,
-                                    CategoryName, ContentTypeFilter, ContentTypeName, ReaderName,
+                                    CategoryName, ContentTypeFilter, ContentTypeName, DownloadFilter, ReaderName,
                                     RelevanceLevel, filter_conditions, json_list, list_item,
                                     type_conditions, visible_condition)
 from mir.api.security import require_json, require_same_origin, require_session
@@ -48,17 +48,19 @@ class DecisionBody(BaseModel):
 
 
 class ClassificationBody(BaseModel):
-    """A string sets the field, null goes back to automatic, a field left out stays."""
+    """A string sets the field, null goes back to automatic, a field left out stays. skip_download (不下載) has no
+    automatic value: true or false only."""
     model_config = ConfigDict(extra="forbid")
     library: LibraryName | None = None
     category: CategoryName | None = None
     content_type: ContentTypeName | None = None
     report_access: AccessName | None = None
+    skip_download: StrictBool = False           # left out = not changed (exclude_unset below)
 
     @model_validator(mode="after")
     def _something_to_change(self):
         if not self.model_fields_set:
-            raise ValueError("至少要給 library、category、content_type 或 report_access")
+            raise ValueError("至少要給 library、category、content_type、report_access 或 skip_download")
         return self
 
 
@@ -80,6 +82,7 @@ def curation_state(report: Report, row: ReportCuration | None) -> dict:
         "category": pair("category"),
         "content_type": pair("content_type"),
         "report_access": pair("report_access"),
+        "skip_download": curation.skip_download(row),
         "subcategory_auto": report.subcategory,
         "internal_only": bool(report.internal_only),
         "updated_at": iso_utc(row.updated_at, timespec="milliseconds") if row else None,
@@ -113,8 +116,12 @@ def _describe_classification(result: curation.Result) -> str:
             return curation.effective_access(result.report, result.row) or "-"
         return curation.effective_value(result.report, field, new) or "-"
 
-    return "; ".join(f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} (effective: {effective(c.field, c.new)})"
-                     for c in result.changes)
+    def describe(c: curation.FieldChange) -> str:
+        if c.field == curation.FIELD_SKIP_DOWNLOAD:
+            return f"{c.field}: {c.old or 'false'} -> {c.new or 'false'}"
+        return f"{c.field}: {c.old or 'auto'} -> {c.new or 'auto'} (effective: {effective(c.field, c.new)})"
+
+    return "; ".join(describe(c) for c in result.changes)
 
 
 def _save(request: Request, step: str, change, describe) -> dict:
@@ -171,6 +178,7 @@ def curation_reports(
     library: Annotated[LibraryName | None, Query(description="比對生效值（人工值優先）")] = None,
     content_type: Annotated[ContentTypeFilter | None, Query(description="比對生效值；none = 未判斷")] = None,
     access: Annotated[AccessFilter | None, Query(description="比對生效值；只有 Full Report 有取得方式")] = None,
+    download: Annotated[DownloadFilter | None, Query(description="pending：只列待下載的報告")] = None,
     decision: Literal["adopted", "rejected", "undecided"] | None = None,
     date_from: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_to: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
@@ -192,7 +200,7 @@ def curation_reports(
         conds.append(curation.effective_column(curation.FIELD_CATEGORY) == category)
     if library:
         conds.append(curation.effective_column(curation.FIELD_LIBRARY) == library)
-    conds += type_conditions(content_type, access)
+    conds += type_conditions(content_type, access, download)
     if decision == DECISION_UNDECIDED:
         conds.append(ReportCuration.decision.is_(None))         # no row, or reverted to undecided
     elif decision:
@@ -224,7 +232,7 @@ def set_decision(report_id: ReportId, body: DecisionBody, request: Request) -> d
 
 
 def set_classification(report_id: ReportId, body: ClassificationBody, request: Request) -> dict:
-    """改文件庫、子資料夾、類型、取得方式；null 改回自動值，不給的欄位不動."""
+    """改文件庫、子資料夾、類型、取得方式、不下載；null 改回自動值（不下載只收 true／false），不給的欄位不動."""
     values = body.model_dump(exclude_unset=True)
     return _save(request, STEP_CLASSIFY,
                  lambda session, user, now: curation.set_classification(session, report_id, values, user, now),

@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, BinaryIO, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -32,9 +32,10 @@ from mir.api.ids import BoundedId
 from mir.api.security import require_session
 from mir.api.timefmt import iso_date, iso_utc
 from mir import curation
-from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, RELEVANCE_LEVELS, STATUS_EXCLUDED,
-                    STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256, log_activity, redact,
-                    summary_is_from_saved_pdf)
+from mir.curation import visible_condition
+from mir.db import (BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, PDF_SOURCE_UPLOAD, RELEVANCE_LEVELS,
+                    REPORT_UPLOAD_FAILED, STATUS_SUMMARIZED, Report, ReportCuration, has_pdf, is_pdf_sha256,
+                    log_activity, redact, summary_is_from_saved_pdf)
 from mir.export import clip_quote, join_note, note_parts, short_value
 from mir.fullreport import PDF_START, pdf_path
 from mir.keywords import DEFAULT_PATH as KEYWORDS_PATH
@@ -46,6 +47,7 @@ from mir.settings import (SHAREPOINT_SUBFOLDERS, SettingsError, SummarizeSetting
 from mir.summarize import READERS, SNIPPET_LABEL
 from mir.text_codes import (duplicate_reason_code, english_note_code, reader_reason_flag_code,
                             status_reason_code)
+from mir.upload import load_upload_settings
 from mir.warning_list import WarningList
 
 PREVIEW_CHARS = 120
@@ -60,6 +62,7 @@ ContentTypeName = Literal["full_report", "news", "short_article"]
 AccessName = Literal["free", "form_required", "paid", "failed", "unknown"]
 ContentTypeFilter = Literal["full_report", "news", "short_article", "none"]    # none = not judged
 AccessFilter = AccessName
+DownloadFilter = Literal["pending"]          # full report C: 待下載
 
 
 # ---------- helpers ----------
@@ -133,6 +136,10 @@ def list_item(r: Report, row: ReportCuration | None = None) -> dict:
         "snippet_only": (r.summary_basis or r.filter_basis) == BASIS_SNIPPET_ONLY,
         "has_pdf": has_pdf(r),                                    # a PDF of the report is saved (full report B)
         "summary_source": curation.summary_source(r, row),        # report_pdf / web_intro / None
+        # full report C: the client still has to get the PDF; 不下載; how far the PDF the client uploaded is
+        "download_pending": curation.download_pending(r, row),
+        "skip_download": curation.skip_download(row),
+        "report_upload_status": r.report_upload_status,
         "needs_review": r.summary_check == CHECK_NEEDS_REVIEW,
         "summary_pending": bool(r.summary_pending),
         "duplicate_of": r.duplicate_of,
@@ -212,6 +219,31 @@ def _shown_evidence(r: Report, row: ReportCuration | None) -> str | None:
     """Why the automatic access has its value; not next to a different value the client chose by hand."""
     chosen = row.user_report_access if row is not None else None
     return None if chosen is not None and chosen != r.report_access else r.access_evidence
+
+
+def form_lists(raw: str | None) -> tuple[list[str], list[str]]:
+    """(fields, signals) of the stored reports.form_fields. Both empty when it cannot be read: what a page asks for is
+    a help for the client, never a reason to fail."""
+    try:
+        data = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        return [], []
+
+    def texts(key: str) -> list[str]:
+        value = data.get(key)
+        return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+    return texts("fields"), texts("signals")
+
+
+def web_address(url: str | None) -> str | None:
+    """The stored address when it is http:// or https:// with a host, else None (it becomes a link on the page)."""
+    try:
+        parts = urlsplit(url or "")
+        return url if parts.scheme in ("http", "https") and parts.netloc else None
+    except ValueError:
+        return None
 
 
 def _quote_items(items: list, field: str, value_key: str, warnings: WarningList) -> list[dict]:
@@ -369,6 +401,7 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
     note_texts, note_quotes = note_parts(r.summary_check_note or "", cited)
     _limit_original_text(r, evidence, sentences, cited_shown + keys_shown + note_quotes)
     item = list_item(r, row)
+    asked, signals = form_lists(r.form_fields)
     item.update({
         "publisher": r.publisher,
         "summary": r.summary,
@@ -410,6 +443,12 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
         "report_text_used_chars": r.report_text_used_chars,
         "report_text_cut": (r.report_text_used_chars is not None and not _from_earlier_pdf(r)
                             and r.report_text_used_chars < len(r.report_text or "")),
+        # full report C: where the form is and what it asks for; the PDF the client got by registering
+        "form_page_url": web_address(r.form_page_url),
+        "form_fields": asked,
+        "form_signals": signals,
+        "report_upload_error": r.report_error if r.report_upload_status == REPORT_UPLOAD_FAILED else None,
+        "registration_obtained": r.pdf_source == PDF_SOURCE_UPLOAD,
     })
     item["number_evidence"] = evidence
     item["english"] = english_item(r, warnings)      # saved English version (routes_english), or None
@@ -419,15 +458,9 @@ def detail_item(r: Report, row: ReportCuration | None = None) -> dict:
     return item
 
 
-def visible_condition():
-    """Hidden by default (decision 5): excluded, near duplicates, 內容不足."""
-    return and_(Report.status != STATUS_EXCLUDED, Report.duplicate_of.is_(None),
-                or_(Report.content_insufficient.is_(None), Report.content_insufficient.is_(False)))
-
-
-def type_conditions(content_type: str | None, access: str | None) -> list:
-    """Type and access filters (full report A). They compare the effective values, so the client's choice
-    wins; an access only ever matches a Full Report. Needs report_curation outer joined to reports."""
+def type_conditions(content_type: str | None, access: str | None, download: str | None = None) -> list:
+    """Type and access filters (full report A) and 待下載 (full report C). They compare the effective values, so the
+    client's choice wins; an access only ever matches a Full Report. Needs report_curation outer joined to reports."""
     conds = []
     type_column = curation.effective_column(curation.FIELD_CONTENT_TYPE)
     if content_type == "none":
@@ -436,6 +469,8 @@ def type_conditions(content_type: str | None, access: str | None) -> list:
         conds.append(type_column == content_type)
     if access:
         conds.append(curation.effective_access_column() == access)
+    if download:
+        conds.append(curation.download_pending_condition())
     return conds
 
 
@@ -497,6 +532,7 @@ def list_reports(
     category: CategoryName | None = None,
     content_type: Annotated[ContentTypeFilter | None, Query(description="比對生效值；none = 未判斷")] = None,
     access: Annotated[AccessFilter | None, Query(description="比對生效值；只有 Full Report 有取得方式")] = None,
+    download: Annotated[DownloadFilter | None, Query(description="pending：只列待下載的報告")] = None,
     date_from: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_to: Annotated[str | None, Query(pattern=DATE_PATTERN)] = None,
     date_field: Literal["published", "found"] = "published",
@@ -513,7 +549,7 @@ def list_reports(
         conds.append(visible_condition())
     if category:
         conds.append(Report.category == category)
-    conds += type_conditions(content_type, access)
+    conds += type_conditions(content_type, access, download)
 
     where = and_(*conds) if conds else true()
     joined = ReportCuration.report_id == Report.id
@@ -592,9 +628,10 @@ def pdf_disposition(report_id: int, title: str | None, download: bool) -> str:
 
 
 def _pdf_max_bytes(app: FastAPI) -> int:
-    """No saved PDF is larger than the download limit of the extract settings (read once, on first use)."""
+    """No saved PDF is larger than what the system downloads or what the client may upload (read once, on first use)."""
     if getattr(app.state, "pdf_max_bytes", None) is None:
-        app.state.pdf_max_bytes = int(load_extract_settings().max_download_mb * 1024 * 1024)
+        app.state.pdf_max_bytes = max(int(load_extract_settings().max_download_mb * 1024 * 1024),
+                                      load_upload_settings().max_file_bytes)
     return app.state.pdf_max_bytes
 
 
@@ -603,12 +640,12 @@ PDF_CHUNK_BYTES = 256 * 1024
 
 def _open_saved_pdf(path: Path, max_bytes: int) -> tuple[BinaryIO, int]:
     """The file opened at its first byte, and its size. Only the first bytes are read here. Raises OSError when it
-    is not there or is not a file, ValueError when it is larger than any PDF the system saves or is not a PDF."""
+    is not there or is not a file, ValueError when it is larger than any PDF the system keeps or is not a PDF."""
     handle = open(path, "rb")
     try:
         size = os.fstat(handle.fileno()).st_size
         if size > max_bytes:
-            raise ValueError("larger than the download limit")
+            raise ValueError("larger than the size limit")
         if handle.read(len(PDF_START)) != PDF_START:
             raise ValueError("not a PDF")
         handle.seek(0)
