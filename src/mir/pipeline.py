@@ -43,6 +43,7 @@ from mir.db import (CHECK_NEEDS_REVIEW, CHECK_OK, DATE_OK, DATE_TOO_OLD, DATE_UN
 from mir.extract import run_extract
 from mir.filter import check_dates, check_relevance
 from mir.fullreport import ACCESS_FAILED, ACCESS_LABELS, ACCESS_ORDER, run_fullreport
+from mir.identity import DIFFERENT, NO_ANSWER, SAME, UNSURE
 from mir.keywords import load_pipeline_keywords
 from mir.quality import run_quality
 from mir.search import pick_topics, run_search
@@ -251,6 +252,10 @@ def run_pipeline(topic_ids: list[str] | None = None, *, all_pending: bool = Fals
         if res.upgraded or res.full_text_waiting:      # summaries whose PDF arrived after them
             r.detail += f"；改用全文重寫 {len(res.upgraded)} 篇，還有 {res.full_text_waiting} 篇等下次"
             r.params |= {"upgraded": len(res.upgraded), "waiting": res.full_text_waiting}
+        if res.checks:                                 # downloaded PDFs asked about before they were read
+            other = res.checks[DIFFERENT] + res.checks[UNSURE]
+            r.detail += f"；確認 PDF 是不是這份報告：相符 {res.checks[SAME]}、不符 {other}、沒有回答 {res.checks[NO_ANSWER]}"
+            r.params |= {"pdf_same": res.checks[SAME], "pdf_other": other, "pdf_no_answer": res.checks[NO_ANSWER]}
         if sampled:
             r.detail += f"；待摘要 {s.pending} 篇"
             r.params["pending"] = s.pending

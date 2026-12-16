@@ -34,6 +34,9 @@ relevance_levels (高 / 中) and that has no summary yet:
    summaries whose PDF was saved after they were written are written again from
    it (select_for_full_text). The old summary stays until the new one passed
    its checks, then is replaced in one transaction (write_summary_from_pdf).
+8. Before the text of a downloaded PDF is used for the first time, the cheap
+   model is asked whether it is the report at all (identity.py). If not, the
+   PDF is taken away and the report is treated as if it had none.
 
 Each AI call logs tokens, cache tokens and cost (llm.py, step "summarize");
 each report adds a "summarize_result" row; the run ends with "summarize_run".
@@ -61,11 +64,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from mir import identity
+from mir.curation import in_order_of_use
 from mir.db import (BASIS_FULL_TEXT, BASIS_REPORT_PDF, BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK,
-                    EXTRACT_OK, INTERNAL_LIBRARY, STATUS_SUMMARIZED, Report, get_engine, init_db, log_activity,
-                    new_run_id, summary_is_from_saved_pdf)
+                    EXTRACT_OK, INTERNAL_LIBRARY, STATUS_SUMMARIZED, NewsletterUse, Report, ReportCuration,
+                    get_engine, init_db, log_activity, new_run_id, summary_is_from_saved_pdf)
+from mir.fullreport import reject_pdf
 from mir.keywords import KeywordConfig, load_keyword_config
-from mir.llm import PRICES, SONNET, LLMError, LLMResult, MonthlyBudgetExceeded, call_sonnet
+from mir.llm import PRICES, SONNET, LLMError, LLMResult, LLMUnavailable, MonthlyBudgetExceeded, call_sonnet
 from mir.prompts import load_prompt, neutralize_tags
 from mir.settings import SummarizeSettings, load_summarize_settings
 
@@ -85,6 +91,8 @@ EVENT_ID_PREFIX = "EV"
 EVENT_CATEGORY = "Industry Event"
 READERS = ("業務", "研發", "PM", "主管")
 CHECK_LABEL = {CHECK_OK: "通過", CHECK_NEEDS_REVIEW: "需人工確認"}
+CHECK_ANSWER_LABELS = {identity.SAME: "相符", identity.DIFFERENT: "不符", identity.UNSURE: "無法確定",
+                       identity.NO_ANSWER: "沒有回答"}
 
 
 # ---------- model output ----------
@@ -881,10 +889,13 @@ class SummarizeSummary:
     monthly_budget_stop: bool = False      # ... and it was the monthly cap (stopped_for_budget is set too)
     upgraded: list[int] = field(default_factory=list)   # summaries replaced by one from a PDF that arrived later
     full_text_waiting: int = 0             # ... and how many still wait for that (only counted without ids)
+    checks: Counter = field(default_factory=Counter)    # downloaded PDFs asked about (identity.py): answer -> number
+    check_cost_usd: float = 0.0            # ... and what that cost (in cost_usd too)
+    unsettled: set[int] = field(default_factory=set)    # asked in vain: not asked again in this run
 
     @property
     def cost_usd(self) -> float:
-        return round(sum(r.cost_usd for r in self.rows), 8)
+        return round(sum(r.cost_usd for r in self.rows) + self.check_cost_usd, 8)
 
     @property
     def cache_savings_usd(self) -> float:
@@ -1082,6 +1093,40 @@ class _SummaryWriter:
         if left:
             row.reason_flag = f"重寫後仍有禁用句：{format_hits(left)}"
 
+    def settle_pdf(self, r: Report, summary: SummarizeSummary, meanwhile: str) -> tuple[Report, bool]:
+        """Make sure that a downloaded PDF is the report before it is read (identity.py). Returns the report as it is
+        afterwards, and whether its PDF (if it still has one) may be used now. False: there was no answer, nothing is
+        decided; `meanwhile` says in the activity row what happens instead. Raises MonthlyBudgetExceeded."""
+        if report_pdf_text(r) is None or identity.is_settled(r):
+            return r, True
+
+        def note(answer: str, text: str, cost: float, error: str | None = None) -> None:
+            summary.checks[answer] += 1
+            summary.check_cost_usd += cost
+            log_activity(identity.STEP_RESULT, run_id=self.run_id, keyword_id=r.keyword_id, source=r.source_domain,
+                         result_count=1, kept_count=int(answer == identity.SAME),
+                         reason=f"report_id={r.id} | {answer} | {text}", error=error, engine=self.engine)
+            self.echo(f"  [比對 PDF] #{r.id} {answer}：{error or text}")
+
+        try:
+            result, answer = identity.ask(r, self.settings, engine=self.engine, client=self.client, run_id=self.run_id)
+        except MonthlyBudgetExceeded:
+            raise
+        except (LLMError, identity.UnusableAnswer) as exc:
+            note(identity.NO_ANSWER, f"無法確認 PDF 是不是這份報告；{meanwhile}，下次再確認",
+                 getattr(exc, "cost_usd", 0.0), error=str(exc))
+            summary.unsettled.add(r.id)
+            return r, False
+        if answer.verdict == identity.SAME:
+            _update_report(self.engine, r.id, pdf_checked_sha256=r.pdf_sha256)
+            r.pdf_checked_sha256 = r.pdf_sha256
+            note(answer.verdict, answer.reason, result.cost_usd)
+            return r, True
+        error = reject_pdf(self.engine, r.id, r.pdf_sha256, answer.reason, run_id=self.run_id)
+        note(answer.verdict, "PDF 不是這份報告，已移除" if error else "PDF 已經換成另一份，下次再確認", result.cost_usd,
+             error=error)
+        return _load_report(self.engine, r.id), error is not None
+
     def pdf_input(self, r: Report, row: SummaryRow) -> tuple[str, str] | None:
         """(basis, content) from the saved PDF, None when there is none. Raises ReportTooCostly (nothing was sent)
         when reading it is estimated to cost more than one report may."""
@@ -1170,7 +1215,9 @@ def write_summary_from_pdf(report_id: int, *, config: KeywordConfig | None = Non
                            run_id: str | None = None, echo=None, per_report_cap: bool = True,
                            accept_needs_review: bool = False) -> SummaryRow:
     """Write the summary of ONE report from its saved PDF (reports.report_text) and replace the one it has, if any.
-    Relevance, duplicates and earlier refusals are not asked: that is the caller's choice.
+    Relevance, duplicates and earlier refusals are not asked, and neither is whether the PDF really is the report:
+    that is the caller's choice. For a PDF the client uploaded there is no question; for a downloaded one
+    (identity.is_settled(r) is False) ask first, as summarize_reports does.
 
     Replace only on success: the old summary, its key points, numbers, readers, flags and English version stay as
     they are until the new summary is complete; then everything is replaced in one transaction. What the client chose
@@ -1203,10 +1250,13 @@ def _load_report(engine, report_id: int) -> Report | None:
 def select_for_full_text(session: Session, settings: SummarizeSettings) -> list[int]:
     """Reports whose summary was not written from the PDF that is saved for them (it arrived later, or another one
     took its place), and that are worth writing again: relevant, not excluded, no near duplicate, the PDF was not
-    refused for its cost, and not tried max_full_text_tries times in vain. The least often tried first, then by id, so
-    one that keeps failing never stands in the way of the others."""
+    refused for its cost, and not tried max_full_text_tries times in vain. In the order of curation.in_order_of_use():
+    adopted and not sent yet, adopted, the rest; in each of these the least often tried first, then the newest."""
+    group, *newest = in_order_of_use()
     return list(session.scalars(
         select(Report.id)
+        .outerjoin(ReportCuration, ReportCuration.report_id == Report.id)
+        .outerjoin(NewsletterUse, NewsletterUse.report_id == Report.id)
         .where(Report.status == STATUS_SUMMARIZED, Report.summary.is_not(None),
                Report.relevance_level.in_(settings.relevance_levels), Report.duplicate_of.is_(None),
                Report.pdf_sha256.is_not(None), func.trim(func.coalesce(Report.report_text, "")) != "",
@@ -1214,7 +1264,7 @@ def select_for_full_text(session: Session, settings: SummarizeSettings) -> list[
                    and_(Report.summary_pdf_sha256.is_not(None), Report.summary_pdf_sha256 != Report.pdf_sha256)),
                func.coalesce(Report.report_error, "").not_like(f"%{PDF_NOT_READ}%"),
                func.coalesce(Report.full_text_tries, 0) < settings.max_full_text_tries)
-        .order_by(func.coalesce(Report.full_text_tries, 0), Report.id)))
+        .order_by(group, func.coalesce(Report.full_text_tries, 0), *newest)))
 
 
 def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, limit: int | None) -> None:
@@ -1222,21 +1272,28 @@ def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, lim
     cost caps of the run. Reaching the cap of the run here is no error: the rest is simply left for the next run."""
     settings, engine = writer.settings, writer.engine
     with Session(engine) as session:
-        waiting = select_for_full_text(session, settings)
+        waiting = [x for x in select_for_full_text(session, settings) if x not in summary.unsettled]
     left = settings.max_full_text_upgrades_per_run
     if limit:
         left = min(left, limit - len(summary.rows))
     for report_id in waiting:
         if left <= 0 or summary.cost_usd >= settings.max_cost_usd_per_run:
             break
-        r = _load_report(engine, report_id)
-        row = SummaryRow(report_id=r.id, title=r.title or "")
-        summary.rows.append(row)
+        r, row = _load_report(engine, report_id), None
         try:
+            r, may_read = writer.settle_pdf(r, summary, "保留原本的摘要")
+            if not may_read:
+                left -= 1                   # asked in vain: an outage must not ask for the whole backlog
+                continue
+            if report_pdf_text(r) is None:  # it was not the report: the next one takes its turn
+                continue
+            row = SummaryRow(report_id=r.id, title=r.title or "")
+            summary.rows.append(row)
             writer.from_pdf(r, row, accept_needs_review=False)
             summary.upgraded.append(r.id)
         except MonthlyBudgetExceeded as exc:
-            summary.rows.pop()
+            if row is not None:
+                summary.rows.pop()
             _stop_for_month(writer, summary, exc, len(waiting) - len(summary.upgraded))
             break
         except ReportTooCostly as exc:      # costs nothing: the next one takes its turn
@@ -1249,7 +1306,8 @@ def _upgrade_to_full_text(writer: _SummaryWriter, summary: SummarizeSummary, lim
             continue
         except (LLMError, OutputError) as exc:
             row.error, row.check = f"改用 PDF 全文重寫失敗，保留原本的摘要：{exc}", None
-            if MONTHLY_NO_REWRITE_NOTE not in row.problems:     # the month ran out half-way: not the report's fault
+            # an outage, or the month that ran out half-way, is not the report's fault
+            if not isinstance(exc, LLMUnavailable) and MONTHLY_NO_REWRITE_NOTE not in row.problems:
                 _update_report(engine, r.id, full_text_tries=(r.full_text_tries or 0) + 1)
             log_activity(STEP_RESULT, run_id=writer.run_id, keyword_id=r.keyword_id, source=r.source_domain,
                          result_count=1, kept_count=0, reason=f"report_id={r.id} | basis={BASIS_REPORT_PDF}",
@@ -1311,7 +1369,8 @@ def summarize_reports(config: KeywordConfig | None = None, settings: SummarizeSe
         summary.rows.append(row)
         try:
             try:
-                prepared = writer.pdf_input(r, row)
+                r, may_read = writer.settle_pdf(r, summary, "先用網頁內容摘要")
+                prepared = writer.pdf_input(r, row) if may_read else None
             except ReportTooCostly as exc:          # too expensive: the page is summarized instead
                 prepared, row.pdf_note = None, str(exc)
                 echo(f"  [不讀全文] #{r.id} {row.pdf_note}")
@@ -1435,6 +1494,10 @@ def print_summaries(s: SummarizeSummary) -> None:
     if s.upgraded or s.full_text_waiting:
         print(f"依後來存到的 PDF 全文重寫：{len(s.upgraded)} 篇"
               + "".join(f" #{rid}" for rid in s.upgraded) + f"；還有 {s.full_text_waiting} 篇等下次")
+    if s.checks:
+        print("確認下載的 PDF 是不是這份報告："
+              + "、".join(f"{label} {s.checks[key]}" for key, label in CHECK_ANSWER_LABELS.items())
+              + f"；花費 US${s.check_cost_usd:.4f}")
     if s.monthly_budget_stop:
         print("已達本月 AI 花費上限，停止。到設定頁調整上限或等下個月。")
     elif s.stopped_for_budget:
