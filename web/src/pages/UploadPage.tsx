@@ -6,12 +6,12 @@ import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { backendText, translate, useLang, useT, type MessageKey, type Params, type TFunction } from "../lib/i18n";
 import { withTimeout } from "../lib/timeout";
-import { MAX_UPLOAD_BYTES } from "../lib/uploadLimit";
+import { MAX_UPLOAD_BYTES, UPLOAD_TIMEOUT_MS } from "../lib/uploadLimit";
 import { useToasts } from "../lib/toasts";
 import { ALERT_DANGER, BTN_STRONG, CARD, FADE_IN, INPUT, LINK } from "../lib/ui";
 
-/** An upload that gets no answer for this long fails as a lost connection (big files, slow links). */
-export const UPLOAD_TIMEOUT_MS = 120_000;
+/** An upload that gets no answer for this long fails as a lost connection (lib/uploadLimit.ts, shared by both uploads). */
+export { UPLOAD_TIMEOUT_MS };
 const POLL_MS = 5_000;
 const FILE_TYPES = ".pdf,.pptx,.docx,.xlsx";
 // Same limit as the server (75 MiB). A bigger file is refused here before anything is sent.

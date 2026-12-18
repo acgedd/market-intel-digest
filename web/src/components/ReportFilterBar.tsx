@@ -244,6 +244,18 @@ export function ReportFilterBar({
                 ))}
               </select>
             </label>
+            {/* 待下載 in the count row sets this filter (FG-08); here it is seen and can be taken away */}
+            <label className="flex flex-col text-xs font-medium text-fg-sub">
+              {t("curate.filter_download")}
+              <select
+                className={SELECT}
+                value={filters.download ?? ""}
+                onChange={(e) => onChange({ download: e.target.value === "pending" ? "pending" : null })}
+              >
+                <option value="">{t("curate.filter_all")}</option>
+                <option value="pending">{t("curate.download_pending")}</option>
+              </select>
+            </label>
           </>
         )}
 

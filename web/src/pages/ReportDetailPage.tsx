@@ -25,7 +25,7 @@ import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import { useToasts } from "../lib/toasts";
 import { ALERT_DANGER, ALERT_WARN, BTN, BTN_STRONG, CARD, CHIP, FADE_IN, LINK, SEG_ON } from "../lib/ui";
 import { useValueLabels } from "../lib/valueLabels";
-import type { EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
+import type { Curation, EnglishVersion, EnglishWriteResult, NumberEvidence, ReportDetail } from "../lib/types";
 
 type DetailState =
   | { status: "loading" }
@@ -124,6 +124,18 @@ export default function ReportDetailPage() {
     };
   }, [processing, pollRound, id, toasts]);
 
+  // An upload that got no answer in time may still have reached the server: read the report once, quietly, so a
+  // "processing" it got is shown (and followed) next to the failure the upload block shows.
+  const checkAfterTimeout = (reportId: number) => {
+    withTimeout((signal) => apiFetch<ReportDetail>(`/api/reports/${reportId}`, { signal }), QUIET_REFRESH_TIMEOUT_MS, "report-pdf")
+      .then((data) => setState((s) => (s.status === "ok" && s.data.id === data.id ? { status: "ok", data } : s)))
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
+        console.error("[report-pdf]", reportId, "could not read the report after the upload timed out", err);
+        setPollError(err instanceof ApiError ? err.message : translate("curate.unexpected"));
+      });
+  };
+
   return (
     <section className="max-w-5xl">
       <Link to={back} className={`${LINK} text-sm`}>
@@ -154,6 +166,27 @@ export default function ReportDetailPage() {
                   : s,
               );
             }}
+            onUploadTimedOut={checkAfterTimeout}
+            onClassified={(reportId, curation) =>
+              // the type and the access in use decide the upload block and the personal-data notice: the saved values
+              setState((s) =>
+                s.status === "ok" && s.data.id === reportId
+                  ? {
+                      status: "ok",
+                      data: {
+                        ...s.data,
+                        // an older backend may not send these two: then the page keeps what it has
+                        content_type: curation.content_type
+                          ? (curation.content_type.value as ReportDetail["content_type"])
+                          : s.data.content_type,
+                        report_access: curation.report_access
+                          ? (curation.report_access.value as ReportDetail["report_access"])
+                          : s.data.report_access,
+                      },
+                    }
+                  : s,
+              )
+            }
             onEnglish={(reportId, english) =>
               // only for the report still on screen (the user may have moved on while it was written)
               setState((s) =>
@@ -326,12 +359,16 @@ function Detail({
   uploadDone,
   pollError,
   onUploadAccepted,
+  onUploadTimedOut,
+  onClassified,
 }: {
   r: ReportDetail;
   onEnglish: OnEnglish;
   uploadDone: number;
   pollError: string | null;
   onUploadAccepted: (reportId: number) => void;
+  onUploadTimedOut: (reportId: number) => void;
+  onClassified: (reportId: number, curation: Curation) => void;
 }) {
   const t = useT();
   const labels = useValueLabels();
@@ -439,13 +476,15 @@ function Detail({
         </p>
       )}
       {r.has_pdf && <SavedPdf id={r.id} pages={r.pdf_pages ?? null} />}
-      {isFullReport && !isUpload && (
+      {/* not for an internal purchase, nor for a report of an excluded site (the server refuses both) */}
+      {isFullReport && !isUpload && r.status !== "excluded" && (
         <ReportPdfUpload
           reportId={r.id}
           status={r.report_upload_status ?? null}
           failure={r.report_upload_error ?? null}
           doneSignal={uploadDone}
           onAccepted={onUploadAccepted}
+          onTimedOut={onUploadTimedOut}
         />
       )}
       {pollError && (
@@ -454,7 +493,7 @@ function Detail({
         </p>
       )}
 
-      <CurationPanel reportId={r.id} reportStatus={r.status} hasPdf={r.has_pdf === true} />
+      <CurationPanel reportId={r.id} reportStatus={r.status} hasPdf={r.has_pdf === true} onSaved={(curation) => onClassified(r.id, curation)} />
 
       <SummaryLanguageSwitch english={english} onChange={setLanguage} />
       {english ? (
