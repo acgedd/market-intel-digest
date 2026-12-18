@@ -5,6 +5,7 @@ import { CJK } from "../test/i18nContract";
 import { ApiError, errorMessage, uploadReportPdf } from "./api";
 import { en } from "./i18n/en";
 import { zh } from "./i18n/zh";
+import { REPORT_PDF_TIMEOUT_MS } from "./timeout";
 import { UPLOAD_TIMEOUT_MS } from "./uploadLimit";
 import { UPLOAD_TIMEOUT_MS as PAGE_UPLOAD_TIMEOUT_MS } from "../pages/UploadPage";
 
@@ -23,6 +24,10 @@ describe("R1 one upload timeout for both upload routes", () => {
   it("R1 the timeout of an upload lives in lib/uploadLimit and the upload page uses the same one", () => {
     expect(UPLOAD_TIMEOUT_MS).toBe(120_000);
     expect(PAGE_UPLOAD_TIMEOUT_MS).toBe(UPLOAD_TIMEOUT_MS);
+  });
+
+  it("R1 the report PDF upload waits as long as the upload page", () => {
+    expect(REPORT_PDF_TIMEOUT_MS).toBe(UPLOAD_TIMEOUT_MS);
   });
 });
 

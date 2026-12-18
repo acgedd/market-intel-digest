@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { en } from "../lib/i18n/en";
 import { zh } from "../lib/i18n/zh";
-import { SAVE_TIMEOUT_MS } from "../lib/timeout";
+import { UPLOAD_TIMEOUT_MS } from "../lib/uploadLimit";
 import { ALERT_DANGER } from "../lib/ui";
 import { ME, installFetch, json, type FakeCall, type FakeHandler } from "../test/fakeFetch";
 import {
@@ -443,7 +443,7 @@ describe("uploading the PDF: refused by the server", () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
-  it("FG-10 an upload that gets no answer is given up after the save timeout and shown as a failure", async () => {
+  it("FG-10 an upload that gets no answer is given up after the upload timeout and shown as a failure", async () => {
     const aborted = vi.fn();
     await open({}, () => (_url, init) =>
       new Promise<Response>((_resolve, reject) =>
@@ -458,7 +458,7 @@ describe("uploading the PDF: refused by the server", () => {
     fireEvent.click(submit());
     await settle();
     expect(submit()).toBeDisabled();
-    await tick(SAVE_TIMEOUT_MS - 1_000);
+    await tick(UPLOAD_TIMEOUT_MS - 1_000);
     expect(aborted).not.toHaveBeenCalled();
     expect(uploadError()).toBeNull();
     await tick(1_500);

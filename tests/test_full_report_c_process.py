@@ -340,9 +340,11 @@ def test_fg23_at_the_monthly_cap_the_ai_is_not_called_and_the_upload_fails(engin
 
 
 def test_fg23_an_unexpected_exception_fails_the_upload_and_is_never_raised(engine, monkeypatch):
-    def broken(*_args, **_kwargs):
-        raise RuntimeError(f"quality checks fell over {CRASH_MARK}")
-    patch_run_quality(monkeypatch, broken)
+    import mir.summarize
+
+    def broken(*_args, **_kwargs):                                 # before the new summary is saved
+        raise RuntimeError(f"the summary step fell over {CRASH_MARK}")
+    monkeypatch.setattr(mir.summarize, "write_summary_from_pdf", broken)
     rid = add(engine)
     process(engine, rid, ts.FakeClient(ts.output()))               # must not raise
     r = get(engine, rid)

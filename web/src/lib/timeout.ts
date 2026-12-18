@@ -1,6 +1,7 @@
 import { ApiError, CODE_TIMEOUT } from "./api";
 import { translate } from "./i18n";
 import { zh } from "./i18n/zh";
+import { UPLOAD_TIMEOUT_MS } from "./uploadLimit";
 
 /** A save (and the check after a lost answer) that has not answered after this long counts as a lost answer. */
 export const SAVE_TIMEOUT_MS = 30_000;
@@ -9,13 +10,12 @@ export const TIMEOUT_MESSAGE = zh["error.timeout"];
 /** A quiet (background) request that has not answered after this long is given up and shown as a failure. */
 export const QUIET_REFRESH_TIMEOUT_MS = 15_000;
 /**
- * How long the upload of a report PDF (lib/api.ts uploadReportPdf) may go without an answer. For now the save timeout,
- * as the FG-10 test of ReportPdfUpload.fullReportC.test.tsx ("given up after the save timeout") fixes it. The server
- * answers only after the whole body and its checks of the file, so the shared upload timeout (UPLOAD_TIMEOUT_MS in
- * lib/uploadLimit.ts) fits better; changing this line goes with changing that test. Kept here, not in api.ts: the two
- * files import each other, and a constant api.ts computed from this one at load time could still be undefined.
+ * How long the upload of a report PDF (lib/api.ts uploadReportPdf) may go without an answer: the upload timeout of
+ * both upload routes, because the server answers only after the whole body and its checks of the file. Kept here, not
+ * in api.ts: the two files import each other, and a constant api.ts computed at load time could still be undefined
+ * (lib/uploadLimit.ts imports nothing).
  */
-export const REPORT_PDF_TIMEOUT_MS = SAVE_TIMEOUT_MS;
+export const REPORT_PDF_TIMEOUT_MS = UPLOAD_TIMEOUT_MS;
 
 /**
  * Run a request with a timer. On timeout it aborts and fails as `ApiError(0)` (no answer at all), which

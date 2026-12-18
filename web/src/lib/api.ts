@@ -177,7 +177,7 @@ export function reportPdfUrl(id: number, download = false): string {
 /**
  * POST /api/reports/{id}/report-pdf (full report C): the PDF the client downloaded by hand, sent to the SAME report.
  * Multipart with the one part `file`. Answers 202 after its checks of the file; the PDF is then read in the background
- * (`report_upload_status` of the report). No answer within REPORT_PDF_TIMEOUT_MS fails as a lost connection (the page
+ * (`report_upload_status` of the report). No answer within REPORT_PDF_TIMEOUT_MS (the upload timeout) fails as a lost connection (the page
  * then reads the report again: the server may have taken the file).
  */
 export function uploadReportPdf(id: number, file: File): Promise<{ id: number; report_upload_status: string }> {
