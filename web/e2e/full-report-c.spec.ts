@@ -287,7 +287,8 @@ test("FG-11 the report is still a public-source report and is marked 註冊取�
   await expect(card.getByLabel("文件庫").locator("option:checked")).toHaveText(/Public source/);
   await expect(card).not.toContainText("內部購買");
   await page.goto("/curate?library=Internal%20Insight&relevance=any");
-  await expect(page.getByTestId("curate-total")).toBeVisible();
+  // the list has loaded: its total, or the empty-list line when the seed has no Internal Insight report
+  await expect(page.getByTestId("curate-total").or(page.getByText("沒有符合條件的報告"))).toBeVisible();
   await expect(rowOf(page, titleOf(UPLOAD_ID))).toHaveCount(0);
   expect(errors).toEqual([]);
 });
