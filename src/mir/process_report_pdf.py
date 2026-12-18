@@ -92,8 +92,11 @@ def process_report_pdf(report_id: int, *, engine, client=None, config=None, sett
             write_summary_from_pdf(report_id, config=config, settings=settings, engine=engine, client=client,
                                    run_id=run_id, per_report_cap=False, accept_needs_review=True,
                                    from_upload=True)
-            when_not_locked(lambda: run_quality(config, summarize_settings=settings, engine=engine, run_id=run_id,
-                                                only_ids=[report_id]))       # no other report is changed
+            try:
+                when_not_locked(lambda: run_quality(config, summarize_settings=settings, engine=engine, run_id=run_id,
+                                                    only_ids=[report_id]))   # no other report is changed
+            except Exception as exc:  # noqa: BLE001 - the summary is written: the upload is done, the failure is shown
+                _quality_failed(engine, report_id, exc, run_id)
             current = _finish(engine, report_id, mine, filed, REPORT_UPLOAD_DONE, None)
         except SummarySuperseded:
             current = False
@@ -102,6 +105,20 @@ def process_report_pdf(report_id: int, *, engine, client=None, config=None, sett
                          engine=engine)
     except Exception as exc:  # noqa: BLE001 - never raise (see docstring)
         _fail(engine, report_id, mine, filed, _reason(exc), run_id)
+
+
+QUALITY_FAILED = "品質檢查失敗（摘要已依 PDF 寫好，下次品質檢查會再做）"
+
+
+def _quality_failed(engine, report_id: int, exc: Exception, run_id: str | None) -> None:
+    """The new summary is saved but its quality check broke: one red activity row; the upload still counts as done
+    (the weekly check looks at the report again). Never raises."""
+    try:
+        log_activity(STEP_PROCESS, run_id=run_id, source="upload", reason=f"report_id={report_id} | {QUALITY_FAILED}",
+                     error=exc, engine=engine)
+    except Exception as log_exc:  # noqa: BLE001 - log_activity already printed why
+        print(f"[upload] report_id={report_id}: {QUALITY_FAILED}：{redact(str(exc))}"
+              f"（動態紀錄寫不進去：{type(log_exc).__name__}）", file=sys.stderr)
 
 
 def _fail(engine, report_id: int, mine: tuple | None, filed: dict, message: str, run_id: str | None) -> None:

@@ -24,7 +24,8 @@ from tests.full_report_b_support import pdf_dir, stored_files  # noqa: F401  (fi
 from tests.full_report_c_support import (assert_error, client, get_report, good_pdf, hours_ago,  # noqa: F401
                                          no_real_child, rows_about, seed, set_report, sha_of, tables, upload_pdf)
 from tests.test_curate_api import account, make_client, mir_db  # noqa: F401  (fixtures)
-from tests.test_full_report_c_process import add, engine, get  # noqa: F401  (fixture)
+from tests.test_full_report_c_process import (OLD_SUMMARY, PDF_TEXT, SHA, add, engine, error_rows, get,  # noqa: F401
+                                              patch_run_quality, process)
 from tests.upload_support import ai_ready  # noqa: F401  (fixture)
 
 
@@ -32,6 +33,56 @@ def nothing_kept(client, mir_db, folder, before: dict) -> None:
     assert stored_files(folder) == []
     assert tables(mir_db) == before
     assert client.app.state.report_pdf_runner.calls == []
+
+
+# ======================================================================
+# R2: a quality check that breaks after the new summary was saved does not fail the upload
+# ======================================================================
+
+QUALITY_MARK = "ZQXQUALITYCRASHMARK"
+
+
+def broken_quality(*_args, **_kwargs):
+    raise RuntimeError(f"quality checks fell over {QUALITY_MARK}")
+
+
+def test_r2_the_upload_is_done_when_only_the_quality_check_breaks(engine, monkeypatch):
+    patch_run_quality(monkeypatch, broken_quality)
+    rid = add(engine)
+    process(engine, rid, ts.FakeClient(ts.output()))               # must not raise
+    r = get(engine, rid)
+    assert r.report_upload_status == "done" and r.report_error is None
+    assert r.summary != OLD_SUMMARY and r.summary_basis == "report_pdf" and r.status == "summarized"
+    assert (r.pdf_sha256, r.report_text) == (SHA, PDF_TEXT)
+
+
+def test_r2_the_broken_quality_check_is_an_error_row(engine, monkeypatch):
+    patch_run_quality(monkeypatch, broken_quality)
+    rid = add(engine)
+    process(engine, rid, ts.FakeClient(ts.output()))
+    [row] = error_rows(engine, rid)
+    assert row.status == "error" and "品質檢查失敗" in row.reason
+    assert QUALITY_MARK in (row.error or "")
+
+
+def test_r2_the_report_stays_filed_where_it_was(engine, monkeypatch):
+    patch_run_quality(monkeypatch, broken_quality)
+    rid = add(engine, **KEPT_FOLDER)
+    process(engine, rid, ts.FakeClient(ts.output()))
+    assert filed(engine, rid) == tuple(KEPT_FOLDER.values())
+
+
+def test_r2_a_failure_before_the_summary_is_saved_still_fails_the_upload(engine, monkeypatch):
+    import mir.summarize
+
+    def broken(*_a, **_k):
+        raise RuntimeError("summary step broke")
+    monkeypatch.setattr(mir.summarize, "write_summary_from_pdf", broken)
+    rid = add(engine)
+    process(engine, rid, ts.FakeClient(ts.output()))
+    r = get(engine, rid)
+    assert r.report_upload_status == "failed" and "summary step broke" in r.report_error
+    assert r.summary == OLD_SUMMARY
 
 
 # ======================================================================
