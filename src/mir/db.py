@@ -235,6 +235,8 @@ class Report(Base):
     # pdf_sha256 of the downloaded PDF that was found to be the report itself (identity.py, or the report's own
     # address). NULL or another value: not checked yet
     pdf_checked_sha256: Mapped[str | None] = mapped_column(String(64))
+    # downloads that turned out not to be the report: JSON {"files": [{"sha256", "url", "reason"}], "search_again"}
+    pdf_refused: Mapped[str | None] = mapped_column(Text)
     full_text_tries: Mapped[int | None] = mapped_column(Integer)     # failed tries to write the summary again from this PDF
     # Full report C: the page the form is on (written with access form_required), and the last PDF the client uploaded
     form_page_url: Mapped[str | None] = mapped_column(Text)
