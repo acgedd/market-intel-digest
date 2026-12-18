@@ -230,6 +230,7 @@ export const en: Record<keyof typeof zh, string> = {
   "curate.filter_library": "Library",
   "curate.filter_type": "Type",
   "curate.filter_access": "Access",
+  "curate.filter_download": "Download status",
   "curate.filter_date_basis": "Date basis",
   "curate.filter_published": "Published",
   "curate.filter_found": "Found on",

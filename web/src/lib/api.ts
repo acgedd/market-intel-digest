@@ -6,7 +6,7 @@
  */
 import { backendText, translate } from "./i18n";
 import { zh } from "./i18n/zh";
-import { SAVE_TIMEOUT_MS, withTimeout } from "./timeout";
+import { REPORT_PDF_TIMEOUT_MS, withTimeout } from "./timeout";
 
 /**
  * The Chinese texts of these generic failures, for tests and old comparisons only. The message an ApiError really
@@ -176,13 +176,14 @@ export function reportPdfUrl(id: number, download = false): string {
 
 /**
  * POST /api/reports/{id}/report-pdf (full report C): the PDF the client downloaded by hand, sent to the SAME report.
- * Multipart with the one part `file`. Answers 202 at once; the PDF is then read in the background
- * (`report_upload_status` of the report). No answer within the save timeout fails as a lost connection.
+ * Multipart with the one part `file`. Answers 202 after its checks of the file; the PDF is then read in the background
+ * (`report_upload_status` of the report). No answer within REPORT_PDF_TIMEOUT_MS fails as a lost connection (the page
+ * then reads the report again: the server may have taken the file).
  */
 export function uploadReportPdf(id: number, file: File): Promise<{ id: number; report_upload_status: string }> {
   const form = new FormData();
   form.append("file", file);
-  return withTimeout((signal) => apiFetch(`/api/reports/${id}/report-pdf`, { method: "POST", form, signal }), SAVE_TIMEOUT_MS, "report-pdf");
+  return withTimeout((signal) => apiFetch(`/api/reports/${id}/report-pdf`, { method: "POST", form, signal }), REPORT_PDF_TIMEOUT_MS, "report-pdf");
 }
 
 export const DEFAULT_DOWNLOAD_NAME = "mir-export.zip";

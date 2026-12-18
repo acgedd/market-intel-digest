@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ApiError, uploadReportPdf } from "../lib/api";
+import { ApiError, isTimeoutError, uploadReportPdf } from "../lib/api";
 import { translate, useT, type MessageKey } from "../lib/i18n";
 import type { ReportUploadStatus } from "../lib/types";
 import { ALERT_DANGER, BTN, INPUT } from "../lib/ui";
@@ -29,6 +29,7 @@ export function ReportPdfUpload({
   failure,
   doneSignal,
   onAccepted,
+  onTimedOut,
 }: {
   reportId: number;
   /** `report_upload_status` of the report. */
@@ -39,6 +40,8 @@ export function ReportPdfUpload({
   doneSignal: number;
   /** The server took the file (202): the report is now being processed. */
   onAccepted: (reportId: number) => void;
+  /** The upload got no answer in time: the server may have taken the file all the same (the page reads the report again). */
+  onTimedOut?: (reportId: number) => void;
 }) {
   const t = useT();
   const headingId = useId();
@@ -82,6 +85,7 @@ export function ReportPdfUpload({
         if (!mounted.current) return;
         if (err instanceof ApiError && err.status === 401) return; // the auth provider goes to /login
         setError({ text: err instanceof ApiError ? err.message : translate("upload.failed") });
+        if (isTimeoutError(err)) onTimedOut?.(reportId);
       })
       .finally(() => {
         if (mounted.current) setSending(false);

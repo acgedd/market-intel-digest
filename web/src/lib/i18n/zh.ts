@@ -239,6 +239,7 @@ export const zh = {
   "curate.filter_library": "文件庫",
   "curate.filter_type": "類型",
   "curate.filter_access": "取得方式",
+  "curate.filter_download": "下載狀態",
   "curate.filter_date_basis": "日期依據",
   "curate.filter_published": "發布日期",
   "curate.filter_found": "找到日期",

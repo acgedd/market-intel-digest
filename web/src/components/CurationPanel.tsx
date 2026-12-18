@@ -38,7 +38,18 @@ type Load =
   | { status: "ok"; curation: Curation; history: CurationHistoryRow[]; historyError: boolean }
   | { status: "error"; message: string };
 
-export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { reportId: number; reportStatus: string | null; hasPdf?: boolean }) {
+export function CurationPanel({
+  reportId,
+  reportStatus,
+  hasPdf = false,
+  onSaved,
+}: {
+  reportId: number;
+  reportStatus: string | null;
+  hasPdf?: boolean;
+  /** Each successful save, with the saved state (the page shows what depends on the type and the access). */
+  onSaved?: (curation: Curation) => void;
+}) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [reload, setReload] = useState(0);
@@ -84,9 +95,14 @@ export function CurationPanel({ reportId, reportStatus, hasPdf = false }: { repo
   }, [fetchCuration, reload]);
 
   // after a save: show the new state at once, then fetch it again with the history (quietly, no loading flash)
+  const onSavedRef = useRef(onSaved);
+  useEffect(() => {
+    onSavedRef.current = onSaved;
+  });
   const saved = useCallback(
     (curation: Curation) => {
       setLoad((s) => (s.status === "ok" ? { ...s, curation } : s));
+      onSavedRef.current?.(curation);
       fetchCuration(true);
     },
     [fetchCuration],
