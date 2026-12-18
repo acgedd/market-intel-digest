@@ -82,6 +82,8 @@ from mir.title_match import link_scorer, pdf_matches_title
 
 STEP = "fullreport"
 PDF_DIR_ENV = "MIR_PDF_DIR"
+PDF_DIR_MODE = 0o700            # the folder of the saved PDFs and each file: the server's own user only
+PDF_FILE_MODE = 0o600
 PDF_START = b"%PDF-"            # the first bytes of every file that is saved or served
 MAX_ERROR_CHARS = 500
 MAX_SHOWN_URL_CHARS = 120
@@ -350,10 +352,13 @@ def _write_pdf(body: bytes, sha256: str) -> bool:
             return False
         except FileNotFoundError:       # removed between the two lines: write it again
             pass
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(mode=PDF_DIR_MODE, parents=True, exist_ok=True)
     temporary = target.with_name(f".{sha256}.{uuid.uuid4().hex}.tmp")
     try:
-        temporary.write_bytes(body)
+        # only the server's own user may read a saved PDF (the modes are ignored on Windows)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), PDF_FILE_MODE)
+        with os.fdopen(fd, "wb") as out:
+            out.write(body)
         os.replace(temporary, target)
     except OSError:
         try:

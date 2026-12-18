@@ -36,7 +36,8 @@ from mir.api.ids import BoundedId
 from mir.api.security import require_same_origin, require_session
 from mir.api.timefmt import iso_utc
 from mir.budget import budget_status, exceeded_message, exceeded_params
-from mir.db import PROJECT_ROOT, REPORT_UPLOAD_FAILED, REPORT_UPLOAD_PROCESSING, Report, log_activity, redact
+from mir.db import (PROJECT_ROOT, REPORT_UPLOAD_FAILED, REPORT_UPLOAD_PROCESSING, Report, log_activity, redact,
+                    when_not_locked)
 from mir.upload import UploadError
 
 LIST_LIMIT = 20
@@ -125,9 +126,11 @@ def _reap_stale(app: FastAPI, settings: upload.UploadSettings) -> None:
     try:
         with Session(app.state.engine) as session:                # a plain read first: no write lock on every POST
             stale = upload.has_stale_uploads(session, settings, legacy=False)
+            stale_reports = report_upload.has_stale(session, settings)
         if stale:
             upload.reap_stale_uploads(app.state.write_engine, settings, legacy=False)
-        report_upload.reap_stale(app.state.write_engine, settings)
+        if stale_reports:
+            report_upload.reap_stale(app.state.write_engine, settings)
     except Exception as exc:                                      # a busy database: the busy check below decides
         _log(app, "處理中的上傳逾時檢查失敗", error=f"{type(exc).__name__}")
 
@@ -313,10 +316,20 @@ def _start_failed(app: FastAPI, report_id: int, exc: Exception) -> JSONResponse:
     message = f"無法啟動背景處理：{type(exc).__name__}"
     print(f"[api] report_id={report_id} 完整報告 PDF 的背景處理無法啟動：{redact(f'{type(exc).__name__}: {exc}')}",
           file=sys.stderr)
-    with write_session(app.state.write_engine) as session:
-        row = session.get(Report, report_id)
-        row.report_upload_status, row.report_error = REPORT_UPLOAD_FAILED, message
-    _log(app, f"report_id={report_id}", error=message)
+
+    def write() -> None:
+        with Session(app.state.write_engine) as session, session.begin():
+            row = session.get(Report, report_id)
+            row.report_upload_status, row.report_error = REPORT_UPLOAD_FAILED, message
+
+    try:
+        when_not_locked(write)                       # the PDF is stored: a busy database is waited for, not a 503
+    except Exception as exc2:  # noqa: BLE001 - the report stays "processing" until it counts as stale
+        print(f"[api] report_id={report_id} 的失敗狀態寫不進資料庫：{type(exc2).__name__}", file=sys.stderr)
+        _log(app, f"report_id={report_id}",
+             error=f"{message}；失敗狀態寫不進資料庫（{type(exc2).__name__}），逾時後才會標為失敗")
+    else:
+        _log(app, f"report_id={report_id}", error=message)
     return JSONResponse(status_code=500, content={"detail": f"檔案已收下，但{message}（報告 #{report_id}）",
                                                   "code": "start_failed", "report_id": report_id})
 

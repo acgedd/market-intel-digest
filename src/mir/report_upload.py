@@ -19,8 +19,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from mir import curation, fullreport, upload
-from mir.db import (BASIS_REPORT_PDF, CONTENT_FULL_REPORT, PDF_SOURCE_UPLOAD, REPORT_UPLOAD_FAILED,
-                    REPORT_UPLOAD_PROCESSING, Report, ReportCuration, is_pdf_sha256, lock_for_writing, log_activity,
+from mir.db import (BASIS_REPORT_PDF, CONTENT_FULL_REPORT, PDF_SOURCE_UPLOAD, REPORT_UPLOAD_DONE, REPORT_UPLOAD_FAILED,
+                    REPORT_UPLOAD_PROCESSING, STATUS_EXCLUDED, Report, ReportCuration, is_pdf_sha256, lock_for_writing, log_activity,
                     redact)
 from mir.upload import UploadError, UploadSettings
 
@@ -49,6 +49,8 @@ def check_report(session: Session, report_id: int) -> Report:
         raise UploadError(409, "report_pdf.internal_report", "內部購買的報告不能再上傳 PDF")
     if curation.effective_content_type(report, session.get(ReportCuration, report_id)) != CONTENT_FULL_REPORT:
         raise UploadError(422, "report_pdf.not_full_report", "只有 Full Report 可以上傳完整報告 PDF")
+    if report.status == STATUS_EXCLUDED:          # a new summary would bring a report of an excluded site back
+        raise UploadError(409, "report_pdf.excluded", "這篇報告的來源已被排除，不能上傳 PDF")
     return report
 
 
@@ -58,11 +60,17 @@ def check_not_busy(session: Session) -> None:
 
 
 def check_not_elsewhere(session: Session, report_id: int, sha256: str) -> None:
+    """The same PDF at another report (409 duplicate), or again at this report after its summary was written from it
+    (409 already_done: no second paid summary). After a failed processing the same file may be sent again."""
     other = session.scalar(select(Report.id).where(Report.pdf_sha256 == sha256, Report.id != report_id)
                            .order_by(Report.id).limit(1))
     if other is not None:
         raise UploadError(409, "report_pdf.duplicate", f"這份 PDF 已經在報告 #{other}，不能再放到另一篇報告",
                           extra={"report_id": other})
+    done = session.scalar(select(Report.id).where(Report.id == report_id, Report.pdf_sha256 == sha256,
+                                                  Report.report_upload_status == REPORT_UPLOAD_DONE))
+    if done is not None:
+        raise UploadError(409, "report_pdf.already_done", "這份 PDF 已經是這篇報告的全文，不用再上傳")
 
 
 # ---------- the file ----------

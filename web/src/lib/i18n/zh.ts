@@ -691,6 +691,8 @@ export const zh = {
   "report_pdf.leading_bytes": "這份 PDF 的開頭多了其他內容，系統不能保存。請用 PDF 閱讀器開啟，另存成新的 PDF 再上傳",
   "report_pdf.internal_report": "內部購買的報告不能再上傳 PDF",
   "report_pdf.duplicate": "這份 PDF 已經在報告 #{id}，不能再放到另一篇報告",
+  "report_pdf.excluded": "這篇報告的來源已被排除，不能上傳 PDF",
+  "report_pdf.already_done": "這份 PDF 已經是這篇報告的全文，不用再上傳",
   "macro": "含巨集的檔案不收，請另存成不含巨集的格式",
   "unsupported_type": "只收 PDF、PowerPoint（.pptx）、Word（.docx）、Excel（.xlsx）",
   "old_format": "舊格式 {ext} 不收，請另存成 {to} 再上傳",

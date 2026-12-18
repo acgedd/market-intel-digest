@@ -682,6 +682,8 @@ export const en: Record<keyof typeof zh, string> = {
   "report_pdf.leading_bytes": "This PDF has extra content before its beginning, so it cannot be saved. Open it in a PDF reader, save it as a new PDF and upload that one.",
   "report_pdf.internal_report": "An internally purchased report cannot take another PDF.",
   "report_pdf.duplicate": "This PDF is already saved for report #{id}, so it cannot be added to another report.",
+  "report_pdf.excluded": "This report's source is excluded, so it cannot take a PDF.",
+  "report_pdf.already_done": "This PDF is already the full text of this report; there is no need to upload it again.",
   "macro": "Files with macros aren't accepted. Please save it without macros.",
   "unsupported_type": "Only PDF, PowerPoint (.pptx), Word (.docx) and Excel (.xlsx) files are accepted.",
   "old_format": "The old {ext} format isn't accepted. Please save it as {to} and upload again.",

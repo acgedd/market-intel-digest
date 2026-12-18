@@ -37,8 +37,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mir.curation import adopted_report_ids
-from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, STATUS_SUMMARIZED, Report,
-                    get_engine, has_pdf, init_db, lock_for_writing, log_activity, new_run_id)
+from mir.db import (BASIS_SNIPPET_ONLY, CHECK_NEEDS_REVIEW, CHECK_OK, EXTRACT_OK, PDF_SOURCE_UPLOAD, STATUS_SUMMARIZED,
+                    Report, get_engine, has_pdf, init_db, lock_for_writing, log_activity, new_run_id)
 from mir.keywords import KeywordConfig, load_keyword_config
 from mir.settings import (QualitySettings, SummarizeSettings, load_quality_settings,
                           load_summarize_settings)
@@ -266,12 +266,14 @@ def run_quality(config: KeywordConfig | None = None, settings: QualitySettings |
             # 3. category (competitor subject first)
             competitor = competitor_for(summary_subject_texts(r.title, r.summary), aliases)
             cat = sharepoint_category(main_topic_id(r), config, summarize_settings, competitor)
-            if cat.subfolder != r.category:
-                s.recategorized.append((r.id, r.category or "-", cat.subfolder or "-"))
-                notes.append(f"category {r.category} -> {cat.subfolder}")
-            r.library, r.category, r.subcategory, r.category_note = (
-                INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
-                cat.subcategory, cat.note)
+            # a report whose PDF the client uploaded stays filed where it was (FG-11), as the upload process keeps it
+            if not (r.pdf_source == PDF_SOURCE_UPLOAD and r.category is not None):
+                if cat.subfolder != r.category:
+                    s.recategorized.append((r.id, r.category or "-", cat.subfolder or "-"))
+                    notes.append(f"category {r.category} -> {cat.subfolder}")
+                r.library, r.category, r.subcategory, r.category_note = (
+                    INTERNAL_LIBRARY if r.internal_only else cat.library, cat.subfolder,
+                    cat.subcategory, cat.note)
             # 4. 內容不足
             snippet_only = r.summary_basis == BASIS_SNIPPET_ONLY
             short = len((r.snippet or "").strip()) < settings.insufficient_snippet_chars
