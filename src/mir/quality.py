@@ -104,6 +104,7 @@ def find_duplicates(reports: list[Report], settings: QualitySettings,
     texts = {r.id: _text_of(r) for r in reports}
     pieces = {r.id: _shingles(texts[r.id]) for r in reports}                    # start of each text
     whole = {r.id: _shingles(texts[r.id], FULL_LIMIT) for r in reports}         # for "contained in"
+    lengths = {r.id: len(_clean(texts[r.id])) for r in reports}                 # once: every pair needs them
     parent = {r.id: r.id for r in reports}
     reasons: dict[frozenset, str] = {}
 
@@ -119,7 +120,7 @@ def find_duplicates(reports: list[Report], settings: QualitySettings,
             if not pa or not pb:
                 continue
             overlap = max(containment(pa, whole[b.id]), containment(pb, whole[a.id]))
-            short = min(len(_clean(texts[a.id])), len(_clean(texts[b.id])))
+            short = min(lengths[a.id], lengths[b.id])
             ts = title_similarity(a.title, b.title)
             reason = None
             if ts >= settings.title_similarity and overlap >= settings.title_content_min:
