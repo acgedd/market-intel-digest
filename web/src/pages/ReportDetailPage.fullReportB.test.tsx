@@ -224,6 +224,30 @@ describe("report detail page: English (part B)", () => {
     expect(screen.getByTestId("detail-summary-source").textContent).not.toMatch(CJK);
   });
 
+  it("FP-30 the reasons the server stores in Chinese are in English on the English page (URL and AI reason kept)", async () => {
+    await open(
+      {
+        ...FAILED_DOWNLOAD,
+        access_evidence: "取得失敗：PDF 與報告不符：https://a.example/r.pdf（這是產品型錄）",
+        report_error: "PDF 與報告不符：https://a.example/r.pdf（這是產品型錄）；逾時（8 秒）：https://b.example/b",
+      },
+      "en",
+    );
+    expect(screen.getByTestId("report-error").textContent).toBe(
+      "Could not get the full report: The PDF does not match the report: https://a.example/r.pdf (這是產品型錄); Timed out (8 s): https://b.example/b",
+    );
+    expect(screen.getByTestId("access-evidence").textContent).toBe(
+      "Download failed: The PDF does not match the report: https://a.example/r.pdf (這是產品型錄)",
+    );
+  });
+
+  it("FP-30 the same reasons stay as stored on the Chinese page", async () => {
+    const stored = "PDF 與報告不符：https://a.example/r.pdf（這是產品型錄）";
+    await open({ ...FAILED_DOWNLOAD, access_evidence: `取得失敗：${stored}`, report_error: stored });
+    expect(screen.getByTestId("report-error").textContent).toBe(`取得失敗：${stored}`);
+    expect(screen.getByTestId("access-evidence").textContent).toBe(`取得失敗：${stored}`);
+  });
+
   it("FP-30 with a saved PDF the error line is the reason alone", async () => {
     await open({ ...SAVED_PDF, access_evidence: null, summary_source: "web_intro", report_error: "Not read: too long" }, "en");
     const alert = screen.getByTestId("report-error");
