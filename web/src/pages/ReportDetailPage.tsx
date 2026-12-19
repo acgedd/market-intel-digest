@@ -19,7 +19,8 @@ import {
   warningTexts,
 } from "../lib/backendLabels";
 import { formatDate, formatDateTime, formatInt } from "../lib/format";
-import { translate, useT, type TFunction } from "../lib/i18n";
+import { translate, useLang, useT, type TFunction } from "../lib/i18n";
+import { localizeReason } from "../lib/reasonText";
 import { safeExternalUrl } from "../lib/safeUrl";
 import { QUIET_REFRESH_TIMEOUT_MS, withTimeout } from "../lib/timeout";
 import { useToasts } from "../lib/toasts";
@@ -371,6 +372,7 @@ function Detail({
   onClassified: (reportId: number, curation: Curation) => void;
 }) {
   const t = useT();
+  const [lang] = useLang();
   const labels = useValueLabels();
   const showFinal = r.final_url && r.final_url !== r.url;
   const isUpload = r.source_type === "upload";
@@ -453,7 +455,7 @@ function Detail({
         {r.content_type === "full_report" && r.access_evidence && (
           <Row label={t("detail.row_access_evidence")}>
             <span data-testid="access-evidence" className="break-all">
-              {r.access_evidence}
+              {localizeReason(r.access_evidence, lang)}
             </span>
           </Row>
         )}
@@ -472,7 +474,9 @@ function Detail({
       {r.report_error && (
         <p data-testid="report-error" className={`${ALERT_WARN} mt-3 break-words`}>
           {/* with a saved PDF nothing failed to arrive: the reason only says why it was not read */}
-          {r.has_pdf ? r.report_error : t("detail.report_error", { reason: r.report_error })}
+          {r.has_pdf
+            ? localizeReason(r.report_error, lang)
+            : t("detail.report_error", { reason: localizeReason(r.report_error, lang) })}
         </p>
       )}
       {r.has_pdf && <SavedPdf id={r.id} pages={r.pdf_pages ?? null} />}
@@ -481,7 +485,7 @@ function Detail({
         <ReportPdfUpload
           reportId={r.id}
           status={r.report_upload_status ?? null}
-          failure={r.report_upload_error ?? null}
+          failure={localizeReason(r.report_upload_error, lang) ?? null}
           doneSignal={uploadDone}
           onAccepted={onUploadAccepted}
           onTimedOut={onUploadTimedOut}
