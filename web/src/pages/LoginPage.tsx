@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import PageTitle from "../components/PageTitle";
-import PixelFlowBackground from "../components/PixelFlowBackground";
+import FlowBackground from "../components/FlowBackground";
 import { ApiError, apiFetch } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { translate, useT } from "../lib/i18n";
@@ -50,7 +50,7 @@ export default function LoginPage() {
 
   return (
     <main className="relative isolate flex min-h-screen items-center justify-center p-6">
-      <PixelFlowBackground />
+      <FlowBackground />
       <form onSubmit={submit} className={`${CARD} relative w-full max-w-sm`} noValidate>
         <PageTitle>{t("app.title")}</PageTitle>
         <p className="mt-1 text-sm text-fg-sub">{t("login.prompt")}</p>
