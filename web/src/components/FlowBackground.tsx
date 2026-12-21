@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FRAGMENT_SHADER_SOURCE, VERTEX_SHADER_SOURCE } from "./flowShaders";
+
+export { FRAGMENT_SHADER_SOURCE, VERTEX_SHADER_SOURCE };
 
 /**
  * Login page background: slow flowing smoke / silk in three cool grays, drawn by one WebGL fragment shader
@@ -54,63 +57,6 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
-const VS = "attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }";
-
-// The approved sample's shader, drawn on one full-screen quad (so uRes is the whole canvas and there is no tile origin).
-const FS = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-uniform vec2 uRes; uniform float uTheta; uniform float uSeed;
-uniform vec3 uBase; uniform vec3 uMid; uniform vec3 uHi;
-vec3 permute(vec3 x){ return mod(((x*34.0)+1.0)*x, 289.0); }
-float snoise(vec2 v){
-  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
-  vec2 i = floor(v + dot(v, C.yy));
-  vec2 x0 = v - i + dot(i, C.xx);
-  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-  vec4 x12 = x0.xyxy + C.xxzz; x12.xy -= i1;
-  i = mod(i, 289.0);
-  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-  vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
-  m = m*m; m = m*m;
-  vec3 x = 2.0 * fract(p * C.www) - 1.0;
-  vec3 h = abs(x) - 0.5; vec3 ox = floor(x + 0.5); vec3 a0 = x - ox;
-  m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);
-  vec3 g; g.x = a0.x*x0.x + h.x*x0.y; g.yz = a0.yz*x12.xz + h.yz*x12.yw;
-  return 130.0 * dot(m, g);
-}
-float fbm(vec2 p){
-  float s = 0.0, a = 0.55; mat2 m = mat2(1.5, 1.1, -1.1, 1.5);
-  for (int i = 0; i < 3; i++){ s += a * snoise(p); p = m * p; a *= 0.45; }
-  return s;
-}
-void main(){
-  vec2 frag = gl_FragCoord.xy;
-  vec2 n = frag / uRes;
-  vec2 p = vec2(frag.x / uRes.y, n.y) * 0.7;
-  // Offsets move on circles, so the picture at theta = 2*pi equals theta = 0: a seamless loop.
-  vec2 c1 = vec2(cos(uTheta), sin(uTheta));
-  vec2 c2 = vec2(cos(uTheta + 2.1), sin(uTheta + 2.1));
-  vec2 q = vec2(fbm(p + 0.28*c1), fbm(p + vec2(5.2, 1.3) - 0.22*c1));
-  vec2 r = vec2(fbm(p + 0.9*q + vec2(1.7, 9.2) + 0.18*c2), fbm(p + 0.9*q + vec2(8.3, 2.8) - 0.18*c2));
-  float f = fbm(p + 0.8*r);
-  float v = smoothstep(-0.55, 0.65, f);
-  // Fold shading: light from the upper right across the warp direction.
-  float fold = 0.5 + 0.5 * dot(normalize(r + 1e-4), normalize(vec2(0.55, 0.85)));
-  // Silk streaks: thin wisps along the flow, only where the cloth is lit.
-  float band = abs(sin((q.x * 2.2 + r.y * 1.6 + f) * 5.0));
-  float streak = pow(1.0 - band, 18.0) * smoothstep(0.45, 0.85, v * fold);
-  float light = smoothstep(1.0, 0.0, length((n - vec2(0.6, 0.42)) * vec2(0.9, 1.3)));
-  vec3 col = mix(uBase, uMid, v * (0.25 + 0.85 * light) * (0.55 + 0.6 * fold));
-  col += uHi * (streak * 0.22 + pow(v * fold, 2.5) * 0.22) * light;
-  col *= mix(0.72, 1.0, smoothstep(1.15, 0.25, length(n - 0.5)));
-  float g = fract(sin(dot(frag + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
-  col += (g - 0.5) * 0.03;
-  gl_FragColor = vec4(col, 1.0);
-}`;
 
 interface GlProgram {
   program: WebGLProgram;
@@ -136,8 +82,8 @@ function buildProgram(gl: WebGLRenderingContext): GlProgram {
   const program = gl.createProgram();
   if (!program) throw new Error("createProgram returned null");
   try {
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, VS));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FS));
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SOURCE));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`program link failed: ${gl.getProgramInfoLog(program)}`);
     gl.useProgram(program);
@@ -175,8 +121,10 @@ function releaseProgram(gl: WebGLRenderingContext, p: GlProgram): void {
 /** The moving WebGL version. Calls onFail (once) when WebGL cannot be used; the parent then shows the still one. */
 function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const glRef = useRef<WebGLRenderingContext | null>(null);
 
-  useEffect(() => {
+  // Layout effect: the first frame is drawn before the browser paints, so the page never flashes its plain color first.
+  useLayoutEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     const reduce = prefersReducedMotion();
@@ -203,7 +151,9 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
     };
     size();
     const gl = canvas.getContext("webgl", {
-      alpha: true,
+      alpha: false,
+      // Software-rendered WebGL (VMs, remote desktop, blocklisted GPUs) would keep a CPU core busy: use the still one.
+      failIfMajorPerformanceCaveat: true,
       antialias: false,
       depth: false,
       stencil: false,
@@ -214,25 +164,31 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
       fail("WebGL is not available");
       return;
     }
+    glRef.current = gl;
 
     const draw = (elapsed: number) => {
       if (!prog) return;
-      const t0 = performance.now();
+      const t0 = import.meta.env.DEV ? performance.now() : 0;
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform2f(prog.uRes, canvas.width, canvas.height);
       gl.uniform1f(prog.uTheta, reduce ? 0 : loopTheta(elapsed));
       gl.uniform1f(prog.uSeed, reduce ? 0 : (seedFrame++ % 64) * 7);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      // Debug value (CPU time to submit the frame, smoothed); the GPU work itself runs after this returns.
-      const ms = performance.now() - t0;
-      avgMs = avgMs ? avgMs * 0.9 + ms * 0.1 : ms;
-      canvas.dataset.frameMs = avgMs.toFixed(2);
+      if (import.meta.env.DEV) {
+        // Debug value in development only (CPU time to submit the frame, smoothed); the GPU work runs after this returns.
+        const ms = performance.now() - t0;
+        avgMs = avgMs ? avgMs * 0.9 + ms * 0.1 : ms;
+        canvas.dataset.frameMs = avgMs.toFixed(2);
+      }
     };
     const elapsed = () => performance.now() - start;
     const tick = (time: number) => {
       frame = requestAnimationFrame(tick);
-      if (time - last < FRAME_MS) return; // 24 fps cap
-      last = time;
+      // 24 fps cap. The 1 ms tolerance absorbs vsync jitter, and `last` advances by whole frame steps (not to `time`),
+      // so a 60 Hz screen alternates 2 and 3 refreshes per frame and averages 24 fps instead of dropping to 20.
+      const delta = time - last;
+      if (delta < FRAME_MS - 1) return;
+      last = delta > 2 * FRAME_MS ? time : last + FRAME_MS;
       draw(time - start);
     };
     function play() {
@@ -242,13 +198,19 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
     }
+    const waitForRestore = () => {
+      clearTimeout(lostTimer);
+      lostTimer = setTimeout(() => fail("WebGL context lost and not restored"), LOST_WAIT_MS);
+    };
     const setup = (): boolean => {
       try {
         prog = buildProgram(gl);
         return true;
       } catch (err) {
         prog = null;
-        fail(err instanceof Error ? err.message : String(err));
+        // A build that failed because the context was lost meanwhile is not a broken shader: wait for the restore.
+        if (gl.isContextLost()) waitForRestore();
+        else fail(err instanceof Error ? err.message : String(err));
         return false;
       }
     };
@@ -265,8 +227,7 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
       event.preventDefault(); // allows the browser to restore the context
       pause();
       prog = null; // the old handles are dead
-      clearTimeout(lostTimer);
-      lostTimer = setTimeout(() => fail("WebGL context lost and not restored"), LOST_WAIT_MS);
+      waitForRestore();
     };
     const onRestored = () => {
       clearTimeout(lostTimer);
@@ -295,11 +256,18 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
       document.removeEventListener("visibilitychange", onVisibility);
       if (prog && !gl.isContextLost()) releaseProgram(gl, prog);
       prog = null;
-      // Free the GPU context only when the canvas is really gone. In development StrictMode runs this cleanup and
-      // mounts again on the same canvas, which must get a working context back.
-      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   }, [onFail]);
+
+  // Free the GPU context only when the canvas is really gone. Passive cleanup runs after React removed the canvas
+  // (layout cleanup runs before), and in development StrictMode runs both cleanups and mounts again on the same,
+  // still connected canvas, which must get a working context back.
+  useEffect(() => {
+    const canvas = ref.current;
+    return () => {
+      if (canvas && !canvas.isConnected) glRef.current?.getExtension("WEBGL_lose_context")?.loseContext();
+    };
+  }, []);
 
   return <canvas ref={ref} aria-hidden="true" className={CANVAS_CLASS} />;
 }
@@ -308,7 +276,7 @@ function ShaderCanvas({ onFail }: { onFail: (reason: string) => void }) {
 function StillGradient() {
   const ref = useRef<HTMLCanvasElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return; // the page's own canvas color shows through: still not a broken area
