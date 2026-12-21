@@ -1,6 +1,14 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import FlowBackground, { LOOP_MS, LOST_WAIT_MS, MAX_PIXELS, PALETTE, backingSize, loopTheta } from "./FlowBackground";
+import FlowBackground, {
+  LOOP_MS,
+  LOST_WAIT_MS,
+  MAX_PIXELS,
+  PALETTE,
+  RENDER_SCALE,
+  backingSize,
+  loopTheta,
+} from "./FlowBackground";
 
 // jsdom has no WebGL: a small fake context with just the calls the component makes.
 function makeFakeGl(opts: { compiles?: boolean } = {}) {
@@ -61,7 +69,19 @@ const fake2d = {
 
 let gl: ReturnType<typeof makeFakeGl> | null;
 let nextId = 0;
-const raf = vi.fn(() => ++nextId);
+let frameCallbacks: FrameRequestCallback[] = [];
+const raf = vi.fn((cb: FrameRequestCallback) => {
+  frameCallbacks.push(cb);
+  return ++nextId;
+});
+/** Runs the newest requested animation frame at `time` (what the browser does on the next refresh). */
+function runFrame(time: number) {
+  const cb = frameCallbacks[frameCallbacks.length - 1];
+  act(() => cb(time));
+}
+function thetaCalls(): number[] {
+  return gl!.uniform1f.mock.calls.filter(([loc]) => (loc as { name: string }).name === "uTheta").map(([, v]) => v as number);
+}
 const caf = vi.fn();
 
 function reducedMotion(reduce: boolean) {
@@ -81,6 +101,7 @@ function canvasOf(container: HTMLElement): HTMLCanvasElement {
 
 beforeEach(() => {
   nextId = 0;
+  frameCallbacks = [];
   raf.mockClear();
   caf.mockClear();
   fake2d.createRadialGradient.mockClear();
@@ -234,5 +255,118 @@ describe("FlowBackground", () => {
     expect(big.w * big.h).toBeLessThanOrEqual(MAX_PIXELS);
     expect(big.w / big.h).toBeCloseTo(5120 / 2880, 2);
     expect(backingSize(0, 0)).toEqual({ w: 1, h: 1 });
+  });
+
+  it("(l) on a normal tick uTheta gets loopTheta of the time since start", () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    render(<FlowBackground />);
+    expect(thetaCalls()).toEqual([loopTheta(0)]);
+    runFrame(1000 + 2500);
+    expect(thetaCalls()[1]).toBeCloseTo(loopTheta(2500), 12);
+    expect(thetaCalls()[1]).toBeCloseTo(Math.PI / 2, 12);
+  });
+
+  it("(m) on a 60 Hz screen the cap gives about 24 frames per second, not 20", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    render(<FlowBackground />);
+    const before = gl!.drawArrays.mock.calls.length;
+    for (let i = 1; i <= 120; i++) runFrame((i * 1000) / 60); // two seconds of refreshes
+    const drawn = gl!.drawArrays.mock.calls.length - before;
+    expect(drawn).toBeGreaterThanOrEqual(47);
+    expect(drawn).toBeLessThanOrEqual(49);
+  });
+
+  it("(n) a restore within the wait cancels the fallback timer", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { container } = render(<FlowBackground />);
+    const canvas = canvasOf(container);
+    act(() => {
+      gl!.setLost(true);
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(LOST_WAIT_MS - 500);
+    });
+    act(() => {
+      gl!.setLost(false);
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(LOST_WAIT_MS * 3);
+    });
+    expect(fake2d.fillRect).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(canvasOf(container)).toBe(canvas);
+  });
+
+  it("(o) a program build that fails because the context was lost waits for the restore instead of falling back", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    gl = makeFakeGl({ compiles: false });
+    gl.setLost(true);
+    const { container } = render(<FlowBackground />);
+    expect(fake2d.fillRect).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    act(() => {
+      gl!.setLost(false);
+      gl!.getShaderParameter.mockReturnValue(true);
+      canvasOf(container).dispatchEvent(new Event("webglcontextrestored"));
+    });
+    expect(gl.drawArrays).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(LOST_WAIT_MS * 2);
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("(p) a resize updates the backing size only after the 150 ms debounce, then redraws", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const size = { w: 1000, h: 600 };
+    vi.spyOn(window, "innerWidth", "get").mockImplementation(() => size.w);
+    vi.spyOn(window, "innerHeight", "get").mockImplementation(() => size.h);
+    const { container } = render(<FlowBackground />);
+    const canvas = canvasOf(container);
+    expect([canvas.width, canvas.height]).toEqual([1000 * RENDER_SCALE, 600 * RENDER_SCALE]);
+    size.w = 800;
+    size.h = 1200;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersByTime(149);
+    });
+    expect(canvas.width).toBe(500);
+    expect(gl!.drawArrays).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect([canvas.width, canvas.height]).toEqual([400, 600]);
+    expect(gl!.drawArrays).toHaveBeenCalledTimes(2);
+    expect(gl!.viewport).toHaveBeenLastCalledWith(0, 0, 400, 600);
+  });
+
+  it("(q) after the switch to the fallback no animation frame or timer keeps running", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { container } = render(<FlowBackground />);
+    expect(raf).toHaveBeenCalledTimes(1);
+    act(() => {
+      gl!.setLost(true);
+      canvasOf(container).dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    });
+    expect(caf).toHaveBeenCalledWith(1);
+    act(() => {
+      vi.advanceTimersByTime(LOST_WAIT_MS);
+    });
+    expect(fake2d.fillRect).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(raf).toHaveBeenCalledTimes(1);
+    expect(gl!.loseContext).toHaveBeenCalledTimes(1); // the old WebGL canvas is gone, its context freed
+  });
+
+  it("(r) asks for a context that refuses software rendering, so slow WebGL uses the still gradient", () => {
+    render(<FlowBackground />);
+    const call = vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls.find(([type]) => type === "webgl");
+    expect(call?.[1]).toMatchObject({ failIfMajorPerformanceCaveat: true, alpha: false });
   });
 });
