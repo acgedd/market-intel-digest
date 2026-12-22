@@ -24,6 +24,7 @@ from mir.api.errors import ApiError
 from mir.api.ids import MAX_ID, header_id
 from mir.api.security import COOKIE_NAME, require_session
 from mir.api.timefmt import iso_utc
+from mir.budget import MODEL_PREFIX
 from mir.db import ActivityLog, mask_json_values, redact
 
 RUN_ID_PATTERN = r"^[0-9a-fA-F]{1,32}$"
@@ -100,8 +101,12 @@ def list_activity(
 def recent_runs(request: Request) -> list[dict]:
     """The last 20 runs (newest first), for choosing a run on the live page."""
     errors = func.sum(case((ActivityLog.status == "error", 1), else_=0))
+    # Only the rows of real AI calls count (as in mir.budget): the total rows of a step and of the whole run
+    # repeat those costs. A total row alone counts as 0, so a run that called no AI shows US$0.
+    cost = func.sum(case((ActivityLog.source.like(f"{MODEL_PREFIX}%"), ActivityLog.cost_usd),
+                         (ActivityLog.cost_usd.is_not(None), 0.0)))
     stmt = (select(ActivityLog.run_id, func.min(ActivityLog.created_at), func.max(ActivityLog.created_at),
-                   func.count(ActivityLog.id), errors, func.sum(ActivityLog.cost_usd))
+                   func.count(ActivityLog.id), errors, cost)
             .where(ActivityLog.run_id.is_not(None)).group_by(ActivityLog.run_id)
             .order_by(func.max(ActivityLog.id).desc()).limit(RECENT_RUNS))
     with Session(request.app.state.engine) as session:
