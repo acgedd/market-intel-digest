@@ -41,7 +41,7 @@ describe("ActivityPage", () => {
   it("loads the newest rows, marks errors in red, then streams from the last id", async () => {
     const calls = setup(() =>
       json(200, {
-        items: [row(3, { status: "error", error: "HTTP 404", step: "extract" }), row(2), row(1, { cost_usd: 0.021 })],
+        items: [row(3, { status: "error", error: "HTTP 404", step: "extract" }), row(2), row(1, { source: "claude-haiku-5-5", cost_usd: 0.021 })],
         page: 1,
         page_size: 100,
         total: 3,
@@ -100,6 +100,40 @@ describe("ActivityPage", () => {
     expect(last?.url.searchParams.get("run_id")).toBe("abc123");
     expect(screen.getByTestId("where")).toHaveTextContent("/activity?run=abc123");
     await waitFor(() => expect(screen.getByTestId("cost")).toHaveTextContent("這次執行的花費：US$0.50"));
+  });
+
+  it("counts each AI call once: total rows (no model as source) repeat the cost of the calls", async () => {
+    setup(() =>
+      json(200, {
+        items: [
+          row(3, { step: "pipeline_run", source: null, cost_usd: 0.3 }),
+          row(2, { step: "filter_run", source: null, cost_usd: 0.3 }),
+          row(1, { step: "filter", source: "claude-haiku-5-5", cost_usd: 0.3 }),
+        ],
+        page: 1,
+        page_size: 100,
+        total: 3,
+      }),
+    );
+    renderApp("/activity");
+    await waitFor(() => expect(rowsOf()).toHaveLength(3));
+    expect(screen.getByTestId("cost")).toHaveTextContent("US$0.30");
+    await userEvent.selectOptions(screen.getByLabelText("選擇執行"), "abc123");
+    await waitFor(() => expect(FakeEventSource.last().params.get("run_id")).toBe("abc123"));
+    const es = FakeEventSource.last();
+    act(() => {
+      es.activity(row(4, { step: "summarize", source: "claude-sonnet-5-5", cost_usd: 0.02 }));
+      es.activity(row(5, { step: "summarize_run", source: null, cost_usd: 0.02 }));
+    });
+    expect(screen.getByTestId("cost")).toHaveTextContent("這次執行的花費：US$0.52");
+  });
+
+  it("「只看錯誤」 still counts the cost of live rows it does not list", async () => {
+    setup(() => json(200, { items: [], page: 1, page_size: 100, total: 0 }));
+    renderApp("/activity?run=abc123&errors=1");
+    await waitFor(() => expect(screen.getByTestId("cost")).toHaveTextContent("US$0.50"));
+    act(() => FakeEventSource.last().activity(row(4, { source: "claude-haiku-5-5", cost_usd: 0.02 })));
+    expect(screen.getByTestId("cost")).toHaveTextContent("US$0.52");
   });
 
   it("「只看錯誤」 asks the API for errors only and filters live rows", async () => {

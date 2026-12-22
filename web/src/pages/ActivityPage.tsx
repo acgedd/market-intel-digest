@@ -2,7 +2,7 @@ import PageTitle from "../components/PageTitle";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/StateViews";
-import { addNewer, addOlder, MAX_ROWS } from "../lib/activityBuffer";
+import { addNewer, addOlder, aiCallCost, MAX_ROWS } from "../lib/activityBuffer";
 import { ActivityStream, type AuthCheck, type StreamStatus } from "../lib/activityStream";
 import { ApiError, apiFetch, isAbort } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -138,9 +138,9 @@ export default function ActivityPage() {
           onStatus: (status, detail) => setConn({ status, detail }),
           onLogout: () => expire.current(),
           onRow: (row) => {
+            setLiveCost((c) => c + aiCallCost(row));
             if (errorsOnly && row.status !== "error") return;
             setRows((r) => addNewer(r, [row]));
-            setLiveCost((c) => c + (row.cost_usd ?? 0));
             if (window.scrollY > SCROLLED) setNewCount((n) => n + 1);
           },
         });
@@ -194,7 +194,7 @@ export default function ActivityPage() {
 
   const selectedRun = runId ? runs.find((r) => r.run_id === runId) : undefined;
   const errorCount = rows.filter((r) => r.status === "error").length;
-  const viewCost = rows.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
+  const viewCost = rows.reduce((sum, r) => sum + aiCallCost(r), 0);
   const view = STATUS_VIEW[conn.status];
 
   return (

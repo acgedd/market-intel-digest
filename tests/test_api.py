@@ -1518,13 +1518,27 @@ def test_activity_masks_keys_again(authed, app):
 
 
 def test_activity_runs(authed, app):
-    log(app, run_id="aa11", cost_usd=0.5)
-    log(app, run_id="aa11", error="x", cost_usd=0.25)
+    log(app, run_id="aa11", source="claude-haiku-5-5", cost_usd=0.5)
+    log(app, run_id="aa11", source="claude-haiku-5-5", error="x", cost_usd=0.25)
     log(app, run_id="bb22")
     runs = authed.get("/api/activity/runs").json()
     assert [r["run_id"] for r in runs] == ["bb22", "aa11"]
     aa = runs[1]
     assert aa["rows"] == 2 and aa["errors"] == 1 and aa["cost_usd"] == 0.75 and aa["started_at"].endswith("Z")
+    assert runs[0]["cost_usd"] is None
+
+
+def test_activity_runs_count_each_ai_call_once(authed, app):
+    """filter_run, pipeline_step and pipeline_run repeat the cost of the calls below them: only the calls count."""
+    log(app, run_id="cc33", source="claude-haiku-5-5", cost_usd=0.4)
+    log(app, "summarize", run_id="cc33", source="claude-sonnet-5-5", cost_usd=2.01)
+    for step, cost in (("filter_run", 0.4), ("summarize_run", 2.01), ("pipeline_step", 0.4),
+                       ("pipeline_step", 2.01), ("pipeline_run", 2.41)):
+        log(app, step, run_id="cc33", cost_usd=cost)
+    log(app, "pipeline_run", run_id="dd44", cost_usd=0.0)          # a run that called no AI: US$0, not unknown
+    dd, cc = authed.get("/api/activity/runs").json()
+    assert cc["run_id"] == "cc33" and cc["cost_usd"] == 2.41
+    assert dd["run_id"] == "dd44" and dd["cost_usd"] == 0
 
 
 # --- live stream: a real server on 127.0.0.1 (TestClient waits for the whole response) ---
